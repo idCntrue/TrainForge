@@ -47,3 +47,23 @@ def require_super_admin(
     if context is None or not context.user.is_super_admin:
         raise AuthError(403, "forbidden", "仅超级管理员可执行该操作")
     return context
+
+
+def require_operator(request: Request) -> SessionContext | None:
+    """Super-admin guard that stands down when authentication is switched off.
+
+    Destructive and operational endpoints (backups, cascade deletes, model
+    publish, model import) must not be reachable by ordinary annotators.  The
+    dependency is declared directly instead of via ``Depends(require_session)``
+    because local and test deployments run with auth disabled, where
+    ``require_session`` would otherwise reject every request.
+    """
+    if not getattr(request.app.state, "auth_enabled", True):
+        return None
+    service: AuthService = request.app.state.auth
+    context = service.resolve(request.cookies.get(service.settings.cookie_name))
+    if not context.user.is_super_admin:
+        raise AuthError(403, "forbidden", "仅超级管理员可执行该操作")
+    request.state.auth_session = context
+    request.state.auth_user = context.user
+    return context

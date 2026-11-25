@@ -146,7 +146,7 @@ from yolo_factory.labeling.mapping import build_class_mapping
 from yolo_factory.labeling.prelabel import PrelabelError, PrelabelService
 from yolo_factory.labeling.repository import PrelabelRunRepository, adoption_stats
 from yolo_factory.auth.bootstrap import bootstrap_super_admin
-from yolo_factory.auth.dependencies import require_session
+from yolo_factory.auth.dependencies import require_operator, require_session
 from yolo_factory.auth.middleware import AuthSecurityMiddleware, trusted_origins_from_environment
 from yolo_factory.auth.router import register_auth_routes
 from yolo_factory.auth.service import AuthService, AuthSettings
@@ -206,6 +206,35 @@ def _upload_byte_limit(environment=os.environ) -> int:
     if limit <= 0:
         raise ValueError("YOLO_FACTORY_MAX_UPLOAD_BYTES must be a positive integer")
     return limit
+
+
+# Artifact download endpoints are reachable by every signed-in user, so they
+# must never hand out the registry database, the Fernet key that protects stored
+# AI credentials, or any dotfile.  Everything else under the storage root
+# (training plots, weights, exported ONNX, frame images) stays downloadable.
+_SERVABLE_BLOCKED_ROOTS = frozenset({"registry"})
+_SERVABLE_BLOCKED_SUFFIXES = frozenset(
+    {".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".key", ".pem", ".env"}
+)
+
+
+def _servable_path(root: Path, path: str) -> Path:
+    """Resolve a client-supplied path and reject anything not meant for download."""
+    requested = Path(path).expanduser()
+    candidate = requested.resolve() if requested.is_absolute() else (root / requested).resolve()
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="artifact is outside the storage root") from exc
+    if relative.parts and relative.parts[0] in _SERVABLE_BLOCKED_ROOTS:
+        raise HTTPException(status_code=403, detail="artifact path is not downloadable")
+    if any(part.startswith(".") for part in relative.parts):
+        raise HTTPException(status_code=403, detail="artifact path is not downloadable")
+    if candidate.suffix.lower() in _SERVABLE_BLOCKED_SUFFIXES:
+        raise HTTPException(status_code=403, detail="artifact path is not downloadable")
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail="artifact not found")
+    return candidate
 
 
 def frame_extract_param_error(
@@ -1088,6 +1117,7 @@ def create_app(
         "/api/operations/database-backups",
         response_model=DatabaseBackupResponse,
         status_code=201,
+        dependencies=[Depends(require_operator)],
     )
     @heavy_operation("database-backup")
     def create_database_backup() -> DatabaseBackupResponse:
@@ -1103,7 +1133,7 @@ def create_app(
             for backup in app.state.database_backup_service.list()
         ]
 
-    @app.post("/api/training-resources/cleanup")
+    @app.post("/api/training-resources/cleanup", dependencies=[Depends(require_operator)])
     @heavy_operation("training-resource-cleanup")
     def cleanup_training_resource_cache() -> dict:
         active_statuses = {"queued", "running", "evaluating", "exporting", "verifying"}
@@ -1283,7 +1313,7 @@ def create_app(
                 created_at=task.created_at,
             )
 
-    @app.delete("/api/tasks/{task_id}", status_code=204)
+    @app.delete("/api/tasks/{task_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_task(task_id: str, delete_artifacts: bool = False, cascade: bool = False) -> Response:
         artifact_paths: list[Path] = []
         config_path = task_configs / f"{task_id}.yaml"
@@ -1861,7 +1891,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="training run not found") from exc
 
-    @app.delete("/api/training-runs/{run_id}", status_code=204)
+    @app.delete("/api/training-runs/{run_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_training_run(run_id: str, delete_artifacts: bool = False, cascade: bool = False) -> Response:
         try:
             run = training_repository.get_required(run_id)
@@ -2122,7 +2152,7 @@ def create_app(
             raise HTTPException(status_code=409, detail="model gate is not currently running")
         return {"model_id": model_id, "status": "cancellation_requested"}
 
-    @app.post("/api/model-versions/{model_id}/publish", response_model=ModelVersionResponse)
+    @app.post("/api/model-versions/{model_id}/publish", response_model=ModelVersionResponse, dependencies=[Depends(require_operator)])
     def publish_model(model_id: str) -> ModelVersionResponse:
         try:
             return _model_response(model_repository.publish(model_id))
@@ -2140,7 +2170,7 @@ def create_app(
         except InvalidModelTransition as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.get("/api/model-versions/{model_id}/export")
+    @app.get("/api/model-versions/{model_id}/export", dependencies=[Depends(require_operator)])
     def export_model_version(model_id: str) -> Response:
         try:
             model = model_repository.get_required(model_id)
@@ -2155,7 +2185,7 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
-    @app.delete("/api/model-versions/{model_id}", status_code=204)
+    @app.delete("/api/model-versions/{model_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_model(model_id: str, delete_artifacts: bool = False, cascade: bool = False) -> Response:
         try:
             model = model_repository.get_required(model_id)
@@ -2193,7 +2223,7 @@ def create_app(
         except (PublishedModelDeletion, ReferencedModelDeletion) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.post("/api/imported-models", response_model=ImportedModelResponse, status_code=201)
+    @app.post("/api/imported-models", response_model=ImportedModelResponse, status_code=201, dependencies=[Depends(require_operator)])
     async def import_test_model(
         name: str = Form(...),
         task_type: str = Form(...),
@@ -2246,7 +2276,7 @@ def create_app(
     def imported_models() -> list[ImportedModelResponse]:
         return [_imported_model_response(model) for model in imported_model_repository.list()]
 
-    @app.delete("/api/imported-models/{model_id}", status_code=204)
+    @app.delete("/api/imported-models/{model_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_imported_model(model_id: str, delete_artifact: bool = True) -> Response:
         try:
             model = imported_model_repository.get_required(model_id)
@@ -2494,7 +2524,7 @@ def create_app(
         except ProcessOwnershipError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.delete("/api/inference-runs/{run_id}", status_code=204)
+    @app.delete("/api/inference-runs/{run_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_inference_run(run_id: str, delete_artifacts: bool = False) -> Response:
         try:
             run = inference_repository.get_required(run_id)
@@ -2523,15 +2553,7 @@ def create_app(
 
     @app.get("/api/artifacts")
     def artifact(path: str) -> FileResponse:
-        requested = Path(path).expanduser()
-        candidate = requested.resolve() if requested.is_absolute() else (root / requested).resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError as exc:
-            raise HTTPException(status_code=403, detail="artifact is outside the storage root") from exc
-        if not candidate.is_file():
-            raise HTTPException(status_code=404, detail="artifact not found")
-        return FileResponse(candidate)
+        return FileResponse(_servable_path(root, path))
 
     @app.post("/api/annotation-images/sync", response_model=AnnotationSyncResponse)
     def sync_annotation_images(req: AnnotationSyncRequest) -> AnnotationSyncResponse:
@@ -2834,7 +2856,7 @@ def create_app(
             batches = list(session.scalars(select(FrameBatch).order_by(FrameBatch.created_at.desc())))
         return [{"id": b.id, "collection_id": b.collection_id} for b in batches]
 
-    @app.delete("/api/frame-batches/{batch_id}", status_code=204)
+    @app.delete("/api/frame-batches/{batch_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_frame_batch(batch_id: str, delete_artifacts: bool = False) -> Response:
         with session_scope(registry) as session:
             batch = session.get(FrameBatch, batch_id)
@@ -2856,7 +2878,7 @@ def create_app(
             shutil.rmtree(artifact_directory)
         return Response(status_code=204)
 
-    @app.delete("/api/video-collections/{collection_id}", status_code=204)
+    @app.delete("/api/video-collections/{collection_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_video_collection(collection_id: str, delete_artifacts: bool = False, cascade: bool = False) -> Response:
         artifact_paths: list[Path] = []
         with session_scope(registry) as session:
@@ -2894,7 +2916,7 @@ def create_app(
         remove_artifact_paths(artifact_paths)
         return Response(status_code=204)
 
-    @app.delete("/api/dataset-releases/{release_id}", status_code=204)
+    @app.delete("/api/dataset-releases/{release_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_dataset_release(release_id: str, delete_artifacts: bool = False, cascade: bool = False) -> Response:
         with session_scope(registry) as session:
             release = session.get(DatasetRelease, release_id)
@@ -3574,12 +3596,7 @@ def create_app(
 
     @app.get("/api/frame-assets/content")
     def serve_frame_content(path: str) -> FileResponse:
-        candidate = (root / path).resolve()
-        if root.resolve() not in candidate.parents:
-            raise HTTPException(status_code=400, detail="invalid path traversal")
-        if not candidate.is_file():
-            raise HTTPException(status_code=404, detail="file not found")
-        return FileResponse(candidate)
+        return FileResponse(_servable_path(root, path))
 
     @app.get("/api/frame-assets/{frame_id}/thumbnail")
     def frame_asset_thumbnail(frame_id: str) -> FileResponse:
