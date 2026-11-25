@@ -148,15 +148,16 @@ def test_docker_environment_documents_training_resource_limits() -> None:
     assert "client_max_body_size 20g;" in _text("docker/nginx.tls.conf")
 
 
-def test_release_candidate_version_metadata_is_consistent() -> None:
-    assert 'version = "0.2.6rc1"' in _text("pyproject.toml")
-    assert '"version": "0.2.6-rc.1"' in _text("frontend/package.json")
-    assert '"version": "0.2.6-rc.1"' in _text("frontend/package-lock.json")
+def test_release_version_metadata_is_consistent() -> None:
+    assert 'version = "0.3.0"' in _text("pyproject.toml")
+    assert '"version": "0.3.0"' in _text("frontend/package.json")
+    assert '"version": "0.3.0"' in _text("frontend/package-lock.json")
     # The version lives in one constant now; app.py consumes it.
-    assert 'APP_VERSION = "0.2.6-rc.1"' in _text("src/yolo_factory/__init__.py")
+    assert 'APP_VERSION = "0.3.0"' in _text("src/yolo_factory/__init__.py")
     assert "version=APP_VERSION" in _text("src/yolo_factory/api/app.py")
-    assert "version-0.2.6--rc.1" in _text("README.md")
-    assert "version-0.2.6--rc.1" in _text("README_EN.md")
+    assert "version-0.3.0" in _text("README.md")
+    assert "version-0.3.0" in _text("README_EN.md")
+    assert "## 0.3.0 - 2026-11-25" in _text("CHANGELOG.md")
     assert "## 0.2.6-rc.1 - 2026-08-03" in _text("CHANGELOG.md")
 
 

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-25
+
+- This release collects all platform work since 0.2.6-rc.1: AI connections and annotation review, annotation quality checks, the data pipeline and dataset management, the task console, the version-bound feedback board, plus the ONNX segmentation-mask and Windows PT inference fixes.
 - Fix PT inference on Windows reporting "no CUDA device": the GPU check now asks torch first (`torch.cuda.is_available()`) and only falls back to the Linux `/dev/nvidia0` node, so an imported `.pt` runs on a laptop whose torch build sees the card. The CPU-only production container keeps refusing PT as before.
 - Turn the datasets page into a dataset → version tree: releases are grouped by dataset name (a version already embedded in the name is folded into the same group), each dataset row shows its version count, latest version, task, split, image count and last publish date, rows are collapsed by default and paged at 10 datasets, and expanding one lists its versions with per-version image browsing and deletion. Release summaries now also carry `sample_count`, so historical versions without split stats still show their image total.
 - Let an operator attach a remark to any training run: `PATCH /api/training-runs/{run_id}/note` takes a `note` parameter (up to 2000 characters, blank clears it) and stores it in a new `training_runs.note` column added by `migrate_training_run_note`. The note stays editable after the run finishes — the one field worth changing on a historical record — appears on the run card and in the detail drawer with an edit dialog, and the training search now matches notes as well as names, so a conclusion like「最终采用这份」finds the run again.
