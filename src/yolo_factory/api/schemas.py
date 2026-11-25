@@ -416,6 +416,8 @@ class TrainingRunCreateRequest(BaseModel):
     augment_profile: str = Field(default="standard", pattern="^(conservative|standard)$")
     augmentation: TrainingAugmentationOptions = Field(default_factory=TrainingAugmentationOptions)
     lr0: float | None = Field(default=None, gt=0.0, le=1.0)
+    seed: int = Field(default=42, ge=0, le=4_294_967_295)
+    deterministic: bool = False
 
     @model_validator(mode="after")
     def validate_training_strategy(self) -> "TrainingRunCreateRequest":
@@ -428,6 +430,12 @@ class TrainingRunCreateRequest(BaseModel):
 
 class TrainingRetryRequest(BaseModel):
     strategy: str = Field(pattern="^safe$")
+    request_id: str = Field(min_length=8, max_length=128)
+
+
+class TrainingResumeRequest(BaseModel):
+    """Continue an interrupted run from its last.pt instead of restarting."""
+
     request_id: str = Field(min_length=8, max_length=128)
 
 
@@ -481,6 +489,8 @@ class TrainingRunResponse(BaseModel):
     augment_profile: str = "standard"
     augmentation: dict[str, float] = Field(default_factory=dict)
     lr0: float | None = None
+    seed: int = 42
+    deterministic: bool = False
     note: str | None = None
 
 

@@ -61,3 +61,46 @@ def test_learning_rate_requires_an_explicit_optimizer() -> None:
                 "lr0": 0.0001,
             }
         )
+
+
+def test_reproducibility_flags_default_to_a_fixed_seed_and_nondeterministic_math() -> None:
+    request = TrainingRunCreateRequest.model_validate(
+        {
+            "name": "reproducible",
+            "task_type": "detect",
+            "dataset_release_id": "dataset-1",
+            "base_model": "yolo11n.pt",
+        }
+    )
+
+    assert request.seed == 42
+    assert request.deterministic is False
+
+
+def test_reproducibility_flags_are_accepted_from_the_client() -> None:
+    request = TrainingRunCreateRequest.model_validate(
+        {
+            "name": "reproducible",
+            "task_type": "detect",
+            "dataset_release_id": "dataset-1",
+            "base_model": "yolo11n.pt",
+            "seed": 20261126,
+            "deterministic": True,
+        }
+    )
+
+    assert request.seed == 20261126
+    assert request.deterministic is True
+
+
+def test_seed_must_fit_in_an_unsigned_32_bit_integer() -> None:
+    with pytest.raises(ValidationError, match="seed"):
+        TrainingRunCreateRequest.model_validate(
+            {
+                "name": "reproducible",
+                "task_type": "detect",
+                "dataset_release_id": "dataset-1",
+                "base_model": "yolo11n.pt",
+                "seed": 4_294_967_296,
+            }
+        )

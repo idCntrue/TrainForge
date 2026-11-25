@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,139 @@ def test_prepare_dataset_view_ignores_non_image_files_and_accepts_uppercase_exte
 
     copied = {path.name for path in (derived_yaml.parent / "train" / "images").iterdir()}
     assert copied == {"sample.jpg", "valid.PNG"}
+
+
+def test_resume_mode_hands_ultralytics_only_the_resume_flag(tmp_path: Path) -> None:
+    source_yaml = _dataset(tmp_path / "release")
+    run_directory = tmp_path / "run"
+    weights = run_directory / "ultralytics" / "weights"
+    weights.mkdir(parents=True)
+    (weights / "best.pt").write_bytes(b"best")
+    (weights / "last.pt").write_bytes(b"last")
+    events: list[dict] = []
+
+    class Metrics:
+        results_dict = {"metrics/mAP50(B)": 0.9}
+
+    class FakeModel:
+        def __init__(self) -> None:
+            self.callbacks = {}
+            self.trainer = type(
+                "TrainerState", (),
+                {"best": weights / "best.pt", "last": weights / "last.pt", "save_dir": weights.parent},
+            )()
+            self.train_kwargs = None
+
+        def add_callback(self, name, callback):
+            self.callbacks[name] = callback
+
+        def train(self, **kwargs):
+            self.train_kwargs = kwargs
+
+    class ValidationModel:
+        def val(self, **kwargs):
+            return Metrics()
+
+    model = FakeModel()
+    models = [model, ValidationModel(), ValidationModel()]
+    factory_calls: list[str] = []
+
+    def factory(weight):
+        factory_calls.append(str(weight))
+        return models[len(factory_calls) - 1]
+
+    manifest = {
+        "run_id": "run-resume",
+        "spec": {
+            "task_type": "detect",
+            "base_model": str(weights / "last.pt"),
+            "epochs": 40,
+            "batch": 4,
+            "image_size": 640,
+            "device": "cpu",
+            "selected_classes": [],
+            "class_aliases": {},
+            "preset_id": "custom",
+            "patience": 20,
+            "optimizer": "auto",
+            "close_mosaic": 10,
+            "augment_profile": "standard",
+            "augmentation": {},
+            "execution_mode": "resume",
+        },
+        "dataset": {"data_yaml_path": str(source_yaml)},
+        "execution": {"workers": 0, "cache": False, "cpu_threads": 4},
+    }
+
+    run_ultralytics(manifest, run_directory, events.append, yolo_factory=factory)
+
+    # Ultralytics restores dataset/epochs/augmentation from the checkpoint's
+    # args.yaml, so passing anything but resume=True would be misleading.
+    assert model.train_kwargs == {"resume": True}
+    assert factory_calls[0] == str(weights / "last.pt")
+
+
+def test_training_subprocess_records_its_own_environment_fingerprint(tmp_path: Path) -> None:
+    source_yaml = _dataset(tmp_path / "release")
+    run_directory = tmp_path / "run"
+    weights = run_directory / "ultralytics" / "weights"
+    weights.mkdir(parents=True)
+    (weights / "best.pt").write_bytes(b"best")
+    (weights / "last.pt").write_bytes(b"last")
+
+    class Metrics:
+        results_dict = {"metrics/mAP50(B)": 0.9}
+
+    class FakeModel:
+        def __init__(self) -> None:
+            self.callbacks = {}
+            self.trainer = type("TrainerState", (), {"best": weights / "best.pt", "last": weights / "last.pt"})()
+
+        def add_callback(self, name, callback):
+            self.callbacks[name] = callback
+
+        def train(self, **kwargs):
+            pass
+
+    class ValidationModel:
+        def val(self, **kwargs):
+            return Metrics()
+
+    models = [FakeModel(), ValidationModel(), ValidationModel()]
+    calls: list[str] = []
+
+    def factory(weight):
+        calls.append(str(weight))
+        return models[len(calls) - 1]
+
+    manifest = {
+        "run_id": "run-env",
+        "spec": {
+            "task_type": "detect",
+            "base_model": "yolo11n.pt",
+            "epochs": 1,
+            "batch": 1,
+            "image_size": 320,
+            "device": "cpu",
+            "selected_classes": [],
+            "class_aliases": {},
+            "preset_id": "custom",
+            "patience": 20,
+            "optimizer": "auto",
+            "close_mosaic": 10,
+            "augment_profile": "standard",
+            "augmentation": {},
+        },
+        "dataset": {"data_yaml_path": str(source_yaml)},
+        "execution": {"workers": 0, "cache": False, "cpu_threads": 4},
+    }
+
+    run_ultralytics(manifest, run_directory, lambda event: None, yolo_factory=factory)
+
+    fingerprint = json.loads((run_directory / "environment.json").read_text(encoding="utf-8"))
+    assert fingerprint["python"].count(".") >= 1
+    assert "platform" in fingerprint
+    assert "torch" in fingerprint
 
 
 def test_runs_ultralytics_with_normalized_progress_metrics_and_artifacts(tmp_path: Path) -> None:
@@ -253,6 +387,8 @@ def test_runs_ultralytics_with_normalized_progress_metrics_and_artifacts(tmp_pat
         "hsv_h": 0.01,
         "hsv_s": 0.6,
         "hsv_v": 0.3,
+        "seed": 42,
+        "deterministic": False,
     }
     assert factory_calls[1].endswith("best.pt")
     assert validation_model.val_kwargs == {

@@ -60,6 +60,7 @@ from yolo_factory.api.schemas import (
     DatasetReleaseRequest,
     TrainingRunCreateRequest,
     TrainingRetryRequest,
+    TrainingResumeRequest,
     TrainingRunNoteRequest,
     TrainingRunPage,
     TrainingRunResponse,
@@ -235,6 +236,24 @@ def _servable_path(root: Path, path: str) -> Path:
     if not candidate.is_file():
         raise HTTPException(status_code=404, detail="artifact not found")
     return candidate
+
+
+def _resumable_last_weight(run) -> Path | None:
+    """Find the last.pt a run can be continued from, if one survived."""
+    candidates: list[Path] = []
+    recorded = (getattr(run, "artifacts", None) or {}).get("last_pt")
+    if recorded:
+        candidates.append(Path(recorded))
+    run_directory = getattr(run, "run_directory", None)
+    if run_directory:
+        candidates.append(Path(run_directory) / "ultralytics" / "weights" / "last.pt")
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate.resolve()
+        except OSError:
+            continue
+    return None
 
 
 def frame_extract_param_error(
@@ -523,6 +542,8 @@ def _training_response(run: TrainingRun) -> TrainingRunResponse:
         augment_profile=run.spec.augment_profile,
         augmentation=run.spec.augmentation,
         lr0=run.spec.lr0,
+        seed=run.spec.seed,
+        deterministic=run.spec.deterministic,
         note=run.note,
     )
 
@@ -1531,6 +1552,8 @@ def create_app(
                 augment_profile=req.augment_profile,
                 augmentation=req.augmentation.model_dump() if hasattr(req.augmentation, "model_dump") else dict(req.augmentation),
                 lr0=req.lr0,
+                seed=req.seed,
+                deterministic=req.deterministic,
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
@@ -1781,6 +1804,8 @@ def create_app(
                 augment_profile=source.spec.augment_profile,
                 augmentation=source.spec.augmentation,
                 lr0=source.spec.lr0,
+                seed=source.spec.seed,
+                deterministic=source.spec.deterministic,
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
@@ -1788,6 +1813,81 @@ def create_app(
             child.id, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
         )
         return _training_response(child)
+
+    @app.post(
+        "/api/training-runs/{run_id}/resume",
+        response_model=TrainingRunResponse,
+        status_code=201,
+    )
+    def resume_training_run(run_id: str, req: TrainingResumeRequest, response: Response) -> TrainingRunResponse:
+        existing = training_repository.find_retry(run_id, req.request_id)
+        if existing is not None:
+            response.status_code = 200
+            return _training_response(existing)
+        try:
+            source = training_repository.get_required(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="training run not found") from exc
+        if source.status not in {"interrupted", "failed"}:
+            raise HTTPException(status_code=409, detail="only interrupted or failed training runs can be resumed")
+        last_weight = _resumable_last_weight(source)
+        if last_weight is None:
+            raise HTTPException(status_code=409, detail="last.pt is missing; this run cannot be resumed")
+        if any(run.status in {"running", "evaluating", "exporting", "verifying"} for run in training_repository.list()):
+            raise HTTPException(status_code=409, detail="another training run is active")
+        try:
+            resource_policy.validate_request(
+                source.spec.task_type, source.spec.device,
+                batch=source.spec.batch, image_size=source.spec.image_size,
+            )
+            prepare_training_storage()
+        except UnsafeTrainingConfiguration as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except InsufficientTrainingStorage as exc:
+            raise HTTPException(status_code=409, detail=exc.as_detail()) from exc
+        except InsufficientTrainingMemory as exc:
+            raise HTTPException(status_code=409, detail=exc.as_detail()) from exc
+        with session_scope(registry) as session:
+            release = session.get(DatasetRelease, source.spec.dataset_release_id)
+            if release is None or release.status != "published":
+                raise HTTPException(status_code=409, detail="source dataset release is no longer available")
+            release_path = (root / release.release_path).resolve()
+            data_yaml_path = release_path / "data.yaml"
+            if not data_yaml_path.is_file():
+                raise HTTPException(status_code=409, detail="source dataset data.yaml is missing")
+        resume_number = len(training_repository.related(run_id)) + 1
+        child = training_repository.create(
+            TrainingRunSpec(
+                name=f"{source.spec.name} 续训 {resume_number}",
+                task_type=source.spec.task_type,
+                dataset_release_id=source.spec.dataset_release_id,
+                base_model=str(last_weight),
+                epochs=source.spec.epochs,
+                batch=source.spec.batch,
+                image_size=source.spec.image_size,
+                device=source.spec.device,
+                selected_classes=source.spec.selected_classes,
+                class_aliases=source.spec.class_aliases,
+                source_run_id=source.id,
+                execution_mode="resume",
+                retry_strategy="resume",
+                request_id=req.request_id,
+                preset_id=source.spec.preset_id,
+                patience=source.spec.patience,
+                optimizer=source.spec.optimizer,
+                close_mosaic=source.spec.close_mosaic,
+                augment_profile=source.spec.augment_profile,
+                augmentation=source.spec.augmentation,
+                lr0=source.spec.lr0,
+                seed=source.spec.seed,
+                deterministic=source.spec.deterministic,
+            ),
+            run_id=f"training-{uuid.uuid4().hex}",
+        )
+        resumed = training_executor.start(
+            child.id, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
+        )
+        return _training_response(resumed)
 
     @app.post(
         "/api/training-runs/{run_id}/recover-evaluation",
@@ -1852,6 +1952,8 @@ def create_app(
                 augment_profile=source.spec.augment_profile,
                 augmentation=source.spec.augmentation,
                 lr0=source.spec.lr0,
+                seed=source.spec.seed,
+                deterministic=source.spec.deterministic,
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )

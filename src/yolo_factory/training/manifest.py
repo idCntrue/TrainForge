@@ -1,4 +1,7 @@
 import json
+import os
+import platform
+import subprocess
 import sys
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
@@ -58,7 +61,50 @@ def _runtime_environment() -> dict[str, str]:
             packages[name] = version(name)
         except PackageNotFoundError:
             packages[name] = "not-installed"
-    return {"python": sys.version.split()[0], **packages}
+    environment = {
+        "python": sys.version.split()[0],
+        **packages,
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "git_sha": _git_sha(),
+    }
+    # The manifest is written by the API process on a memory-starved host, so
+    # torch is only consulted when something already imported it.  The training
+    # subprocess records the real CUDA/GPU fingerprint in environment.json.
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        environment["cuda"] = str(getattr(torch.version, "cuda", "") or "")
+        try:
+            if torch.cuda.is_available():
+                environment["gpu"] = str(torch.cuda.get_device_name(0))
+                environment["gpu_count"] = str(torch.cuda.device_count())
+        except Exception:  # noqa: BLE001 - fingerprinting must never fail a run
+            pass
+    return environment
+
+
+def _git_sha() -> str:
+    """Commit the image was built from, or "" when it cannot be known.
+
+    Docker images have no .git directory, so the build writes the SHA into
+    YOLO_FACTORY_GIT_SHA.  Fingerprinting is best effort by design: nothing
+    here may ever stop a manifest from being written.
+    """
+    configured = os.environ.get("YOLO_FACTORY_GIT_SHA", "").strip()
+    if configured:
+        return configured
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 - see docstring
+        return ""
+    return completed.stdout.strip() if getattr(completed, "returncode", 1) == 0 else ""
 
 
 def _model_identity(base_model: str) -> dict[str, str | None]:

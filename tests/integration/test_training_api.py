@@ -840,3 +840,75 @@ def test_rejects_deleting_active_or_model_referenced_training_run(tmp_path: Path
     assert "active" in active.json()["detail"].lower()
     assert referenced.status_code == 409
     assert "model" in referenced.json()["detail"].lower()
+
+
+def test_resume_requires_a_failed_or_interrupted_run_with_last_weights(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    repository = TrainingRunRepository(create_registry(storage / "registry" / "factory.db"))
+    repository.create(
+        TrainingRunSpec("queued run", "detect", "dataset-lights-1.0.0", "yolo11n.pt", 10, 1, 320, "cpu"),
+        run_id="training-queued",
+    )
+    repository.create(
+        TrainingRunSpec("crashed run", "detect", "dataset-lights-1.0.0", "yolo11n.pt", 10, 1, 320, "cpu"),
+        run_id="training-crashed",
+    )
+    crashed_dir = storage / "training-runs" / "training-crashed"
+    crashed_dir.mkdir(parents=True)
+    repository.transition("training-crashed", "running", run_directory=str(crashed_dir), phase="training")
+    repository.transition("training-crashed", "failed", exit_code=137, phase="training")
+    request = {"request_id": "8a8bbce0-9c1e-4f2c-9a30-resume-request"}
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        unknown = client.post("/api/training-runs/training-unknown/resume", json=request)
+        queued = client.post("/api/training-runs/training-queued/resume", json=request)
+        no_weights = client.post("/api/training-runs/training-crashed/resume", json=request)
+
+    assert unknown.status_code == 404
+    assert queued.status_code == 409
+    assert "interrupted" in queued.json()["detail"]
+    assert no_weights.status_code == 409
+    assert "last.pt" in no_weights.json()["detail"]
+    assert repository.related("training-crashed") == []
+
+
+def test_resume_continues_from_last_weights_and_keeps_the_seed(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    repository = TrainingRunRepository(create_registry(storage / "registry" / "factory.db"))
+    source_spec = TrainingRunSpec(
+        "interrupted CPU run", "detect", "dataset-lights-1.0.0", "yolo11n.pt",
+        100, 2, 640, "cpu", selected_classes=("light",), seed=2024, deterministic=True,
+    )
+    repository.create(source_spec, run_id="training-interrupted")
+    source_dir = storage / "training-runs" / "training-interrupted"
+    last_weight = source_dir / "ultralytics" / "weights" / "last.pt"
+    last_weight.parent.mkdir(parents=True)
+    last_weight.write_bytes(b"last-weight")
+    repository.transition("training-interrupted", "running", run_directory=str(source_dir), phase="training")
+    repository.transition("training-interrupted", "interrupted", phase="training", message="Runner vanished")
+    request = {"request_id": "3c0f4b9a-2f37-4bd8-8a41-resume-request"}
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.2)) as client:
+        first = client.post("/api/training-runs/training-interrupted/resume", json=request)
+        second = client.post("/api/training-runs/training-interrupted/resume", json=request)
+        source = client.get("/api/training-runs/training-interrupted")
+        child = client.get(f"/api/training-runs/{first.json()['id']}")
+        client.post(f"/api/training-runs/{first.json()['id']}/cancel")
+
+    assert first.status_code == 201
+    assert second.status_code == 200
+    assert second.json()["id"] == first.json()["id"]
+    payload = first.json()
+    assert payload["execution_mode"] == "resume"
+    assert payload["source_run_id"] == "training-interrupted"
+    assert payload["seed"] == 2024
+    assert payload["deterministic"] is True
+    assert source.json()["status"] == "interrupted"
+    assert len(repository.related("training-interrupted")) == 1
+    manifest = json.loads(
+        (storage / "training-runs" / payload["id"] / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["spec"]["execution_mode"] == "resume"
+    assert manifest["spec"]["seed"] == 2024
+    assert manifest["spec"]["deterministic"] is True
+    assert manifest["spec"]["base_model"].endswith("last.pt")

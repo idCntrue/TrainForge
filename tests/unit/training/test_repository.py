@@ -240,3 +240,24 @@ def test_learning_rate_defaults_to_none_for_from_scratch_runs(tmp_path: Path) ->
     repository.create(_spec(), run_id="run-scratch")
 
     assert repository.get_required("run-scratch").spec.lr0 is None
+
+
+def test_persists_seed_and_deterministic_flags(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    spec = replace(_spec(), seed=1234, deterministic=True)
+
+    repository.create(spec, run_id="run-seeded")
+    loaded = repository.get_required("run-seeded")
+
+    assert loaded.spec.seed == 1234
+    assert loaded.spec.deterministic is True
+
+
+def test_reproducibility_defaults_apply_to_older_runs(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-default")
+
+    loaded = repository.get_required("run-default")
+
+    assert loaded.spec.seed == 42
+    assert loaded.spec.deterministic is False

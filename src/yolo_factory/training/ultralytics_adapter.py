@@ -1,6 +1,7 @@
 import os
 import json
 import shutil
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -165,6 +166,54 @@ def _validation_metrics(results: dict, task_type: str) -> dict[str, float | None
     }
 
 
+def _results_csv(trainer, run_directory: Path) -> Path:
+    """Locate results.csv where ultralytics actually wrote it.
+
+    A resumed run keeps writing into the checkpoint's original save_dir, not
+    into the new run directory, so progress has to follow trainer.save_dir.
+    """
+    save_dir = getattr(trainer, "save_dir", None)
+    base = Path(save_dir) if save_dir else run_directory / "ultralytics"
+    return base / "results.csv"
+
+
+def write_runtime_fingerprint(run_directory: Path) -> None:
+    """Record the interpreter/GPU fingerprint of the process that trains.
+
+    The API process writes manifest.json on a small host and must not import
+    torch there, so the CUDA and GPU details are captured here instead, inside
+    the training subprocess where torch is already loaded.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+    import platform
+
+    payload: dict[str, object] = {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+    }
+    for name in ("torch", "ultralytics", "onnxruntime", "numpy"):
+        try:
+            payload[name] = version(name)
+        except PackageNotFoundError:
+            payload[name] = "not-installed"
+    try:
+        import torch
+
+        payload["torch_cuda"] = str(torch.version.cuda or "")
+        payload["cudnn"] = str(torch.backends.cudnn.version() or "")
+        device_count = torch.cuda.device_count()
+        payload["device_count"] = device_count
+        payload["gpus"] = [torch.cuda.get_device_name(index) for index in range(device_count)]
+    except Exception:  # noqa: BLE001 - a fingerprint must never fail a run
+        pass
+    try:
+        (run_directory / "environment.json").write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
 def run_ultralytics(
     manifest: dict,
     run_directory: Path,
@@ -174,6 +223,7 @@ def run_ultralytics(
 ) -> dict:
     spec = manifest["spec"]
     execution = manifest["execution"]
+    write_runtime_fingerprint(run_directory)
     evaluation_only = spec.get("execution_mode") == "evaluate_existing"
     if not evaluation_only:
         _validate_model(spec["task_type"], spec["base_model"])
@@ -236,7 +286,7 @@ def run_ultralytics(
     def on_fit_epoch_end(trainer) -> None:
         nonlocal previous_elapsed, last_reported_epoch
         epochs = int(trainer.epochs)
-        history = parse_epoch_history(run_directory / "ultralytics" / "results.csv")
+        history = parse_epoch_history(_results_csv(trainer, run_directory))
         # Ultralytics fires this callback once more after the last epoch, when
         # trainer.epoch already equals epochs. results.csv is the authority, and
         # clamping keeps a finished run from reporting "289 / 288".
@@ -278,6 +328,8 @@ def run_ultralytics(
         "patience": spec.get("patience", 20),
         "optimizer": spec.get("optimizer", "auto"),
         "close_mosaic": spec.get("close_mosaic", 10),
+        "seed": int(spec.get("seed", 42)),
+        "deterministic": bool(spec.get("deterministic", False)),
     }
     if spec.get("lr0") is not None:
         # Explicit optimizers keep lr0; optimizer="auto" would override it.
@@ -290,6 +342,12 @@ def run_ultralytics(
             "scale": 0.3,
         })
     train_options.update(spec.get("augmentation") or {})
+    if spec.get("execution_mode") == "resume":
+        # Ultralytics restores every training argument (dataset, epochs, batch,
+        # augmentation, optimizer state) from the checkpoint's args.yaml and
+        # keeps writing into its original save_dir.  Passing new arguments
+        # alongside resume=True would silently be ignored, so do not pretend.
+        train_options = {"resume": True}
     model.train(
         **train_options,
     )
@@ -337,7 +395,7 @@ def run_ultralytics(
         emit({"status": "evaluating", "phase": "test_evaluation", "progress": 98.0, "message": "Independent test evaluation unavailable", "evaluation_unavailable": True})
     emit({"status": "exporting", "phase": "artifacts", "progress": 99.0, "message": "Registering PT artifacts", "metrics": metrics, "artifacts": artifacts})
     emit({"status": "verifying", "phase": "verification", "progress": 99.5, "message": "PT artifacts verified", "metrics": metrics, "artifacts": artifacts})
-    history = parse_epoch_history(run_directory / "ultralytics" / "results.csv")
+    history = parse_epoch_history(_results_csv(trainer, run_directory))
     completed_epochs = int(history[-1]["epoch"]) if history else 0
     best_epoch = select_best_epoch(history, spec["task_type"])
     quality_report = _persist_quality_reports(

@@ -25,6 +25,12 @@ class TrainingRunSpec:
     augment_profile: str = "standard"
     augmentation: dict[str, float] = field(default_factory=dict)
     lr0: float | None = None
+    # Reproducibility: ultralytics seeds every RNG from this value.  Keeping it
+    # in the spec (and so in manifest.json) is what makes two runs comparable.
+    seed: int = 42
+    # deterministic=True forces cuDNN into deterministic kernels; slower, and
+    # some operators refuse it.  Opt-in per run rather than a global default.
+    deterministic: bool = False
 
 
 @dataclass(frozen=True)
