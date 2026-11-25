@@ -67,34 +67,116 @@ def _samples(data_yaml: Path, limit: int = 5) -> list[str]:
     if not image_root.is_dir():
         raise ValueError(f"dataset split directory does not exist: {image_root}")
 
-    samples = [
-        str(path)
+    candidates = [
+        path
         for path in sorted(image_root.iterdir())
         if path.is_file() and path.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS
     ]
-    if not samples:
+    if not candidates:
         raise ValueError(f"dataset split directory contains no supported images: {image_root}")
-    if len(samples) <= limit:
-        return samples
-    indices = np.rint(np.linspace(0, len(samples) - 1, limit)).astype(int)
-    return [samples[index] for index in indices]
+    # Prefer frames that actually contain labelled objects so the gate compares
+    # something real.  Background-only frames remain the fallback: they are
+    # legitimate validation images, they just cannot prove export consistency.
+    label_directory = _label_directory(image_root)
+    labeled = [path for path in candidates if _has_labels(path, label_directory)]
+    labeled_set = set(labeled)
+    unlabeled = [path for path in candidates if path not in labeled_set]
+    samples = _evenly_spaced(labeled, limit)
+    remaining = limit - len(samples)
+    if remaining > 0:
+        samples.extend(_evenly_spaced(unlabeled, remaining))
+    return [str(path) for path in samples]
 
 
-def _normalize(result) -> list[dict]:
+def _label_directory(image_root: Path) -> Path | None:
+    """Return the YOLO labels directory that mirrors the split, if any.
+
+    Datasets ship both ``images/val`` + ``labels/val`` and ``val/images`` +
+    ``val/labels``; the release builder emits the latter.
+    """
+    if image_root.name == "images":
+        candidate = image_root.parent / "labels"
+        return candidate if candidate.is_dir() else None
+    if image_root.parent.name == "images":
+        candidate = image_root.parent.parent / "labels" / image_root.name
+        return candidate if candidate.is_dir() else None
+    return None
+
+
+def _has_labels(image: Path, label_directory: Path | None) -> bool:
+    if label_directory is None:
+        return False
+    label = label_directory / f"{image.stem}.txt"
+    try:
+        return label.is_file() and bool(label.read_text(encoding="utf-8").strip())
+    except OSError:
+        return False
+
+
+def _evenly_spaced(paths: list[Path], limit: int) -> list[Path]:
+    if limit <= 0 or not paths:
+        return []
+    if len(paths) <= limit:
+        return list(paths)
+    indices = np.rint(np.linspace(0, len(paths) - 1, limit)).astype(int)
+    return [paths[index] for index in indices]
+
+
+def _rasterize_polygon(polygon: list[float] | np.ndarray | None, image_shape: tuple[int, int]) -> np.ndarray | None:
+    """Turn normalized xy pairs into a boolean mask on the original image."""
+    if polygon is None:
+        return None
+    points = np.asarray(polygon, dtype=np.float64).reshape(-1)
+    if points.size < 6 or points.size % 2:
+        return None
+    height, width = image_shape
+    pixels = np.stack(
+        [
+            np.round(points[0::2] * width),
+            np.round(points[1::2] * height),
+        ],
+        axis=1,
+    ).astype(np.int32)
+    raster = np.zeros((height, width), dtype=np.uint8)
+    cv2.fillPoly(raster, [pixels], 1)
+    return raster.astype(bool)
+
+
+def _normalize_pt(result, image_shape: tuple[int, int]) -> list[dict]:
     boxes = result.boxes
     if boxes is None:
         return []
     xyxy = boxes.xyxy.detach().cpu().numpy()
     confidences = boxes.conf.detach().cpu().numpy()
     classes = boxes.cls.detach().cpu().numpy()
-    masks = result.masks.data.detach().cpu().numpy() if result.masks is not None else None
+    height, width = image_shape
+    xy = getattr(result.masks, "xy", None) if result.masks is not None else None
     normalized = []
     for index in range(len(xyxy)):
+        mask = None
+        if xy is not None and index < len(xy) and len(xy[index]):
+            polygon = np.asarray(xy[index], dtype=np.float64).reshape(-1, 2)
+            normalized_polygon = np.stack(
+                [polygon[:, 0] / width, polygon[:, 1] / height], axis=1
+            ).reshape(-1)
+            mask = _rasterize_polygon(normalized_polygon, image_shape)
         normalized.append({
             "class_id": int(classes[index]),
             "confidence": float(confidences[index]),
             "box": [float(value) for value in xyxy[index]],
-            "mask": masks[index] if masks is not None and index < len(masks) else None,
+            "mask": mask,
+        })
+    return normalized
+
+
+def _normalize_onnx(detections: list[dict], image_shape: tuple[int, int]) -> list[dict]:
+    normalized = []
+    for detection in detections:
+        normalized.append({
+            "class_id": int(detection["class_id"]),
+            "confidence": float(detection["confidence"]),
+            "box": [float(value) for value in detection["box"]],
+            "mask": _rasterize_polygon(detection.get("polygon"), image_shape),
         })
     return normalized
 
@@ -157,11 +239,23 @@ def _compare(pt_items: list[dict], onnx_items: list[dict], task_type: str) -> di
             pair["mask_passed"] = pair["mask_iou"] is not None and pair["mask_iou"] >= 0.75
         pair["passed"] = pair["box_iou"] >= 0.8 and pair["confidence_delta"] <= 0.15
         pairs.append(pair)
-    passed = len(pt_items) == len(onnx_items) == sum(1 for pair in pairs if pair["passed"])
-    mask_consistency = task_type != "segment" or all(pair.get("mask_passed", False) for pair in pairs)
+    effective = bool(pairs)
+    passed_pairs = sum(1 for pair in pairs if pair["passed"])
+    # An image where neither detector sees anything is not evidence either way:
+    # it must never count as a verified comparison, or a gate can go green
+    # without comparing a single box.  It still counts as agreement, though, so
+    # a genuinely empty background frame does not fail a healthy model; run()
+    # refuses to pass a gate that produced no effective comparison at all.
+    passed = (not pt_items and not onnx_items) or (
+        effective and len(pt_items) == len(onnx_items) == passed_pairs == len(pairs)
+    )
+    mask_consistency = task_type != "segment" or (
+        effective and all(pair.get("mask_passed", False) for pair in pairs)
+    )
     return {
         "passed": passed,
         "mask_consistency": mask_consistency,
+        "effective": effective,
         "pt_count": len(pt_items),
         "onnx_count": len(onnx_items),
         "pairs": pairs,
@@ -199,25 +293,52 @@ def _write_comparison_overlay(
         raise ValueError(f"unable to write gate comparison image: {output}")
 
 
+def _coverage(sample_reports: list[dict], task_type: str) -> tuple[bool, bool, int]:
+    """Aggregate per-sample reports; a gate that compared nothing cannot pass."""
+    effective_reports = [report for report in sample_reports if report["effective"]]
+    consistency_passed = (
+        bool(sample_reports)
+        and bool(effective_reports)
+        and all(report["passed"] for report in sample_reports)
+    )
+    mask_consistency_passed = task_type != "segment" or (
+        bool(effective_reports)
+        and all(report["mask_consistency"] for report in effective_reports)
+    )
+    return consistency_passed, mask_consistency_passed, len(effective_reports)
+
+
 def run(manifest_path: Path) -> int:
     from ultralytics import YOLO
     import torch
     import ultralytics
 
+    from yolo_factory.inference.onnx_engine import OnnxDetector
+
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     pt_path = Path(manifest["pt_path"]).resolve()
     data_yaml = Path(manifest["data_yaml_path"]).resolve()
     output = manifest_path.parent / "result.json"
+    task_type = manifest["task_type"]
     pt_model = YOLO(str(pt_path))
     onnx_path = _export_onnx_isolated(pt_path, manifest_path.parent, manifest["image_size"])
-    onnx_model = YOLO(str(onnx_path), task=manifest["task_type"])
+    # The gate has to exercise the same code path production runs.  Loading the
+    # ONNX through ultralytics used to hide OnnxDetector bugs — most recently the
+    # letterbox padding error that shifted every mask towards the image centre
+    # while the gate stayed green.
+    onnx_detector = OnnxDetector(str(onnx_path), conf=0.25)
+    onnx_detector.task = task_type
     sample_reports = []
     for sample_index, source in enumerate(_samples(data_yaml), start=1):
+        image = cv2.imread(str(source))
+        if image is None:
+            raise ValueError(f"unable to read gate sample image: {source}")
+        image_shape = image.shape[:2]
         pt_result = _predict(pt_model, source, image_size=manifest["image_size"], device=manifest["device"])
-        onnx_result = _predict(onnx_model, source, image_size=manifest["image_size"], device="cpu")
-        pt_items = _normalize(pt_result)
-        onnx_items = _normalize(onnx_result)
-        sample_report = {"source": source, **_compare(pt_items, onnx_items, manifest["task_type"])}
+        onnx_detections, _ = onnx_detector.detect(image, conf=0.25)
+        pt_items = _normalize_pt(pt_result, image_shape)
+        onnx_items = _normalize_onnx(onnx_detections, image_shape)
+        sample_report = {"source": source, **_compare(pt_items, onnx_items, task_type)}
         if manifest["task_type"] == "segment" and (
             not sample_report["passed"] or not sample_report["mask_consistency"]
         ):
@@ -225,8 +346,9 @@ def run(manifest_path: Path) -> int:
             _write_comparison_overlay(Path(source), pt_items, onnx_items, sample_report["pairs"], comparison_path)
             sample_report["comparison_path"] = str(comparison_path.resolve())
         sample_reports.append(sample_report)
-    consistency_passed = bool(sample_reports) and all(report["passed"] for report in sample_reports)
-    mask_consistency_passed = bool(sample_reports) and all(report["mask_consistency"] for report in sample_reports)
+    consistency_passed, mask_consistency_passed, effective_count = _coverage(
+        sample_reports, task_type
+    )
     result = {
         "passed": consistency_passed,
         "gates": {
@@ -236,6 +358,7 @@ def run(manifest_path: Path) -> int:
             "consistency": consistency_passed,
             "mask_consistency": mask_consistency_passed,
         },
+        "coverage": {"samples": len(sample_reports), "effective": effective_count},
         "artifacts": {"pt": file_metadata(pt_path), "onnx": file_metadata(onnx_path)},
         "environment": {"python": platform.python_version(), "torch": torch.__version__, "cuda": str(torch.version.cuda), "ultralytics": ultralytics.__version__},
         "samples": sample_reports,
