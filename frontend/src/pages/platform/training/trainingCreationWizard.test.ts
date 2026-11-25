@@ -3,7 +3,7 @@ import { buildConfirmationRows, describeEarlyStopping, moveWizardStep, trainingC
 
 describe('training creation wizard', () => {
   it('owns fields in four ordered steps', () => {
-    expect(trainingCreationSteps.map((step) => step.title)).toEqual(['基础设置', '训练策略', '数据增强', '确认启动'])
+    expect(trainingCreationSteps.map((step) => step.title)).toEqual(['数据与模型', '训练设置', '数据增强', '确认启动'])
     expect(trainingCreationSteps[1].fields).toContain('patience')
     expect(trainingCreationSteps[2].fields).toContain('augmentation')
   })

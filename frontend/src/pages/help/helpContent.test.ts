@@ -5,11 +5,26 @@ import { helpChapters, searchHelp } from './helpContent'
 describe('offline help content', () => {
   it('covers the full product manual structure', () => {
     expect(helpChapters.map((chapter) => chapter.id)).toEqual([
-      'quick-start', 'workflow', 'native-annotation', 'pages', 'models', 'data', 'troubleshooting', 'deployment', 'training-quality', 'glossary',
+      'quick-start', 'account-session', 'ai-connections', 'workflow', 'native-annotation', 'pages', 'models', 'data', 'troubleshooting', 'deployment', 'training-quality', 'glossary',
     ])
   })
 
-  it.each(['原生标注', '修改类别', 'SAM2', '追加图片', '审核通过'])(
+  it.each(['登录', '密码重置', '超级管理员', '审计日志', '会话'])(
+    'documents account topic: %s',
+    (keyword) => {
+      expect(searchHelp(keyword).map((chapter) => chapter.id)).toContain('account-session')
+    },
+  )
+
+  it('does not claim the platform has no login', () => {
+    const security = helpChapters
+      .flatMap((chapter) => chapter.sections)
+      .find((section) => section.id === 'cloud-security')
+    expect(security).toBeDefined()
+    expect(security?.content.join('')).not.toContain('没有登录')
+  })
+
+  it.each(['原生标注', '修改类别', 'SAM2', '追加图片', '审核通过', 'AI 复核', '漏标', '标注辅助'])(
     'documents native annotation topic: %s',
     (keyword) => {
       expect(searchHelp(keyword).map((chapter) => chapter.id)).toContain('native-annotation')
@@ -18,6 +33,20 @@ describe('offline help content', () => {
 
   it.each(['安全重试', '独立测试', '证据不足'])('documents training quality topic: %s', (keyword) => {
     expect(searchHelp(keyword).map((chapter) => chapter.id)).toContain('training-quality')
+  })
+
+  it.each(['接入点', 'OpenAI 兼容', '视觉标记', '每日调用上限', 'API Key', '推理档位', 'Anthropic Messages', 'Responses', '能力实测'])(
+    'documents AI connection topic: %s',
+    (keyword) => {
+      expect(searchHelp(keyword).map((chapter) => chapter.id)).toContain('ai-connections')
+    },
+  )
+
+  it('states that even the super admin cannot see other users AI connections', () => {
+    const chapter = helpChapters.find((entry) => entry.id === 'ai-connections')
+    const text = chapter?.sections.map((section) => section.content.join('')).join('') ?? ''
+    expect(text).toContain('超级管理员也无法查看')
+    expect(text).toContain('不会向任何服务商发送图片')
   })
 
   it('searches titles, summaries and section content', () => {

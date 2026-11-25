@@ -3,7 +3,7 @@ import { CircleHelp, Minus, TrendingDown, TrendingUp } from 'lucide-react'
 import type { TrainingRunDetailsApiResponse } from '../../../api'
 import type { TrainingRun } from '../../../platform/types'
 import { phaseLabel } from '../../../components/platform/statusPresentation'
-import { earlyStopSummary, metricText, timingText } from './trainingDetails'
+import { metricText, timingText } from './trainingDetails'
 import { lossCards, metricCards, splitPresentation } from './trainingDashboardPresentation'
 import { TrainingEvidencePanel } from './TrainingEvidencePanel'
 import { TrainingFailurePanel } from './TrainingFailurePanel'
@@ -41,7 +41,7 @@ export function TrainingOverviewTab({ run, details, recoveryPending = false, onS
   onEvaluateBest?: () => void
 }) {
   const split = splitPresentation(details.split_distribution.split_counts)
-  const quality = metricCards(details.configuration.task_type, details.epoch_history)
+  const quality = metricCards(details.configuration.task_type, details.epoch_history, run.metrics)
   const losses = lossCards(details.configuration.task_type, details.epoch_history)
   const active = ['queued', 'running', 'evaluating', 'exporting', 'verifying'].includes(run.status)
   const classes = details.configuration.selected_classes
@@ -58,14 +58,13 @@ export function TrainingOverviewTab({ run, details, recoveryPending = false, onS
       onEvaluateBest={onEvaluateBest}
     />}
     {run.status === 'completed' && details.quality_report && <TrainingQualitySummary report={details.quality_report} metrics={details.test_metrics} />}
-    {run.status === 'completed' && <Alert type={details.completion?.stopped_early ? 'success' : 'info'} showIcon message={details.completion?.stopped_early ? '训练已正常提前停止' : '训练已完成'} description={earlyStopSummary(details.completion, details.configuration.patience)} />}
     {details.dataset_quality && <TrainingEvidencePanel report={details.dataset_quality} />}
 
-    <section className="training-run-strip" aria-label="训练运行状态">
+    {active && <section className="training-run-strip" aria-label="训练运行状态">
       <div className="training-run-heading">
         <div><span>当前阶段</span><Tag color={statusColor(run.status)}>{phaseLabel(run.phase)}</Tag></div>
-        <strong>{active ? '模型正在学习数据特征' : run.status === 'completed' ? '本次训练已经结束' : '本次运行已停止'}</strong>
-        <Progress percent={Math.round(run.progress)} status={run.status === 'failed' ? 'exception' : run.status === 'completed' ? 'success' : 'active'} showInfo={false} />
+        <strong>{run.status === 'queued' ? '排队等待开始，轮到后自动训练' : '模型正在学习数据特征'}</strong>
+        <Progress percent={Math.round(run.progress)} status={run.status === 'queued' ? 'normal' : 'active'} showInfo={false} />
       </div>
       <div className="training-run-stat-grid">
         <div><span>训练轮次</span><strong>{run.epoch} / {run.epochs}</strong></div>
@@ -74,10 +73,10 @@ export function TrainingOverviewTab({ run, details, recoveryPending = false, onS
         <div><span>单轮平均</span><strong>{timingText(run.status, details.timing.epoch_seconds, 'epoch')}</strong></div>
         <div><span>预计剩余</span><strong>{timingText(run.status, details.timing.eta_seconds, 'eta')}</strong></div>
       </div>
-    </section>
+    </section>}
 
     <section className="training-summary-section" aria-labelledby="training-quality-heading">
-      <div className="training-section-heading"><div><h3 id="training-quality-heading">核心质量指标</h3><p>来自最近一次有效验证；同一数据集内通常越高越好。</p></div><Tag>{details.epoch_history.length ? `最新第 ${details.epoch_history.at(-1)?.epoch} 轮` : '尚无验证结果'}</Tag></div>
+      <div className="training-section-heading"><div><h3 id="training-quality-heading">核心质量指标</h3><p>来自最近一次有效验证；同一数据集内通常越高越好。</p></div><Tag>{details.epoch_history.length ? `最新第 ${details.epoch_history.at(-1)?.epoch} 轮` : quality.some((item) => item.value != null) ? '来自训练汇总' : '尚无验证结果'}</Tag></div>
       <div className="training-summary-grid training-quality-grid">
         {quality.map((item) => <article className="training-summary-metric" key={item.key}>
           <div><span>{item.label}</span><Tooltip title={item.help}><CircleHelp size={14} /></Tooltip></div>

@@ -1,8 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
+  Badge,
   Button,
   Card,
+  Checkbox,
   Col,
   Descriptions,
   Divider,
@@ -13,13 +15,13 @@ import {
   Input,
   InputNumber,
   Layout,
-  Menu,
   Modal,
   Pagination,
   Progress,
   Row,
   Select,
   Skeleton,
+  Slider,
   Space,
   Spin,
   Table,
@@ -36,7 +38,6 @@ import {
   Box,
   Boxes,
   Check,
-  CircleHelp,
   Database,
   Download,
   Eye,
@@ -45,11 +46,9 @@ import {
   Gauge,
   HardDrive,
   Images,
+  MessageSquareText,
   MoreHorizontal,
-  Pencil,
-  Play,
   PencilRuler,
-  Plus,
   RefreshCw,
   ScanSearch,
   Server,
@@ -59,20 +58,27 @@ import {
   X,
 } from 'lucide-react'
 import dayjs from 'dayjs'
-import { navigationLabels, navigationMenuItems, pathForView, viewFromPath, type ViewKey } from './navigation'
+import { pathForView, sectionLabelForView, viewFromPath, type ViewKey } from './navigation'
+import { useAuth } from './auth/AuthContext'
 import { navigationDecision } from './navigationGuard'
 import { historyTravel } from './navigationHistory'
 import { applyBulkStatus, effectiveFrameStatus, selectFrameRange, type ReviewStatusFilter } from './pages/review/bulkSelection'
 import { formatRecycleBytes, formatRecycleExpiry, recyclePurgeConfirmation, recycleTrashConfirmation } from './pages/review/frameRecyclePresentation'
 import { formatReleaseSplit } from './pages/datasets/releaseSplit'
 import { formatDatasetReleaseLabel } from './pages/datasets/datasetReleasePresentation'
-import { buildDisplayNamePayload, taskDisplayNameRows, type TaskDisplayNameRow } from './pages/tasks/taskDisplayNames'
+import DatasetTreeTable from './pages/datasets/DatasetTreeTable'
+import { taskDisplayName, taskOptionLabel, taskQualifiedName } from './taskPresentation'
 import { IMAGE_UPLOAD_GUIDANCE, uploadLimitError } from './uploadPolicy'
 import { parseReviewUrlState, reviewUrlSearch } from './pages/review/reviewUrlState'
 import { reviewStatusLabel } from './pages/review/reviewStatusPresentation'
+import { annotationHandoffSearch, createReviewSaveLock, resolveReviewTaskId, reviewHandoffSearch, saveAndHandoff, type WorkflowNavigate, type WorkflowNavigationOptions } from './workflowHandoff'
 import { createRequestId } from './requestId'
+import ChangePasswordModal from './components/ChangePasswordModal'
+import FeedbackBoard from './pages/feedback/FeedbackBoard'
+import { SideDock } from './components/SideDock'
 import { MobileBottomNavigation } from './components/mobile/MobileBottomNavigation'
 import { MobileRecordCard } from './components/mobile/MobileRecordCard'
+import { dashboardDataFromOverview } from './platform/apiPlatformRepository'
 import { useMobileViewport } from './responsive/useMobileViewport'
 import {
   api,
@@ -81,22 +87,46 @@ import {
   type DatasetReconciliationFinding,
   type FrameAssetSummary,
   type HealthStatus,
+  type LabelModelApiResponse,
+  type PrelabelStatsApiResponse,
   type JobStatus,
   type TaskSummary,
   type VideoCollectionSummary,
+  type WorkspaceOverview,
   type DuplicateGroupSummary,
   type RecycledFrameSummary,
   type RecycleBinSummary,
 } from './api'
 
-const { Header, Sider, Content } = Layout
+const { Header, Content } = Layout
 
 const PlatformDashboardPage = lazy(() => import('./pages/platform/DashboardPage'))
 const TrainingPage = lazy(() => import('./pages/platform/TrainingPage'))
 const ModelsPage = lazy(() => import('./pages/platform/ModelsPage'))
 const InferencePage = lazy(() => import('./pages/platform/InferencePage'))
+const AiConnectionsPage = lazy(() => import('./pages/platform/AiConnectionsPage'))
 const AnnotationPage = lazy(() => import('./pages/annotation/AnnotationPage'))
 const HelpCenterPage = lazy(() => import('./pages/help/HelpCenterPage'))
+const UserManagementPage = lazy(() => import('./pages/admin/UserManagementPage'))
+const SystemPage = lazy(() => import('./pages/platform/SystemPage'))
+const TasksPage = lazy(() => import('./pages/tasks/TasksPage'))
+const VideosPage = lazy(() => import('./pages/videos/VideosPage'))
+
+const JOB_POLL_TIMEOUT_MS = 30 * 60_000
+
+/** Wait for a background job, but never forever: a stuck job must surface an error. */
+async function waitForJob(jobId: string): Promise<void> {
+  const deadline = Date.now() + JOB_POLL_TIMEOUT_MS
+  for (;;) {
+    const job = await api.getJobStatus(jobId)
+    if (job.status === 'completed') return
+    if (job.status === 'failed') throw new Error(job.message)
+    if (Date.now() > deadline) {
+      throw new Error('后台任务超过 30 分钟仍未结束，请到任务面板查看结果')
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 800))
+  }
+}
 
 const formatBytes = (value: number) => {
   if (value < 1024) return `${value} B`
@@ -107,16 +137,19 @@ const formatBytes = (value: number) => {
 
 type NavigationGuardRegistration = {
   pendingCount: number
+  busy?: boolean
   save: () => Promise<void>
   discard: () => void
 }
 
 function App() {
   const isMobile = useMobileViewport()
+  const { user, logout } = useAuth()
   const [view, setView] = useState<ViewKey>(() => viewFromPath(window.location.pathname))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
+  const [overview, setOverview] = useState<WorkspaceOverview | null>(null)
   const [tasks, setTasks] = useState<TaskSummary[]>([])
   const [collections, setCollections] = useState<VideoCollectionSummary[]>([])
   const [releases, setReleases] = useState<DatasetReleaseSummary[]>([])
@@ -131,24 +164,26 @@ function App() {
   // Global Job Progress state
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null)
+  const [passwordOpen, setPasswordOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [feedbackUnread, setFeedbackUnread] = useState(0)
+  const syncFeedbackUnread = useCallback((count: number) => setFeedbackUnread(count), [])
 
+  // One aggregate request instead of the five this shell used to fire on its
+  // own (plus the four the dashboard page fired again). On a link with ~70 ms
+  // round trips those round trips alone were most of the perceived load time.
   const load = async () => {
     setLoading(true)
     setError('')
     try {
-      const [nextSummary, nextTasks, nextCollections, nextReleases, nextHealth] =
-        await Promise.all([
-          api.dashboard(),
-          api.tasks(),
-          api.collections(),
-          api.releases(),
-          api.health(),
-        ])
-      setSummary(nextSummary)
-      setTasks(nextTasks)
-      setCollections(nextCollections)
-      setReleases(nextReleases)
-      setHealth(nextHealth)
+      const next = await api.workspaceOverview()
+      setOverview(next)
+      setSummary(next.summary)
+      setTasks(next.tasks)
+      setCollections(next.collections.items)
+      setReleases(next.releases.items)
+      setHealth(next.health)
+      setFeedbackUnread(next.feedback?.unread ?? 0)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '无法连接后端服务')
     } finally {
@@ -172,9 +207,11 @@ function App() {
     if (view === 'system') void refreshHealth()
   }, [view, refreshHealth])
 
-  const commitNavigation = useCallback((nextView: ViewKey, replace = false) => {
+  const commitNavigation = useCallback((nextView: ViewKey, options: boolean | WorkflowNavigationOptions = false) => {
     if (viewRef.current === 'review') lastReviewSearch.current = window.location.search
-    const path = `${pathForView(nextView)}${nextView === 'review' ? lastReviewSearch.current : ''}`
+    const replace = typeof options === 'boolean' && options
+    const search = typeof options === 'object' ? options.search : nextView === 'review' ? lastReviewSearch.current : ''
+    const path = pathForView(nextView) + search
     if (replace) window.history.replaceState({ view: nextView, position: historyPositionRef.current }, '', path)
     else {
       historyPositionRef.current += 1
@@ -184,22 +221,26 @@ function App() {
     setView(nextView)
   }, [])
 
-  const navigate = useCallback((nextView: ViewKey, replace = false) => {
+  const navigate = useCallback((nextView: ViewKey, options: boolean | WorkflowNavigationOptions = false) => {
     const guard = navigationGuard.current
+    if (guard?.busy) {
+      message.info('正在保存筛选，请等待保存完成。')
+      return
+    }
     const decision = navigationDecision(guard?.pendingCount ?? 0, viewRef.current, nextView)
     if (decision === 'stay') return
     if (decision === 'navigate' || !guard) {
-      commitNavigation(nextView, replace)
+      commitNavigation(nextView, options)
       return
     }
 
     let dialog: ReturnType<typeof Modal.confirm>
     dialog = Modal.confirm({
       title: '存在未保存的筛选修改',
-      content: <div><p>当前有 {guard.pendingCount} 项图片状态尚未同步到数据库。</p><Button danger type="link" onClick={() => { guard.discard(); dialog.destroy(); commitNavigation(nextView, replace) }}>放弃修改并离开</Button></div>,
+      content: <div><p>当前有 {guard.pendingCount} 项图片状态尚未同步到数据库。</p><Button danger type="link" onClick={() => { guard.discard(); dialog.destroy(); commitNavigation(nextView, options) }}>放弃修改并离开</Button></div>,
       okText: '保存并离开',
       cancelText: '继续编辑',
-      onOk: async () => { await guard.save(); commitNavigation(nextView, replace) },
+      onOk: async () => { await guard.save(); commitNavigation(nextView, options) },
     })
   }, [commitNavigation])
 
@@ -237,6 +278,11 @@ function App() {
         return
       }
       const travel = historyTravel(historyPositionRef.current, targetPosition)
+      if (navigationGuard.current?.busy && travel && targetPosition != null) {
+        allowHistoryTravel.current = true
+        window.history.go(travel.restoreDelta)
+        return
+      }
       if ((navigationGuard.current?.pendingCount ?? 0) > 0 && target !== viewRef.current && travel && targetPosition != null) {
         pendingHistoryTravel.current = { targetView: target, targetPosition, resumeDelta: travel.resumeDelta }
         window.history.go(travel.restoreDelta)
@@ -252,7 +298,7 @@ function App() {
 
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if ((navigationGuard.current?.pendingCount ?? 0) === 0) return
+      if (!navigationGuard.current?.busy && (navigationGuard.current?.pendingCount ?? 0) === 0) return
       event.preventDefault()
       event.returnValue = ''
     }
@@ -263,10 +309,12 @@ function App() {
   // Poll background job if active
   useEffect(() => {
     if (!activeJobId) return
-    let timer: number
+    let cancelled = false
+    let timer: number | undefined
     const poll = async () => {
       try {
         const status = await api.getJobStatus(activeJobId)
+        if (cancelled) return
         setJobStatus(status)
         if (status.status === 'completed' || status.status === 'failed') {
           setActiveJobId(null)
@@ -280,43 +328,37 @@ function App() {
           timer = window.setTimeout(poll, 1500)
         }
       } catch (e) {
+        if (cancelled) return
         setActiveJobId(null)
         setJobStatus(null)
         message.error('无法轮询后台任务 status')
       }
     }
     void poll()
-    return () => clearTimeout(timer)
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }, [activeJobId])
-
-  const title = navigationLabels[view]
 
   return (
     <Layout className="app-shell">
-      <Sider width={232} className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">TF</div>
-          <div className="brand-copy">
-            <strong>TrainForge</strong>
-            <span>模型工程平台</span>
-          </div>
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={[view]}
-          items={navigationMenuItems}
-          onClick={({ key }) => navigate(key as ViewKey)}
-        />
-        <div className="sidebar-status">
-          <Activity size={16} />
-          <span style={{ color: health?.status === 'ok' ? undefined : '#e05c52' }}>{health?.status === 'ok' ? '服务正常' : '连接断开'}</span>
-        </div>
-      </Sider>
+      <SideDock
+        activeView={view}
+        onNavigate={navigate}
+        role={user?.role}
+        healthOk={health?.status === 'ok'}
+      />
       <Layout>
         <Header className="topbar">
-          <div>
-            <h1>{title}</h1>
-            <span>{dayjs().format('YYYY年MM月DD日')}</span>
+          <div className="topbar-identity">
+            <div className="brand-mark">TF</div>
+            <div className="brand-copy">
+              <strong>TrainForge</strong>
+              <span>模型工程平台</span>
+            </div>
+            <span className="topbar-divider" aria-hidden="true" />
+            <span className="topbar-section">{sectionLabelForView(view)}</span>
           </div>
           <Space>
             {jobStatus && activeJobId && (
@@ -326,9 +368,39 @@ function App() {
                 <Progress percent={Math.round(jobStatus.progress)} size="small" style={{ width: 80, margin: 0 }} />
               </div>
             )}
+            <Tooltip title="版本留言板">
+              <Badge count={feedbackUnread} size="small" offset={[-2, 2]}>
+                <Button icon={<MessageSquareText size={17} />} onClick={() => setFeedbackOpen(true)}>
+                  <span className="topbar-feedback-label">留言板</span>
+                </Button>
+              </Badge>
+            </Tooltip>
             <Tooltip title="刷新全部数据">
               <Button icon={<RefreshCw size={17} />} onClick={() => void load()} loading={loading} />
             </Tooltip>
+            <Dropdown
+              menu={{
+                items: [
+                  {
+                    key: 'password',
+                    label: '修改密码',
+                    onClick: () => setPasswordOpen(true),
+                  },
+                  {
+                    key: 'logout',
+                    label: '退出登录',
+                    onClick: () => void logout(),
+                  },
+                ],
+              }}
+            >
+              <Button type="text" className="topbar-user">
+                <Space size={6}>
+                  <span>{user?.display_name || user?.username}</span>
+                  {user?.role === 'super_admin' && <Tag color="gold">超管</Tag>}
+                </Space>
+              </Button>
+            </Dropdown>
           </Space>
         </Header>
         <Content className="content">
@@ -347,6 +419,7 @@ function App() {
           ) : (
             <View
               view={view}
+              overview={overview}
               summary={summary}
               tasks={tasks}
               collections={collections}
@@ -362,38 +435,55 @@ function App() {
         </Content>
       </Layout>
       {isMobile && <MobileBottomNavigation activeView={view} onNavigate={navigate} />}
+      <ChangePasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+      <FeedbackBoard
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        onUnreadChange={syncFeedbackUnread}
+      />
     </Layout>
   )
 }
 
 function View(props: {
   view: ViewKey
+  overview: WorkspaceOverview | null
   summary: DashboardSummary | null
   tasks: TaskSummary[]
   collections: VideoCollectionSummary[]
   releases: DatasetReleaseSummary[]
   health: HealthStatus | null
-  onNavigate: (view: ViewKey) => void
+  onNavigate: WorkflowNavigate
   onNavigationGuardChange: (guard: NavigationGuardRegistration | null) => void
   onJobStarted: (jobId: string) => void
   refreshDashboard: () => void
   refreshHealth: () => void
 }) {
-  if (props.view === 'dashboard') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><PlatformDashboardPage onNavigate={props.onNavigate} /></Suspense>
+  const { user } = useAuth()
+  if (props.view === 'dashboard') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><PlatformDashboardPage onNavigate={props.onNavigate} initialData={props.overview ? dashboardDataFromOverview(props.overview) : undefined} /></Suspense>
   if (props.view === 'training') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><TrainingPage /></Suspense>
   if (props.view === 'models') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><ModelsPage /></Suspense>
   if (props.view === 'inference') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><InferencePage /></Suspense>
   if (props.view === 'annotation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><AnnotationPage tasks={props.tasks} onNavigate={props.onNavigate} refreshDashboard={props.refreshDashboard} /></Suspense>
+  if (props.view === 'ai') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><AiConnectionsPage /></Suspense>
   if (props.view === 'help') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><HelpCenterPage /></Suspense>
-  if (props.view === 'tasks') return <TasksTable data={props.tasks} refreshDashboard={props.refreshDashboard} />
+  if (props.view === 'users') {
+    if (user?.role !== 'super_admin') {
+      return <Alert type="warning" showIcon message="仅超级管理员可访问用户管理" />
+    }
+    return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><UserManagementPage /></Suspense>
+  }
+  if (props.view === 'tasks') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><TasksPage onNavigate={props.onNavigate} refreshDashboard={props.refreshDashboard} /></Suspense>
   if (props.view === 'videos') {
     return (
-      <VideosView
-        collections={props.collections}
-        tasks={props.tasks}
-        onJobStarted={props.onJobStarted}
-        refreshDashboard={props.refreshDashboard}
-      />
+      <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}>
+        <VideosPage
+          tasks={props.tasks}
+          onNavigate={props.onNavigate}
+          onJobStarted={props.onJobStarted}
+          refreshDashboard={props.refreshDashboard}
+        />
+      </Suspense>
     )
   }
   if (props.view === 'review') {
@@ -409,8 +499,14 @@ function View(props: {
       />
     )
   }
-  if (props.view === 'datasets') return <DatasetWorkspace data={props.releases} tasks={props.tasks} refreshDashboard={props.refreshDashboard} />
-  if (props.view === 'system') return <SystemView health={props.health} onRefresh={props.refreshHealth} />
+  if (props.view === 'datasets') return <DatasetWorkspace data={props.releases} tasks={props.tasks} refreshDashboard={props.refreshDashboard} onNavigate={props.onNavigate} />
+  if (props.view === 'system') {
+    return (
+      <Suspense fallback={<Skeleton active paragraph={{ rows: 10 }} />}>
+        <SystemPage health={props.health} onRefresh={props.refreshHealth} onNavigate={props.onNavigate} />
+      </Suspense>
+    )
+  }
   return <Dashboard data={props.summary} releases={props.releases} />
 }
 
@@ -460,358 +556,6 @@ function Dashboard({ data, releases }: { data: DashboardSummary | null; releases
   )
 }
 
-function TasksTable({ data, refreshDashboard }: { data: TaskSummary[]; refreshDashboard: () => void }) {
-  const [open, setOpen] = useState(false)
-  const [editingTask, setEditingTask] = useState<TaskSummary>()
-  const [submitting, setSubmitting] = useState(false)
-  const [form] = Form.useForm()
-  const [editForm] = Form.useForm<{ rows: TaskDisplayNameRow[] }>()
-  const resetTaskForm = () => {
-    form.resetFields()
-    form.setFieldsValue({ task_type: 'detect', class_rows: [{ name: '', display_name: '' }] })
-  }
-  const openTaskForm = () => {
-    resetTaskForm()
-    setOpen(true)
-  }
-  const closeTaskForm = () => {
-    setOpen(false)
-    resetTaskForm()
-  }
-  const deleteTask = (task: TaskSummary, cascade: boolean) => Modal.confirm({
-    title: cascade ? `级联删除任务 ${task.id}？` : `删除任务 ${task.id}？`,
-    content: cascade ? '将永久删除该任务的图片、视频、标注、数据集、训练、模型、推理记录和全部托管产物。此操作不可恢复。' : '仅当任务没有任何下游数据时才会删除；存在依赖时系统会拒绝操作。',
-    okText: cascade ? '确认级联删除' : '确认删除',
-    okButtonProps: { danger: true },
-    cancelText: '取消',
-    onOk: async () => {
-      try {
-        await api.deleteTask(task.id, true, cascade)
-        await refreshDashboard()
-        message.success(cascade ? '任务及全部下游数据已删除' : '任务已删除')
-      } catch (error) {
-        message.error(error instanceof Error ? error.message : '删除任务失败')
-        throw error
-      }
-    },
-  })
-  const createTask = async () => {
-    try {
-      const values = await form.validateFields()
-      setSubmitting(true)
-      const rows = values.class_rows as Array<{ name: string; display_name?: string }>
-      await api.createTask({
-        id: values.id,
-        task_type: values.task_type,
-        classes: rows.map((row) => row.name.trim()),
-        class_display_names: Object.fromEntries(rows.filter((row) => row.display_name?.trim()).map((row) => [row.name.trim(), row.display_name!.trim()])),
-      })
-      closeTaskForm()
-      refreshDashboard()
-      message.success('任务创建成功，可以继续导入图片或视频')
-    } catch (error) {
-      if (error instanceof Error) message.error(error.message)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-  const updateTask = async () => {
-    if (!editingTask) return
-    try {
-      const values = await editForm.validateFields()
-      setSubmitting(true)
-      await api.updateTask(editingTask.id, buildDisplayNamePayload(values.rows))
-      setEditingTask(undefined)
-      await refreshDashboard()
-      message.success('中文类别名称已更新，标注页面将立即使用新名称')
-    } catch (error) {
-      if (error instanceof Error) message.error(error.message)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-  return <>
-    <section className="panel table-panel">
-      <div className="panel-heading"><div><h2>任务管理</h2><p>定义任务类型和稳定的类别契约，后续数据、训练和模型均归属于任务</p></div><Button type="primary" icon={<Plus size={16} />} onClick={openTaskForm}>新建任务</Button></div>
-      {data.length ? <div className="task-contract-list">
-        {data.map((task) => <article className="task-contract-card" key={task.id}>
-          <div className="task-contract-identity">
-            <span>任务契约</span>
-            <strong>{task.id}</strong>
-            <Tag color={task.task_type === 'detect' ? 'blue' : 'purple'}>{task.task_type}</Tag>
-          </div>
-          <div className="task-contract-classes">
-            <div className="task-contract-section-label">类别 <span>{task.classes.length}</span></div>
-            <div className="tag-list">
-              {task.classes.map((value) => <Tag key={value}>{task.class_display_names[value] ? `${task.class_display_names[value]}（${value}）` : value}</Tag>)}
-            </div>
-          </div>
-          <dl className="task-contract-meta">
-            <div><dt>标注格式</dt><dd>{task.annotation_format}</dd></div>
-            <div><dt>创建时间</dt><dd><time>{dayjs(task.created_at).format('YYYY-MM-DD HH:mm')}</time></dd></div>
-          </dl>
-          <div className="task-contract-actions">
-            <Tooltip title="编辑中文显示名称"><Button aria-label={`编辑 ${task.id} 的中文显示名称`} icon={<Pencil size={14} />} onClick={() => {
-              setEditingTask(task)
-              editForm.setFieldsValue({ rows: taskDisplayNameRows(task.classes, task.class_display_names) })
-            }} /></Tooltip>
-            <Dropdown trigger={['click']} menu={{ items: [
-              { key: 'delete', label: '安全删除任务', danger: true },
-              { key: 'cascade', label: '级联删除全部数据', danger: true },
-            ], onClick: ({ key }) => deleteTask(task, key === 'cascade') }}>
-              <Tooltip title="更多删除操作"><Button aria-label={`更多 ${task.id} 删除操作`} icon={<MoreHorizontal size={15} />} /></Tooltip>
-            </Dropdown>
-          </div>
-        </article>)}
-      </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无任务，请先创建检测或分割任务" />}
-    </section>
-    <Modal title="新建 YOLO 任务" open={open} okText="创建任务" cancelText="取消" confirmLoading={submitting} onOk={() => void createTask()} onCancel={closeTaskForm} afterClose={resetTaskForm} destroyOnHidden>
-      <Alert type="info" showIcon message="类别顺序会决定 YOLO 标签中的 class id，任务投入使用后请保持稳定。" style={{ marginBottom: 18 }} />
-      <Form form={form} layout="vertical" initialValues={{ task_type: 'detect', class_rows: [{ name: '', display_name: '' }] }}>
-        <Form.Item name="id" label="任务系统标识" extra="用于数据目录、接口和训练记录。创建后不建议修改；请使用小写字母、数字和连字符，例如 surface-defects。" rules={[{ required: true, message: '请输入任务系统标识' }, { pattern: /^[a-z0-9]+(?:-[a-z0-9]+)*$/, message: '请使用小写字母、数字和连字符，例如 surface-defects' }]}><Input placeholder="surface-defects" /></Form.Item>
-        <Form.Item name="task_type" label="任务类型" rules={[{ required: true }]}><Select options={[{ value: 'detect', label: '目标检测（矩形框 / yolo-detect）' }, { value: 'segment', label: '实例分割（多边形 / yolo-seg）' }]} /></Form.Item>
-        <Form.Item label="标注类别" extra="class id 按行顺序从 0 开始；英文标识用于训练，中文名称用于界面识别。" required>
-          <Form.List name="class_rows">
-            {(fields, { add, remove }) => <Space direction="vertical" style={{ width: '100%' }}>
-              {fields.map((field, index) => <Space.Compact block key={field.key}>
-                <Form.Item noStyle name={[field.name, 'name']} rules={[{ required: true, message: '请输入英文标识' }, { pattern: /^[A-Za-z0-9_-]+$/, message: '仅支持字母、数字、_ 和 -' }]}><Input addonBefore={`ID ${index}`} placeholder="scratch" /></Form.Item>
-                <Form.Item noStyle name={[field.name, 'display_name']}><Input placeholder="中文显示名，例如：划痕" /></Form.Item>
-                <Button danger icon={<Trash2 size={15} />} disabled={fields.length === 1} onClick={() => remove(field.name)} />
-              </Space.Compact>)}
-              <Button type="dashed" icon={<Plus size={15} />} onClick={() => add({ name: '', display_name: '' })}>添加类别</Button>
-            </Space>}
-          </Form.List>
-        </Form.Item>
-      </Form>
-    </Modal>
-    <Modal title={`编辑类别中文名称 · ${editingTask?.id ?? ''}`} open={Boolean(editingTask)} okText="保存中文名称" cancelText="取消" confirmLoading={submitting} onOk={() => void updateTask()} onCancel={() => setEditingTask(undefined)} destroyOnHidden>
-      <Alert type="info" showIcon message="Class ID、英文标识和顺序已锁定，只修改界面显示的中文名称，不会影响已有 YOLO 标注。" style={{ marginBottom: 18 }} />
-      <Form form={editForm} layout="vertical">
-        <Form.List name="rows">{(fields) => <Space direction="vertical" style={{ width: '100%' }}>
-          {fields.map((field, index) => {
-            const className = editingTask?.classes[index] ?? ''
-            return <div className="task-class-edit-row" key={field.key}>
-              <div><strong>ID {index}</strong><code>{className}</code></div>
-              <Form.Item name={[field.name, 'classId']} hidden><InputNumber /></Form.Item>
-              <Form.Item name={[field.name, 'className']} hidden><Input /></Form.Item>
-              <Form.Item name={[field.name, 'displayName']} label="中文显示名称" style={{ margin: 0 }}><Input allowClear placeholder="例如：电梯编号标签" /></Form.Item>
-            </div>
-          })}
-        </Space>}</Form.List>
-      </Form>
-    </Modal>
-  </>
-}
-
-// Interactive Videos View (Import & Extract)
-function VideosView(props: {
-  collections: VideoCollectionSummary[]
-  tasks: TaskSummary[]
-  onJobStarted: (jobId: string) => void
-  refreshDashboard: () => void
-}) {
-  const [importVisible, setImportVisible] = useState(false)
-  const [extractVisible, setExtractVisible] = useState(false)
-  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null)
-  const [importFiles, setImportFiles] = useState<File[]>([])
-  const [uploadProgress, setUploadProgress] = useState(0)
-  const [uploadingVideos, setUploadingVideos] = useState(false)
-
-  const [importForm] = Form.useForm()
-  const [extractForm] = Form.useForm()
-
-  const onImportSubmit = async (values: any) => {
-    if (!importFiles.length) return message.warning('请选择至少一个视频文件')
-    try {
-      setUploadingVideos(true)
-      setUploadProgress(0)
-      const res = await api.uploadVideos(values.task_id, values.collection_id, importFiles, setUploadProgress)
-      props.onJobStarted(res.job_id)
-      setImportVisible(false)
-      setImportFiles([])
-      importForm.resetFields()
-      message.success(`已上传 ${res.uploaded_count} 个视频，正在后台归档`)
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '导入失败')
-    } finally {
-      setUploadingVideos(false)
-      setUploadProgress(0)
-    }
-  }
-
-  const onExtractSubmit = async (values: any) => {
-    try {
-      const res = await api.extractFrames(
-        values.collection_id,
-        values.batch_id,
-        values.interval,
-        values.quality
-      )
-      props.onJobStarted(res.job_id)
-      setExtractVisible(false)
-      extractForm.resetFields()
-      message.success('已提交后台视频抽帧任务')
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '抽帧失败')
-    }
-  }
-
-  const deleteCollection = (record: VideoCollectionSummary, deleteArtifacts: boolean, cascade = false) => Modal.confirm({ title: cascade ? '级联删除视频集合？' : deleteArtifacts ? '删除视频集合和归档文件？' : '删除视频集合记录？', content: cascade ? '将永久删除集合、所有抽帧批次、帧标注和归档文件。' : '集合存在抽帧批次时会拒绝删除，请先在数据筛选页删除对应批次，或使用级联删除。', okText: cascade ? '确认级联删除' : deleteArtifacts ? '永久删除' : '删除记录', okButtonProps: { danger: true }, onOk: async () => { try { await api.deleteVideoCollection(record.id, deleteArtifacts, cascade); await props.refreshDashboard(); message.success(cascade ? '视频集合及抽帧数据已删除' : '视频集合已删除') } catch (error) { message.error(error instanceof Error ? error.message : '删除视频集合失败'); throw error } } })
-
-  const openExtractForm = (record: VideoCollectionSummary) => {
-    setSelectedCollectionId(record.id)
-    extractForm.setFieldsValue({
-      collection_id: record.id,
-      batch_id: `batch-${record.id}-${dayjs().format('MMDD')}`,
-      interval: 1.0,
-      quality: 95,
-    })
-    setExtractVisible(true)
-  }
-  const importSummary = {
-    batches: props.collections.length,
-    videos: props.collections.reduce((total, collection) => total + collection.asset_count, 0),
-    bytes: props.collections.reduce((total, collection) => total + collection.total_size_bytes, 0),
-  }
-
-  return (
-    <div className="stack">
-      <section className="panel table-panel">
-        <div className="panel-heading import-panel-heading">
-          <div>
-            <h2>视频归档</h2>
-            <p>源文件保留，归档副本按哈希管理</p>
-          </div>
-          <div className="import-panel-heading-actions">
-            <div className="import-summary" aria-label="归档汇总">
-              <span><strong>{importSummary.batches}</strong> 批次</span>
-              <span><strong>{importSummary.videos}</strong> 视频</span>
-              <span><strong>{formatBytes(importSummary.bytes)}</strong> 已归档</span>
-            </div>
-            <Button type="primary" icon={<Plus size={16} />} onClick={() => setImportVisible(true)}>上传新批次</Button>
-          </div>
-        </div>
-        {props.collections.length ? <div className="import-batch-list">
-          {props.collections.map((record) => <article className="import-batch-card" key={record.id}>
-            <div className="import-batch-identity">
-              <span>采集批次</span>
-              <strong title={record.id}>{record.id}</strong>
-              <code title={record.task_id}>{record.task_id}</code>
-            </div>
-            <dl className="import-batch-storage">
-              <div><dt>视频数量</dt><dd>{record.asset_count}<small> 个文件</small></dd></div>
-              <div><dt>归档容量</dt><dd>{formatBytes(record.total_size_bytes)}</dd></div>
-            </dl>
-            <div className="import-batch-timeline"><span>导入时间</span><time>{dayjs(record.created_at).format('YYYY-MM-DD HH:mm')}</time></div>
-            <div className="import-batch-actions">
-              <Button type="primary" icon={<Play size={13} />} onClick={() => openExtractForm(record)}>启动抽帧</Button>
-              <Dropdown trigger={['click']} menu={{ items: [
-                { key: 'record', label: '仅删除集合记录' },
-                { key: 'artifacts', label: '删除记录并清理归档视频', danger: true },
-                { key: 'cascade', label: '级联删除全部下游数据', danger: true },
-              ], onClick: ({ key }) => deleteCollection(record, key !== 'record', key === 'cascade') }}>
-                <Tooltip title="删除与清理"><Button aria-label={`管理 ${record.id}`} icon={<MoreHorizontal size={16} />} /></Tooltip>
-              </Dropdown>
-            </div>
-          </article>)}
-        </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无视频归档，请先上传一个采集批次" />}
-      </section>
-
-      {/* Video Import Modal */}
-      <Modal
-        title="上传新视频采集批次"
-        open={importVisible}
-        confirmLoading={uploadingVideos}
-        okText={uploadingVideos ? '上传中' : '上传并归档'}
-        okButtonProps={{ disabled: importFiles.length === 0 }}
-        closable={!uploadingVideos}
-        maskClosable={!uploadingVideos}
-        onCancel={() => { if (!uploadingVideos) { setImportVisible(false); setImportFiles([]); setUploadProgress(0); importForm.resetFields() } }}
-        onOk={() => importForm.submit()}
-        destroyOnHidden
-      >
-        <Form form={importForm} layout="vertical" onFinish={onImportSubmit}>
-          <Form.Item
-            name="task_id"
-            label="绑定业务任务"
-            rules={[{ required: true, message: '请选择绑定任务' }]}
-          >
-            <Select placeholder="选择关联的业务任务">
-              {props.tasks.map((t) => (
-                <Select.Option key={t.id} value={t.id}>
-                  {t.id} ({t.task_type === 'detect' ? '检测' : '分割'})
-                </Select.Option>
-              ))}
-            </Select>
-          </Form.Item>
-          <Form.Item
-            name="collection_id"
-            label="采集批次 ID (Collection ID)"
-            rules={[{ required: true, message: '请输入采集批次 ID' }]}
-          >
-            <Input placeholder="例如: signal-light-collection-001" />
-          </Form.Item>
-          <Form.Item
-            label="视频文件"
-            required
-            extra="支持 MP4、AVI、MOV、MKV、M4V，最多 50 个文件；单次请求总计不超过 20 GB，实际可上传容量还受服务器剩余磁盘影响。"
-          >
-            <AntUpload.Dragger
-              multiple
-              maxCount={50}
-              accept=".mp4,.avi,.mov,.mkv,.m4v,video/*"
-              beforeUpload={() => false}
-              disabled={uploadingVideos}
-              fileList={importFiles.map((file, index) => ({ uid: `${index}-${file.name}-${file.size}`, name: file.name, size: file.size, status: 'done', originFileObj: file } as any))}
-              onChange={({ fileList }) => { const files = fileList.map((item) => item.originFileObj).filter(Boolean) as File[]; const error = uploadLimitError(files, 'video'); if (error) message.error(error); else setImportFiles(files) }}
-              onRemove={(file) => { setImportFiles((items) => items.filter((item) => item.name !== file.name)); return true }}
-            >
-              <p className="ant-upload-drag-icon"><Video size={38} /></p>
-              <p>拖入视频或点击选择文件</p>
-              <p className="ant-upload-hint">可一次选择多个视频，上传完成后自动创建采集批次</p>
-            </AntUpload.Dragger>
-          </Form.Item>
-          {uploadingVideos && <Progress percent={uploadProgress} status="active" />}
-        </Form>
-      </Modal>
-
-      {/* Frame Extract Modal */}
-      <Modal
-        title="启动定时抽帧"
-        open={extractVisible}
-        onCancel={() => setExtractVisible(false)}
-        onOk={() => extractForm.submit()}
-      >
-        <Form form={extractForm} layout="vertical" onFinish={onExtractSubmit}>
-          <Form.Item name="collection_id" label="所选采集批次">
-            <Input disabled />
-          </Form.Item>
-          <Form.Item
-            name="batch_id"
-            label="生成抽帧批次 ID (Batch ID)"
-            rules={[{ required: true, message: '请输入抽帧批次 ID' }]}
-          >
-            <Input placeholder="例如: frames-signal-light-001" />
-          </Form.Item>
-          <Form.Item
-            name="interval"
-            label="抽帧时间间隔 (秒)"
-            rules={[{ required: true, message: '请输入抽帧间隔' }]}
-          >
-            <InputNumber min={0.1} max={60.0} step={0.5} style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item
-            name="quality"
-            label={<Space size={4}>JPEG 图像保存画质<Tooltip title="推荐设置为 90–95。数值越低越节省空间，但压缩模糊和伪影可能影响小目标、文字和边缘标注质量。"><CircleHelp size={14} /></Tooltip></Space>}
-            rules={[{ required: true, message: '请输入画质' }]}
-          >
-            <InputNumber min={50} max={100} style={{ width: '100%' }} />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </div>
-  )
-}
 
 // Review Workspace (Interactive Grid & Actions)
 function ReviewWorkspace(props: {
@@ -819,10 +563,16 @@ function ReviewWorkspace(props: {
   tasks: TaskSummary[]
   releases: DatasetReleaseSummary[]
   refreshDashboard: () => void
-  onNavigate: (view: ViewKey) => void
+  onNavigate: WorkflowNavigate
   onNavigationGuardChange: (guard: NavigationGuardRegistration | null) => void
   onJobStarted: (jobId: string) => void
 }) {
+  const [saveLock] = useState(createReviewSaveLock)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const initialUrlState = useRef(parseReviewUrlState(window.location.search)).current
   const restoreInitialContext = useRef(Boolean(initialUrlState.batch))
   const [batches, setBatches] = useState<{ id: string; collection_id: string }[]>([])
@@ -848,18 +598,31 @@ function ReviewWorkspace(props: {
   const [appendVisible, setAppendVisible] = useState(false)
   const [appendFiles, setAppendFiles] = useState<File[]>([])
   const [appendUploading, setAppendUploading] = useState(false)
+  const [appendProgress, setAppendProgress] = useState(0)
   const [appendVideoVisible, setAppendVideoVisible] = useState(false)
   const [appendVideoFiles, setAppendVideoFiles] = useState<File[]>([])
   const [appendVideoUploading, setAppendVideoUploading] = useState(false)
   const [appendVideoProgress, setAppendVideoProgress] = useState(0)
   const [appendVideoInterval, setAppendVideoInterval] = useState(1)
   const [appendVideoQuality, setAppendVideoQuality] = useState(95)
+  const [appendVideoStartSeconds, setAppendVideoStartSeconds] = useState<number | null>(null)
+  const [appendVideoEndSeconds, setAppendVideoEndSeconds] = useState<number | null>(null)
+  const [appendVideoMaxFrames, setAppendVideoMaxFrames] = useState<number | null>(null)
   const [recycleOpen, setRecycleOpen] = useState(false)
   const [recycleLoading, setRecycleLoading] = useState(false)
   const [recycleItems, setRecycleItems] = useState<RecycledFrameSummary[]>([])
   const [recyclePage, setRecyclePage] = useState(1)
   const [recycleTotal, setRecycleTotal] = useState(0)
   const [recycleSummary, setRecycleSummary] = useState<RecycleBinSummary>({ item_count: 0, total_bytes: 0, earliest_purge_after: null })
+  const [prelabelOpen, setPrelabelOpen] = useState(false)
+  const [prelabelLoading, setPrelabelLoading] = useState(false)
+  const [prelabelModels, setPrelabelModels] = useState<LabelModelApiResponse[]>([])
+  const [prelabelModel, setPrelabelModel] = useState<string>()
+  const [prelabelTaskId, setPrelabelTaskId] = useState<string>()
+  const [prelabelConfidence, setPrelabelConfidence] = useState(0.25)
+  const [prelabelIou, setPrelabelIou] = useState(0.7)
+  const [prelabelOverwrite, setPrelabelOverwrite] = useState(false)
+  const [prelabelStats, setPrelabelStats] = useState<PrelabelStatsApiResponse>()
 
   // Package & Import Release variables
   const [packageResult, setPackageResult] = useState<{ sha256: string; path: string; download_url: string } | null>(null)
@@ -946,6 +709,7 @@ function ReviewWorkspace(props: {
 
   // Selection actions
   const changeStatus = (filename: string, status: string) => {
+    if (saveLock.isSaving()) return
     setPendingSelections((prev) => ({
       ...prev,
       [filename]: status,
@@ -953,6 +717,7 @@ function ReviewWorkspace(props: {
   }
 
   const toggleFrameSelection = (filename: string, shiftKey: boolean) => {
+    if (saveLock.isSaving()) return
     const frame = frames.find((item) => item.filename === filename)
     if (allMatching && frame) {
       setExcludedFrameIds((current) => current.includes(frame.id) ? current.filter((id) => id !== frame.id) : [...current, frame.id])
@@ -967,21 +732,24 @@ function ReviewWorkspace(props: {
   }
 
   const bulkStatusOptions = [
-    { label: '设为保留', value: 'selected' },
-    { label: '恢复待筛选', value: 'candidate' },
-    { label: '拒绝 - 模糊', value: 'rejected/blur' },
-    { label: '拒绝 - 无目标', value: 'rejected/no-target' },
-    { label: '拒绝 - 隐私泄漏', value: 'rejected/privacy' },
-    { label: '拒绝 - 重复帧', value: 'rejected/duplicate' },
-    { label: '拒绝 - 其他', value: 'rejected/other' },
+    { label: '保留', value: 'selected' },
+    { label: '待筛选', value: 'candidate' },
+    { label: '不要：模糊', value: 'rejected/blur' },
+    { label: '不要：没有目标', value: 'rejected/no-target' },
+    { label: '不要：重复', value: 'rejected/duplicate' },
+    { label: '不要：隐私', value: 'rejected/privacy' },
+    { label: '不要：其他', value: 'rejected/other' },
   ]
+  // 历史数据里可能存在没有细分原因的 'rejected'，给一个可显示的选项，避免下拉框直接露出英文原值。
+  const frameStatusOptions = [...bulkStatusOptions, { label: '已排除', value: 'rejected' }]
 
   const applySelectedStatus = (status: string) => {
+    if (saveLock.isSaving()) return
     if (allMatching && selectedBatchId) {
       Modal.confirm({ title: `批量修改 ${Math.max(0, pageTotal - excludedFrameIds.length)} 张图片？`, content: '该操作将作为后台任务立即同步文件和数据库。', okText: '确认执行', onOk: async () => {
         const result = await api.bulkFrameSelection(selectedBatchId, { selection: { mode: 'all_matching', status: statusFilter === 'all' ? undefined : statusFilter, search, excluded_ids: excludedFrameIds }, target_status: status })
         props.onJobStarted(result.job_id)
-        for (;;) { const job = await api.getJobStatus(result.job_id); if (job.status === 'completed') break; if (job.status === 'failed') throw new Error(job.message); await new Promise((resolve) => window.setTimeout(resolve, 800)) }
+        await waitForJob(result.job_id)
         setAllMatching(false); setExcludedFrameIds([]); await loadFramePage(selectedBatchId, 1, pageSize, statusFilter, search); message.success(`已更新 ${result.affected_count} 张图片`)
       } })
       return
@@ -991,6 +759,7 @@ function ReviewWorkspace(props: {
   }
 
   const handleQuickMarkDuplicates = () => {
+    if (saveLock.isSaving()) return
     const duplicateNames = [...new Set(duplicates.flatMap((group) => group.duplicates.map((path) => path.split('/').pop() ?? '').filter(Boolean)))]
     Modal.confirm({
       title: `标记 ${duplicateNames.length} 张重复图片？`,
@@ -998,28 +767,108 @@ function ReviewWorkspace(props: {
       okText: '确认标记',
       cancelText: '取消',
       onOk: () => {
+        if (saveLock.isSaving()) return
         setPendingSelections((current) => ({ ...current, ...Object.fromEntries(duplicateNames.map((name) => [name, 'rejected/duplicate'])) }))
         message.success(`已在本地标记 ${duplicateNames.length} 张重复图片`)
       },
     })
   }
 
-  const saveSelections = async () => {
-    if (!selectedBatchId) return
-    setSubmitting(true)
+  const loadPrelabelStats = async (modelSource: string, taskId: string) => {
     try {
-      await api.updateFrameSelection(selectedBatchId, pendingSelections)
-      message.success('同步筛选状态成功！')
-      void loadBatchDetails(selectedBatchId)
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '保存筛选失败')
-      throw e
+      setPrelabelStats(await api.getPrelabelStats(modelSource, taskId))
+    } catch {
+      setPrelabelStats(undefined)
+    }
+  }
+
+  const openPrelabel = async () => {
+    if (!selectedBatchId) return
+    const taskId = resolveReviewTaskId(selectedBatchId, batches, props.collections)
+    if (!taskId) return message.error('无法确认当前批次的业务任务，请刷新批次列表后重试。')
+    setPrelabelTaskId(taskId)
+    setPrelabelOpen(true)
+    setPrelabelLoading(true)
+    setPrelabelStats(undefined)
+    try {
+      const models = await api.listLabelModels(taskId)
+      setPrelabelModels(models)
+      if (!models.length) {
+        setPrelabelModel(undefined)
+        message.warning('该任务还没有可用的已发布模型，请先在模型页发布同类型模型。')
+        return
+      }
+      const first = models[0].model_source
+      setPrelabelModel(first)
+      void loadPrelabelStats(first, taskId)
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '读取可用模型失败')
     } finally {
-      setSubmitting(false)
+      setPrelabelLoading(false)
+    }
+  }
+
+  const startPrelabel = async () => {
+    if (!selectedBatchId || !prelabelModel || !prelabelTaskId) return
+    setPrelabelLoading(true)
+    try {
+      await api.syncAnnotationImages(prelabelTaskId)
+      const result = await api.startBatchPrelabel(selectedBatchId, {
+        model_source: prelabelModel,
+        confidence: prelabelConfidence,
+        iou: prelabelIou,
+        overwrite: prelabelOverwrite,
+      })
+      setPrelabelOpen(false)
+      props.onJobStarted(result.job_id)
+      message.success(`已开始预标注 ${result.frames_total} 张图片${result.frames_skipped ? `，跳过 ${result.frames_skipped} 张已有标注` : ''}`)
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '启动预标注失败')
+    } finally {
+      setPrelabelLoading(false)
+    }
+  }
+
+  const saveSelections = (refresh = true): Promise<void> => {
+    if (!selectedBatchId) return Promise.resolve()
+    const selections = { ...pendingSelections }
+    return saveLock.run(async () => {
+      setSubmitting(true)
+      try {
+        await api.updateFrameSelection(selectedBatchId, selections)
+        if (!mounted.current) return
+        message.success('同步筛选状态成功！')
+        if (refresh) await loadBatchDetails(selectedBatchId)
+        else setPendingSelections({})
+      } catch (e) {
+        if (mounted.current) message.error(e instanceof Error ? e.message : '保存筛选失败')
+        throw e
+      } finally {
+        if (mounted.current) setSubmitting(false)
+      }
+    })
+  }
+
+  const saveAndEnterAnnotation = async () => {
+    if (saveLock.isSaving()) return
+    const annotationTaskId = resolveReviewTaskId(selectedBatchId, batches, props.collections)
+    if (!annotationTaskId) return message.error('无法确认当前批次的业务任务，请刷新批次列表后重试。')
+    try {
+      await saveAndHandoff(
+        async () => { if (Object.keys(pendingSelections).length > 0) await saveSelections(false) },
+        () => {
+          if (!mounted.current) return
+          props.onNavigationGuardChange(null)
+          props.onNavigate('annotation', { search: annotationHandoffSearch(annotationTaskId) })
+        },
+      )
+    } catch {
+      if (mounted.current) message.warning('筛选尚未保存，未进入标注；请重试保存。')
     }
   }
 
   const requestBatchChange = (nextBatchId: string) => {
+    if (saveLock.isSaving()) return
     const pendingCount = Object.keys(pendingSelections).length
     if (pendingCount === 0) {
       setSelectedBatchId(nextBatchId)
@@ -1038,11 +887,12 @@ function ReviewWorkspace(props: {
   useEffect(() => {
     props.onNavigationGuardChange({
       pendingCount: Object.keys(pendingSelections).length,
+      busy: submitting,
       save: saveSelections,
       discard: () => setPendingSelections({}),
     })
     return () => props.onNavigationGuardChange(null)
-  }, [pendingSelections])
+  }, [pendingSelections, submitting])
 
   const refreshRecycleSummary = async () => {
     setRecycleSummary(await api.getRecycleBinSummary())
@@ -1065,16 +915,35 @@ function ReviewWorkspace(props: {
 
   const appendImages = async () => {
     if (!selectedBatchId || appendFiles.length === 0) return
+    const filesToUpload = appendFiles
+    let completedFiles = 0
     setAppendUploading(true)
+    setAppendProgress(0)
     try {
-      const result = await api.appendBatchImages(selectedBatchId, appendFiles)
+      const result = await api.appendBatchImages(selectedBatchId, filesToUpload, (completed, total) => {
+        completedFiles = completed
+        setAppendProgress(Math.round(completed / total * 100))
+        setAppendFiles(filesToUpload.slice(completed))
+      })
       setAppendVisible(false)
       setAppendFiles([])
-      await loadBatchDetails(selectedBatchId)
+      setAppendProgress(0)
+      setStatusFilter('candidate')
+      setPage(1)
+      setSearch('')
+      setSearchInput('')
+      const [, duplicateResult] = await Promise.all([
+        loadFramePage(selectedBatchId, 1, pageSize, 'candidate', ''),
+        api.getBatchDuplicates(selectedBatchId),
+      ])
+      setDuplicates(duplicateResult)
       props.refreshDashboard()
-      message.success(`已追加 ${result.imported_count} 张图片${result.skipped_count ? `，跳过 ${result.skipped_count} 张重复图片` : ''}`)
+      message.success(`已追加 ${result.imported_count} 张图片，已切换到待筛选`)
     } catch (error) {
-      message.error(error instanceof Error ? error.message : '追加图片失败')
+      const detail = error instanceof Error ? error.message : '追加图片失败'
+      message.error(completedFiles > 0
+        ? `已追加 ${completedFiles} 张，剩余 ${filesToUpload.length - completedFiles} 张仍保留在列表中：${detail}`
+        : detail)
     } finally {
       setAppendUploading(false)
     }
@@ -1082,14 +951,23 @@ function ReviewWorkspace(props: {
 
   const appendVideos = async () => {
     if (!selectedBatchId || appendVideoFiles.length === 0) return
+    if (appendVideoEndSeconds != null && appendVideoEndSeconds <= (appendVideoStartSeconds ?? 0)) {
+      message.error('结束时间必须大于开始时间')
+      return
+    }
     setAppendVideoUploading(true)
     setAppendVideoProgress(0)
     try {
       const result = await api.appendBatchVideos(
         selectedBatchId,
         appendVideoFiles,
-        appendVideoInterval,
-        appendVideoQuality,
+        {
+          interval: appendVideoInterval,
+          quality: appendVideoQuality,
+          startSeconds: appendVideoStartSeconds,
+          endSeconds: appendVideoEndSeconds,
+          maxFrames: appendVideoMaxFrames,
+        },
         setAppendVideoProgress,
       )
       setAppendVideoVisible(false)
@@ -1105,8 +983,10 @@ function ReviewWorkspace(props: {
 
   const trashSelected = () => {
     if (!selectedBatchId) return
-    const explicitIds = frames.filter((frame) => selectedFrameNames.includes(frame.filename)).map((frame) => frame.id)
-    const count = allMatching ? Math.max(0, pageTotal - excludedFrameIds.length) : explicitIds.length
+    // Selections survive page changes, so resolve them by filename on the server
+    // instead of keeping only the rows that happen to be on the current page.
+    const explicitNames = [...selectedFrameNames]
+    const count = allMatching ? Math.max(0, pageTotal - excludedFrameIds.length) : explicitNames.length
     if (count === 0) return message.warning('请先选择要移入回收站的图片')
     Modal.confirm({
       title: `移入回收站（${count} 张）`,
@@ -1116,7 +996,7 @@ function ReviewWorkspace(props: {
       onOk: async () => {
         const result = await api.trashBatchFrames(selectedBatchId, allMatching
           ? { mode: 'all_matching', status: statusFilter === 'all' ? undefined : statusFilter, search, excluded_ids: excludedFrameIds, request_id: createRequestId() }
-          : { mode: 'explicit', ids: explicitIds, request_id: createRequestId() })
+          : { mode: 'explicit', ids: [], names: explicitNames, request_id: createRequestId() })
         setAllMatching(false); setExcludedFrameIds([]); setSelectedFrameNames([]); setSelectionAnchor(null)
         await Promise.all([loadFramePage(selectedBatchId, 1, pageSize, statusFilter, search), refreshRecycleSummary()])
         props.refreshDashboard()
@@ -1218,74 +1098,118 @@ function ReviewWorkspace(props: {
     }
   }
 
+  const batchLabel = (batch: { id: string; collection_id: string }) => {
+    const collection = props.collections.find((item) => item.id === batch.collection_id)
+    const task = collection ? props.tasks.find((item) => item.id === collection.task_id) : undefined
+    const name = task ? taskDisplayName(task) : collection?.task_id ?? batch.collection_id
+    const when = collection ? dayjs(collection.created_at).format('MM-DD HH:mm') : ''
+    return when ? `${name} · ${when}` : name
+  }
+  const selectedBatch = batches.find((batch) => batch.id === selectedBatchId)
+  const selectedCollection = selectedBatch
+    ? props.collections.find((collection) => collection.id === selectedBatch.collection_id)
+    : undefined
+  const selectedTask = selectedCollection ? props.tasks.find((task) => task.id === selectedCollection.task_id) : undefined
+  const pendingCount = Object.keys(pendingSelections).length
+  const decidedCount = stats.selected + stats.rejected
+  const decidedPercent = stats.total ? Math.round((decidedCount / stats.total) * 100) : 0
+
   return (
-    <div className="stack interactive-panel">
-      <Card className="step-card">
+    <div className="stack interactive-panel review-page" inert={submitting} aria-busy={submitting}>
+      <Card className="step-card review-intro">
+        <div className="review-intro-text">
+          <h2>筛选图片</h2>
+          <p>从这批抽出来的图片里留下能用的，把模糊、重复、没有目标的排除掉。这里留下多少，下一步就标注多少。</p>
+        </div>
         <div className="review-batch-picker">
-          <span>选择要筛选的抽帧批次:</span>
+          <span>当前图片批次</span>
           <Select
             style={{ width: 300 }}
-            value={selectedBatchId}
+            disabled={submitting}
+            value={selectedBatchId ?? undefined}
             onChange={requestBatchChange}
-            options={batches.map((b) => ({ label: `${b.id} (${b.collection_id})`, value: b.id }))}
-            placeholder="无可用抽帧批次，请先启动抽帧"
+            options={batches.map((b) => ({ label: batchLabel(b), value: b.id }))}
+            optionRender={(option) => <span title={String(option.value)}>{option.label}</span>}
+            placeholder="还没有可筛选的图片"
           />
           <Tooltip title="刷新批次列表"><Button icon={<RefreshCw size={14} />} onClick={loadBatchesList} /></Tooltip>
         </div>
       </Card>
 
+      {!selectedBatchId ? (
+        <Card className="step-card">
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这里还没有可以筛选的图片">
+            <p className="review-empty-hint">先去「数据导入」上传视频或图片，生成图片之后回到这里逐张挑选。</p>
+            <Button type="primary" onClick={() => props.onNavigate('videos')}>去数据导入</Button>
+          </Empty>
+        </Card>
+      ) : null}
+
       {selectedBatchId && (
         <Card className="review-batch-workspace">
           <div className="review-batch-summary">
             <div className="review-batch-identity">
-              <span>当前抽帧批次</span>
-              <h3 title={selectedBatchId}>{selectedBatchId}</h3>
+              <span>这一批</span>
+              <h3 title={selectedBatchId ?? ''}>{selectedTask ? taskDisplayName(selectedTask) : selectedCollection?.task_id ?? selectedBatchId}</h3>
+              <small className="review-batch-note">
+                {selectedCollection ? `${dayjs(selectedCollection.created_at).format('YYYY-MM-DD HH:mm')} 抽的图 · ` : ''}
+                <code>{selectedBatchId}</code>
+              </small>
             </div>
-            <div className="review-batch-metrics" aria-label="批次筛选统计">
-              <div><span>总帧数</span><strong>{stats.total}</strong></div>
+            <div className="review-batch-metrics" aria-label="这批图片的去留统计">
+              <div><span>总数</span><strong>{stats.total}</strong></div>
               <div className="selected"><span>已保留</span><strong>{stats.selected}</strong></div>
-              <div className="rejected"><span>已拒绝</span><strong>{stats.rejected}</strong></div>
-              <div><span>待筛选</span><strong>{stats.candidate}</strong></div>
+              <div className="rejected"><span>已排除</span><strong>{stats.rejected}</strong></div>
+              <div><span>还没决定</span><strong>{stats.candidate}</strong></div>
             </div>
+          </div>
+          <div className="review-decided">
+            <Progress percent={decidedPercent} showInfo={false} size="small" strokeColor="#2f7a5a" trailColor="#e8eeeb" />
+            <span>{stats.candidate > 0 ? `还剩 ${stats.candidate} 张没决定` : '这一批都决定完了'}</span>
           </div>
           <div className="review-batch-actions">
             <div className="review-primary-actions">
-              <Button icon={<Upload size={15} />} onClick={() => { setAppendFiles([]); setAppendVisible(true) }}>追加图片</Button>
-              <Button icon={<Video size={15} />} onClick={() => { setAppendVideoFiles([]); setAppendVideoProgress(0); setAppendVideoVisible(true) }}>追加视频抽帧</Button>
-              <Button icon={<FolderArchive size={15} />} onClick={() => { setRecycleOpen(true); void loadRecycle(1) }}>回收站（{recycleSummary.item_count}）</Button>
-              <Button icon={<PencilRuler size={15} />} disabled={stats.selected === 0} onClick={() => props.onNavigate('annotation')}>进入原生标注</Button>
-              <Button
-                type="primary"
-                onClick={() => void saveSelections().catch(() => undefined)}
-                loading={submitting}
-                disabled={Object.keys(pendingSelections).length === 0}
-              >
-                保存本地筛选并同步 DB ({Object.keys(pendingSelections).length})
+              <Button type="primary" icon={<PencilRuler size={15} />} loading={submitting} disabled={(stats.selected === 0 && !Object.values(pendingSelections).includes('selected')) || submitting || appendUploading || appendVideoUploading} onClick={() => void saveAndEnterAnnotation()}>保存并去标注</Button>
+              <Button onClick={() => void saveSelections().catch(() => undefined)} loading={submitting} disabled={pendingCount === 0}>
+                {pendingCount ? `保存修改（${pendingCount}）` : '修改已保存'}
               </Button>
+              <Dropdown menu={{ items: [
+                { key: 'images', label: '追加图片', onClick: () => { setAppendFiles([]); setAppendProgress(0); setAppendVisible(true) } },
+                { key: 'video', label: '追加视频（抽成图片）', onClick: () => { setAppendVideoFiles([]); setAppendVideoProgress(0); setAppendVideoVisible(true) } },
+              ] }}>
+                <Button icon={<Upload size={15} />}>追加素材</Button>
+              </Dropdown>
+              <Button icon={<ScanSearch size={15} />} loading={prelabelLoading} disabled={submitting || appendUploading || appendVideoUploading} onClick={() => void openPrelabel()}>用模型预标注</Button>
             </div>
             <div className="review-batch-danger-actions">
+              <Button icon={<FolderArchive size={15} />} onClick={() => { setRecycleOpen(true); void loadRecycle(1) }}>回收站（{recycleSummary.item_count}）</Button>
               <Button danger icon={<Trash2 size={15} />} disabled={!allMatching && selectedFrameNames.length === 0} onClick={trashSelected}>移入回收站</Button>
               <Dropdown menu={{ items: [
-                { key: 'delete-record', danger: true, label: '删除批次记录（保留文件）', onClick: () => selectedBatchId && Modal.confirm({ title:'删除抽帧批次？', content:'关联的帧记录和原生标注会一并删除，文件将保留。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteFrameBatch(selectedBatchId,false);setSelectedBatchId(null);setFrames([]);await loadBatchesList();props.refreshDashboard();message.success('抽帧批次已删除')}catch(error){message.error(error instanceof Error?error.message:'删除批次失败');throw error}} }) },
-                { key: 'delete-artifacts', danger: true, label: '永久删除批次和文件', onClick: () => selectedBatchId && Modal.confirm({ title:'永久删除抽帧批次？', content:'抽帧图片、帧记录和原生标注都会被永久删除。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteFrameBatch(selectedBatchId,true);setSelectedBatchId(null);setFrames([]);await loadBatchesList();props.refreshDashboard();message.success('抽帧批次和文件已删除')}catch(error){message.error(error instanceof Error?error.message:'删除批次失败');throw error}} }) },
+                { key: 'delete-record', danger: true, label: '删除批次记录（保留文件）', onClick: () => selectedBatchId && Modal.confirm({ title:'删除这个批次？', content:'批次里的筛选记录和标注记录会一起删除，抽出来的图片文件保留。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteFrameBatch(selectedBatchId,false);setSelectedBatchId(null);setFrames([]);await loadBatchesList();props.refreshDashboard();message.success('批次已删除')}catch(error){message.error(error instanceof Error?error.message:'删除批次失败');throw error}} }) },
+                { key: 'delete-artifacts', danger: true, label: '批次和图片一起删除', onClick: () => selectedBatchId && Modal.confirm({ title:'连图片文件一起删除？', content:'抽出来的图片、筛选记录和标注记录都会被永久删除，不能恢复。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteFrameBatch(selectedBatchId,true);setSelectedBatchId(null);setFrames([]);await loadBatchesList();props.refreshDashboard();message.success('批次和图片已删除')}catch(error){message.error(error instanceof Error?error.message:'删除批次失败');throw error}} }) },
               ] }}>
-                <Button danger icon={<MoreHorizontal size={16} />}>批次管理</Button>
+                <Button danger icon={<MoreHorizontal size={16} />}>批次</Button>
               </Dropdown>
             </div>
           </div>
+          <p className={`review-save-hint ${pendingCount ? 'pending' : ''}`}>
+            {pendingCount
+              ? `有 ${pendingCount} 处修改还没写入数据库，离开这一页之前记得点「保存修改」。`
+              : '所有修改都已保存。'}
+          </p>
 
           <Tabs defaultActiveKey="frames" items={[
             {
               key: 'duplicates',
-              label: `近重复去重 (${duplicates.length} 组)`,
+              label: `重复图片（${duplicates.length} 组）`,
               children: (
                 <div>
                   <Alert
                     type="info"
                     showIcon
-                    message="近重复哈希提示"
-                    description="系统根据 pHash 感知哈希计算出高度重复的候选帧。建议保留主帧（Canonical），并将其他副本（Duplicates）批量判定为重复。"
-                    action={<Button size="small" type="primary" onClick={handleQuickMarkDuplicates}>一键标记所有重复帧</Button>}
+                    message="下面这些图几乎是同一个画面"
+                    description="系统按图像指纹找出的重复帧。每组留一张主帧，其余标成重复，免得同一个画面在训练集里反复出现。"
+                    action={<Button size="small" type="primary" disabled={duplicates.length === 0} onClick={handleQuickMarkDuplicates}>把副本都标成重复</Button>}
                     style={{ marginBottom: 16 }}
                   />
                   {duplicates.length === 0 ? (
@@ -1295,8 +1219,8 @@ function ReviewWorkspace(props: {
                       {duplicates.map((group, idx) => (
                         <div className="duplicate-group" key={idx}>
                           <div className="duplicate-group-header">
-                            <span>去重组 #{idx + 1}</span>
-                            <Tag color="warning">发现 {group.duplicates.length} 个近重复副本</Tag>
+                            <span>第 {idx + 1} 组</span>
+                            <Tag color="warning">另有 {group.duplicates.length} 张几乎一样</Tag>
                           </div>
                           <div className="duplicate-group-grid">
                             <div className="duplicate-card">
@@ -1349,7 +1273,7 @@ function ReviewWorkspace(props: {
             },
             {
               key: 'frames',
-              label: `图片微调网格 (${frames.length})`,
+              label: `逐张挑选（${frames.length}）`,
               children: (
                 <div>
                   {loading ? (
@@ -1358,20 +1282,20 @@ function ReviewWorkspace(props: {
                     <>
                       <div className="bulk-review-toolbar">
                         <div className="bulk-review-group">
-                          <Select<ReviewStatusFilter> value={statusFilter} onChange={(value) => { setStatusFilter(value); setAllMatching(false); setExcludedFrameIds([]); if (selectedBatchId) void loadFramePage(selectedBatchId, 1, pageSize, value, search) }} options={[
-                            { label: `全部 (${stats.total})`, value: 'all' },
-                            { label: `待筛选 (${stats.candidate})`, value: 'candidate' },
-                            { label: `已保留 (${stats.selected})`, value: 'selected' },
-                            { label: `已拒绝 (${stats.rejected})`, value: 'rejected' },
+                          <Select<ReviewStatusFilter> disabled={submitting} value={statusFilter} onChange={(value) => { setStatusFilter(value); setAllMatching(false); setExcludedFrameIds([]); if (selectedBatchId) void loadFramePage(selectedBatchId, 1, pageSize, value, search) }} options={[
+                            { label: `全部（${stats.total}）`, value: 'all' },
+                            { label: `还没决定（${stats.candidate}）`, value: 'candidate' },
+                            { label: `已保留（${stats.selected}）`, value: 'selected' },
+                            { label: `已排除（${stats.rejected}）`, value: 'rejected' },
                           ]} />
-                          <Button onClick={() => setSelectedFrameNames((current) => [...new Set([...current, ...visibleFrameNames])])}>全选当前页 ({visibleFrameNames.length})</Button>
-                          <Button disabled={pageTotal === 0} onClick={() => { setAllMatching(true); setSelectedFrameNames([]); setExcludedFrameIds([]) }}>选择全部匹配 ({pageTotal})</Button>
-                          <Button disabled={!allMatching && selectedFrameNames.length === 0} onClick={() => { setAllMatching(false); setExcludedFrameIds([]); setSelectedFrameNames([]); setSelectionAnchor(null) }}>清空选择</Button>
+                          <Button onClick={() => setSelectedFrameNames((current) => [...new Set([...current, ...visibleFrameNames])])}>选中本页（{visibleFrameNames.length}）</Button>
+                          <Button disabled={pageTotal === 0} onClick={() => { setAllMatching(true); setSelectedFrameNames([]); setExcludedFrameIds([]) }}>选中全部 {pageTotal} 张</Button>
+                          <Button disabled={!allMatching && selectedFrameNames.length === 0} onClick={() => { setAllMatching(false); setExcludedFrameIds([]); setSelectedFrameNames([]); setSelectionAnchor(null) }}>取消选择</Button>
                         </div>
                         <div className="bulk-review-group">
-                          <Input.Search value={searchInput} placeholder="搜索文件名" onChange={(event) => setSearchInput(event.target.value)} onSearch={(value) => { setSearch(value); setAllMatching(false); if (selectedBatchId) void loadFramePage(selectedBatchId, 1, pageSize, statusFilter, value) }} style={{ width: 190 }} />
-                          <span>{allMatching ? <>已选择全部匹配 <strong>{Math.max(0, pageTotal - excludedFrameIds.length)}</strong> 张</> : <>已选择 <strong>{selectedFrameNames.length}</strong> 张</>} · 待同步 <strong>{Object.keys(pendingSelections).length}</strong> 项</span>
-                          <Select placeholder="批量设置状态" disabled={!allMatching && selectedFrameNames.length === 0} value={undefined} onChange={applySelectedStatus} options={bulkStatusOptions} />
+                          <Input.Search value={searchInput} placeholder="按文件名搜索" onChange={(event) => setSearchInput(event.target.value)} onSearch={(value) => { setSearch(value); setAllMatching(false); if (selectedBatchId) void loadFramePage(selectedBatchId, 1, pageSize, statusFilter, value) }} style={{ width: 190 }} />
+                          <span>{allMatching ? <>已选 <strong>{Math.max(0, pageTotal - excludedFrameIds.length)}</strong> 张</> : <>已选 <strong>{selectedFrameNames.length}</strong> 张</>} · 待保存 <strong>{pendingCount}</strong> 项</span>
+                          <Select placeholder="批量修改选中图片" disabled={submitting || (!allMatching && selectedFrameNames.length === 0)} value={undefined} onChange={applySelectedStatus} options={bulkStatusOptions} />
                         </div>
                       </div>
                       <div className="image-grid">
@@ -1381,7 +1305,7 @@ function ReviewWorkspace(props: {
                         const checked = allMatching ? !excludedFrameIds.includes(frame.id) : selectedFrameNames.includes(frame.filename)
 
                         return (
-                          <div className={`image-card ${status.startsWith('rejected') ? 'rejected' : status === 'selected' ? 'selected' : ''} ${checked ? 'bulk-selected' : ''}`} key={frame.id} onClick={(event) => { if (!(event.target as HTMLElement).closest('.ant-select')) toggleFrameSelection(frame.filename, event.shiftKey) }}>
+                          <div className={`image-card ${status.startsWith('rejected') ? 'rejected' : status === 'selected' ? 'selected' : ''} ${checked ? 'bulk-selected' : ''}`} key={frame.id} onClick={(event) => { if (!(event.target as HTMLElement).closest('.ant-select, .ant-select-dropdown')) toggleFrameSelection(frame.filename, event.shiftKey) }}>
                             <label className="image-select-checkbox" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={checked} readOnly onClick={(event) => toggleFrameSelection(frame.filename, event.shiftKey)} /><span>选择</span></label>
                             <img alt={frame.filename} className="image-card-img" src={imageSrc} />
 
@@ -1391,18 +1315,19 @@ function ReviewWorkspace(props: {
                             {status === 'candidate' && <div className="image-badge candidate">{reviewStatusLabel(status)}</div>}
 
                             <div className="image-card-body">
-                              <span className="image-card-title">{frame.filename}</span>
+                              <span className="image-card-title" title={frame.filename}>{frame.filename}</span>
                               <div className="image-card-meta">
-                                <span>Idx: {frame.frame_index}</span>
-                                <span>{(frame.timestamp_ms / 1000).toFixed(1)}s</span>
+                                <span>第 {frame.frame_index + 1} 张</span>
+                                <span>{(frame.timestamp_ms / 1000).toFixed(1)} 秒</span>
                               </div>
                               <div className="image-card-actions">
                                 <Select
                                   size="small"
+                                  disabled={submitting}
                                   style={{ width: '100%' }}
                                   value={status}
                                   onChange={(val) => changeStatus(frame.filename, val)}
-                                  options={bulkStatusOptions}
+                                  options={frameStatusOptions}
                                 />
                               </div>
                             </div>
@@ -1418,12 +1343,12 @@ function ReviewWorkspace(props: {
             },
             {
               key: 'packaging',
-              label: '标注与发布控制台',
+              label: '标注与导出',
               children: (
                 <Row gutter={[20, 20]}>
                   <Col span={12}>
-                    <Card title="第1步: 导出并下载 Roboflow 标注包" style={{ height: '100%' }}>
-                      <p>将当前标记为“已保留”的图片及关系清单生成标注包 ZIP，下载后可直接上传至 Roboflow。</p>
+                    <Card title="第 1 步：导出标注包" style={{ height: '100%' }}>
+                      <p>把这一批里“已保留”的图片和清单打成一个 ZIP，可以拿去 Roboflow 这类工具里标注。</p>
                       <Button type="primary" icon={<Download size={14} />} onClick={handleExportPackage} loading={packaging}>
                         导出 ZIP 标注包
                       </Button>
@@ -1442,8 +1367,8 @@ function ReviewWorkspace(props: {
                   </Col>
 
                   <Col span={12}>
-                    <Card title="第2步: 回导 Roboflow 标注 ZIP" style={{ height: '100%' }}>
-                      <p>完成 Roboflow 标注后，下载对应的 YOLO 分割/检测压缩包，在下方进行安全解压与数据格式严格校验。</p>
+                    <Card title="第 2 步：回导标注结果" style={{ height: '100%' }}>
+                      <p>标注完成后，把工具导出的 YOLO 检测/分割压缩包传回来，系统会校验格式再入库。</p>
                       <Space direction="vertical" style={{ width: '100%' }}>
                         <Button type="primary" icon={<Upload size={14} />} onClick={() => {
                           importForm.setFieldsValue({
@@ -1482,10 +1407,107 @@ function ReviewWorkspace(props: {
         </Card>
       )}
 
-      <Modal title={`向批次 ${selectedBatchId ?? ''} 追加图片`} open={appendVisible} confirmLoading={appendUploading} okText="上传并追加" okButtonProps={{ disabled: appendFiles.length === 0 }} onOk={() => void appendImages()} onCancel={() => { if (!appendUploading) { setAppendVisible(false); setAppendFiles([]) } }} maskClosable={!appendUploading}>
-        <AntUpload.Dragger multiple accept=".jpg,.jpeg,.png,.bmp,.webp" beforeUpload={() => false} fileList={appendFiles.map((file, index) => ({ uid: `${index}-${file.name}`, name: file.name, status: 'done', originFileObj: file } as any))} onChange={({ fileList }) => { const files = fileList.map((item) => item.originFileObj).filter(Boolean) as File[]; const error = uploadLimitError(files, 'image'); if (error) message.error(error); else setAppendFiles(files) }} onRemove={(file) => { setAppendFiles((items) => items.filter((item) => item.name !== file.name)); return true }} disabled={appendUploading}>
-          <p className="ant-upload-drag-icon"><Images size={38} /></p><p>拖入图片或点击选择</p><p className="ant-upload-hint">{IMAGE_UPLOAD_GUIDANCE}；重复内容会自动跳过</p>
+      <Modal
+        title="模型批量预标注"
+        open={prelabelOpen}
+        okText="开始预标注"
+        cancelText="取消"
+        confirmLoading={prelabelLoading}
+        okButtonProps={{ disabled: !prelabelModel }}
+        onOk={() => void startPrelabel()}
+        onCancel={() => setPrelabelOpen(false)}
+        width={620}
+      >
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Alert
+            type="info"
+            showIcon
+            message={`当前批次：${selectedBatchId ?? '-'} · 业务任务：${prelabelTaskId ?? '-'}`}
+            description="模型会为批次中已保留、尚未标注的图片生成“待确认”草稿；草稿不进入导出数据集，需要在标注页确认或修改后才生效。已审核和已有标注的图片默认跳过。"
+          />
+          <label>检测模型</label>
+          <Select
+            value={prelabelModel}
+            loading={prelabelLoading}
+            placeholder="没有可用模型"
+            onChange={(value) => {
+              setPrelabelModel(value)
+              if (prelabelTaskId) void loadPrelabelStats(value, prelabelTaskId)
+            }}
+            options={prelabelModels.map((model) => ({
+              value: model.model_source,
+              label: `${model.name} · 可映射 ${model.mapped_classes}/${model.classes.length} 类`,
+            }))}
+          />
+          {(() => {
+            const model = prelabelModels.find((item) => item.model_source === prelabelModel)
+            return model && model.unmapped_classes.length
+              ? <Alert type="warning" showIcon message={`以下模型类别无法映射到任务类别，对应目标会被忽略：${model.unmapped_classes.join('、')}`} />
+              : null
+          })()}
+          <label>置信度阈值：{prelabelConfidence.toFixed(2)}</label>
+          <Slider min={0.05} max={0.95} step={0.05} value={prelabelConfidence} onChange={setPrelabelConfidence} />
+          <label>IoU 阈值：{prelabelIou.toFixed(2)}</label>
+          <Slider min={0.3} max={0.9} step={0.05} value={prelabelIou} onChange={setPrelabelIou} />
+          <Checkbox checked={prelabelOverwrite} onChange={(event) => setPrelabelOverwrite(event.target.checked)}>
+            覆盖已有草稿（不会覆盖已确认标注和已审核图片）
+          </Checkbox>
+          {prelabelStats && <div className="prelabel-stats">
+            <div><span>历史草稿</span><strong>{prelabelStats.totals.created}</strong></div>
+            <div><span>待确认</span><strong>{prelabelStats.totals.draft}</strong></div>
+            <div><span>已采纳</span><strong>{prelabelStats.totals.confirmed}</strong></div>
+            <div><span>已拒绝</span><strong>{prelabelStats.totals.rejected}</strong></div>
+            <div><span>采纳率</span><strong>{prelabelStats.adoption_rate == null ? '暂无' : `${Math.round(prelabelStats.adoption_rate * 100)}%`}</strong></div>
+          </div>}
+        </Space>
+      </Modal>
+      <Modal
+        title={`向批次 ${selectedBatchId ?? ''} 追加图片`}
+        open={appendVisible}
+        confirmLoading={appendUploading}
+        okText={appendUploading ? `正在分批上传 ${appendProgress}%` : '上传并追加'}
+        okButtonProps={{ disabled: appendFiles.length === 0 }}
+        closable={!appendUploading}
+        onOk={() => void appendImages()}
+        onCancel={() => { if (!appendUploading) { setAppendVisible(false); setAppendFiles([]); setAppendProgress(0) } }}
+        maskClosable={!appendUploading}
+      >
+        <AntUpload.Dragger
+          multiple
+          accept=".jpg,.jpeg,.png,.bmp,.webp"
+          showUploadList={false}
+          fileList={[]}
+          beforeUpload={(file, incomingFiles) => {
+            if (file.uid === incomingFiles[0]?.uid) {
+              const combined = [...appendFiles, ...(incomingFiles as File[])]
+              const error = uploadLimitError(combined, 'image')
+              if (error) message.error(error)
+              else {
+                setAppendFiles(combined)
+                setAppendProgress(0)
+              }
+            }
+            return AntUpload.LIST_IGNORE
+          }}
+          disabled={appendUploading}
+        >
+          <p className="ant-upload-drag-icon"><Images size={38} /></p><p>拖入图片或点击选择</p><p className="ant-upload-hint">{IMAGE_UPLOAD_GUIDANCE}</p>
         </AntUpload.Dragger>
+        {appendFiles.length > 0 && (
+          <Alert
+            type="success"
+            showIcon
+            style={{ marginTop: 16 }}
+            message={`已选择 ${appendFiles.length} 张图片，共 ${formatBytes(appendFiles.reduce((total, file) => total + file.size, 0))}`}
+            description={appendUploading ? '正在按每批最多 50 张、256 MB 顺序上传，请勿关闭页面。' : (
+              <Space>
+                <span>上传时会自动拆分请求，避免大量图片导致页面或服务端内存溢出。</span>
+                <Button size="small" onClick={() => { setAppendFiles([]); setAppendProgress(0) }}>清空</Button>
+              </Space>
+            )}
+          />
+        )}
+        {appendUploading && <Progress percent={appendProgress} status="active" size="small" style={{ marginTop: 12 }} />}
         <Alert type="info" showIcon message="追加图片会记录为手动上传来源" description="手动图片不继承视频时间戳；原视频帧、抽帧参数和来源分组保持不变。" style={{ marginTop: 16 }} />
       </Modal>
 
@@ -1528,6 +1550,21 @@ function ReviewWorkspace(props: {
             <InputNumber min={1} max={100} value={appendVideoQuality} onChange={(value) => setAppendVideoQuality(value ?? 95)} style={{ width: '100%', marginTop: 6 }} disabled={appendVideoUploading} />
           </Col>
         </Row>
+        <Row gutter={16} style={{ marginTop: 12 }}>
+          <Col span={12}>
+            <label>从第几秒开始（可不填）</label>
+            <InputNumber min={0} step={0.5} value={appendVideoStartSeconds} onChange={setAppendVideoStartSeconds} placeholder="从头开始" style={{ width: '100%', marginTop: 6 }} disabled={appendVideoUploading} />
+          </Col>
+          <Col span={12}>
+            <label>到第几秒结束（可不填）</label>
+            <InputNumber min={0.1} step={0.5} value={appendVideoEndSeconds} onChange={setAppendVideoEndSeconds} placeholder="一直到结尾" style={{ width: '100%', marginTop: 6 }} disabled={appendVideoUploading} />
+          </Col>
+        </Row>
+        <div style={{ marginTop: 12 }}>
+          <label>每个视频最多抽几张（可不填）</label>
+          <InputNumber min={1} step={10} precision={0} value={appendVideoMaxFrames} onChange={setAppendVideoMaxFrames} placeholder="不限" style={{ width: '100%', marginTop: 6 }} disabled={appendVideoUploading} />
+          <p className="muted" style={{ margin: '6px 0 0' }}>长视频建议填上，避免一次生成几千张待筛图片。开始/结束时间按每个视频自己的时间轴计算。</p>
+        </div>
         {appendVideoUploading && <Progress percent={appendVideoProgress} size="small" style={{ marginTop: 16 }} />}
         <Alert
           type="info"
@@ -1568,7 +1605,7 @@ function ReviewWorkspace(props: {
           <Form.Item name="task_id" label="所绑定的业务任务 ID" rules={[{ required: true, message: '请选择关联任务' }]}>
             <Select placeholder="选择绑定的任务契约">
               {props.tasks.map((t) => (
-                <Select.Option key={t.id} value={t.id}>{t.id}</Select.Option>
+                <Select.Option key={t.id} value={t.id}>{taskQualifiedName(t)}</Select.Option>
               ))}
             </Select>
           </Form.Item>
@@ -1607,7 +1644,7 @@ function ReviewWorkspace(props: {
           <Form.Item name="task_id" label="所绑定的业务任务 ID" rules={[{ required: true, message: '请选择关联任务' }]}>
             <Select placeholder="选择关联的任务契约">
               {props.tasks.map((t) => (
-                <Select.Option key={t.id} value={t.id}>{t.id}</Select.Option>
+                <Select.Option key={t.id} value={t.id}>{taskQualifiedName(t)}</Select.Option>
               ))}
             </Select>
           </Form.Item>
@@ -1626,7 +1663,7 @@ function ReviewWorkspace(props: {
   )
 }
 
-function DatasetWorkspace({ data, tasks, refreshDashboard }: { data: DatasetReleaseSummary[]; tasks: TaskSummary[]; refreshDashboard: () => void }) {
+function DatasetWorkspace({ data, tasks, refreshDashboard, onNavigate }: { data: DatasetReleaseSummary[]; tasks: TaskSummary[]; refreshDashboard: () => void; onNavigate: WorkflowNavigate }) {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadFiles, setUploadFiles] = useState<File[]>([])
@@ -1650,7 +1687,12 @@ function DatasetWorkspace({ data, tasks, refreshDashboard }: { data: DatasetRele
       setUploading(true)
       const result = await api.uploadImages(values.task_id, values.batch_id, uploadFiles)
       setUploadOpen(false); setUploadFiles([]); uploadForm.resetFields(); refreshDashboard()
-      message.success(`已上传 ${result.imported_count} 张图片，可在数据筛选或原生标注中查看`)
+      Modal.success({
+        title: '已上传 ' + result.imported_count + ' 张图片',
+        content: '新建批次的图片已默认保留。请检查筛选结果，再点击“保存并进入原生标注”；不会直接加入已发布的数据集。',
+        okText: '前往数据筛选',
+        onOk: () => onNavigate('review', { search: reviewHandoffSearch(result.batch_id) }),
+      })
     } catch (error) { message.error(error instanceof Error ? error.message : '图片上传失败') } finally { setUploading(false) }
   }
 
@@ -1690,7 +1732,7 @@ function DatasetWorkspace({ data, tasks, refreshDashboard }: { data: DatasetRele
   }
 
   return <div className="stack">
-    <section className="panel table-panel"><div className="panel-heading"><div><h2>数据集版本</h2><p>浏览不可变发布版本，或上传新图片进入待标注流程</p></div><Space wrap><Button className="dataset-reconciliation-trigger" icon={<ScanSearch size={15}/>} loading={reconciliationLoading} onClick={() => void scanReleases()}>检查存储一致性</Button><Button type="primary" icon={<Upload size={15} />} onClick={() => setUploadOpen(true)}>上传图片</Button></Space></div><ReleasesTable data={data} compact refreshDashboard={refreshDashboard} onBrowse={browse} /></section>
+    <section className="panel table-panel"><div className="panel-heading"><div><h2>数据集</h2><p>按数据集分组，展开查看各版本；版本发布后不可变</p></div><Space wrap><Button className="dataset-reconciliation-trigger" icon={<ScanSearch size={15}/>} loading={reconciliationLoading} onClick={() => void scanReleases()}>检查存储一致性</Button><Button type="primary" icon={<Upload size={15} />} onClick={() => setUploadOpen(true)}>上传图片</Button></Space></div><DatasetTreeTable data={data} tasks={tasks} refreshDashboard={refreshDashboard} onBrowse={browse} /></section>
     <Drawer className="dataset-reconciliation-drawer" title="数据集存储一致性" open={reconciliationOpen} width="min(680px, 100vw)" onClose={() => setReconciliationOpen(false)} extra={<Button icon={<RefreshCw size={14}/>} loading={reconciliationLoading} onClick={() => void scanReleases(false)}>重新检查</Button>}>
       <Alert type="info" showIcon message="检查只读取数据库和发布目录" description="不会自动删除、覆盖或从数据库生成图片。目录缺失时，请从云端、DVC 或备份恢复。" />
       <div className="dataset-reconciliation-summary">
@@ -1704,9 +1746,9 @@ function DatasetWorkspace({ data, tasks, refreshDashboard }: { data: DatasetRele
         </div>
       })}</div>}
     </Drawer>
-    <Modal title="上传待标注图片" open={uploadOpen} confirmLoading={uploading} onCancel={() => setUploadOpen(false)} onOk={() => void upload()} okText="上传并进入标注队列" width={620}>
+    <Modal title="上传待标注图片" open={uploadOpen} confirmLoading={uploading} onCancel={() => { if (!uploading) setUploadOpen(false) }} onOk={() => void upload()} okText="上传图片" width={620}>
       <Form form={uploadForm} layout="vertical" initialValues={{ batch_id: `images-${dayjs().format('YYYYMMDD-HHmm')}` }}>
-        <Form.Item name="task_id" label="业务任务" rules={[{ required: true }]}><Select options={tasks.map((task) => ({ value: task.id, label: `${task.id} · ${task.task_type}` }))} /></Form.Item>
+        <Form.Item name="task_id" label="业务任务" rules={[{ required: true }]}><Select options={tasks.map((task) => ({ value: task.id, label: taskQualifiedName(task) }))} /></Form.Item>
         <Form.Item name="batch_id" label="图片批次 ID" rules={[{ required: true }]}><Input /></Form.Item>
         <AntUpload.Dragger multiple accept=".jpg,.jpeg,.png,.bmp,.webp" beforeUpload={() => false} fileList={uploadFiles.map((file, index) => ({ uid: `${index}-${file.name}`, name: file.name, status: 'done', originFileObj: file } as any))} onChange={({ fileList }) => { const files = fileList.map((item) => item.originFileObj).filter(Boolean) as File[]; const error = uploadLimitError(files, 'image'); if (error) message.error(error); else setUploadFiles(files) }} onRemove={(file) => { setUploadFiles((items) => items.filter((item) => item.name !== file.name)); return true }}><p className="ant-upload-drag-icon"><Images size={38} /></p><p>拖入图片或点击选择</p><p className="ant-upload-hint">{IMAGE_UPLOAD_GUIDANCE}</p></AntUpload.Dragger>
       </Form>
@@ -1717,8 +1759,12 @@ function DatasetWorkspace({ data, tasks, refreshDashboard }: { data: DatasetRele
   </div>
 }
 
-function ReleasesTable({ data, compact = false, refreshDashboard, onBrowse }: { data: DatasetReleaseSummary[]; compact?: boolean; refreshDashboard?: () => void; onBrowse?: (release: DatasetReleaseSummary) => void }) {
+function ReleasesTable({ data, tasks = [], compact = false, refreshDashboard, onBrowse }: { data: DatasetReleaseSummary[]; tasks?: TaskSummary[]; compact?: boolean; refreshDashboard?: () => void; onBrowse?: (release: DatasetReleaseSummary) => void }) {
   const isMobile = useMobileViewport()
+  const taskLabel = (taskId: string) => {
+    const task = tasks.find((item) => item.id === taskId)
+    return task ? taskDisplayName(task) : taskId
+  }
   const deleteRelease = (record: DatasetReleaseSummary, mode: 'record' | 'artifacts' | 'cascade') => {
     const cascade = mode === 'cascade'
     const deleteArtifacts = mode !== 'record'
@@ -1742,7 +1788,7 @@ function ReleasesTable({ data, compact = false, refreshDashboard, onBrowse }: { 
   const columns: ColumnsType<DatasetReleaseSummary> = [
     { title: '数据集名称', dataIndex: 'display_name', render: (value, record) => <strong>{value || record.task_id}</strong> },
     { title: '版本', dataIndex: 'version', render: (value) => <strong>v{value}</strong> },
-    { title: '任务', dataIndex: 'task_id' },
+    { title: '任务', dataIndex: 'task_id', render: (value: string) => <span title={value}>{taskLabel(value)}</span> },
     { title: '状态', dataIndex: 'status', render: (value) => <Tag color={value === 'published' ? 'green' : 'orange'}>{value}</Tag> },
     { title: '数据划分', key: 'split', render: (_, record) => <span className="release-split-summary">{formatReleaseSplit(record)}</span> },
     ...(!compact ? [{ title: '路径', dataIndex: 'release_path', ellipsis: true }] : []),
@@ -1752,7 +1798,7 @@ function ReleasesTable({ data, compact = false, refreshDashboard, onBrowse }: { 
   const table = isMobile ? <div className="mobile-release-list mobile-record-list">{data.map((release) => <MobileRecordCard
     key={release.id}
     title={release.display_name || release.task_id}
-    subtitle={`v${release.version} · ${release.task_id}`}
+    subtitle={`v${release.version} · ${taskLabel(release.task_id)}`}
     status={<Tag color={release.status === 'published' ? 'green' : 'orange'}>{release.status}</Tag>}
     metadata={[["数据划分", formatReleaseSplit(release)], ["发布时间", dayjs(release.created_at).format('YYYY-MM-DD')]]}
     metric={release.release_path}
@@ -1760,71 +1806,6 @@ function ReleasesTable({ data, compact = false, refreshDashboard, onBrowse }: { 
     actions={<><Button size="small" icon={<Eye size={13} />} disabled={!onBrowse} onClick={() => onBrowse?.(release)}>查看图片</Button><Dropdown trigger={['click']} menu={{ items: [{ key: 'record', label: '删除版本记录', danger: true }, { key: 'artifacts', label: '删除版本和目录', danger: true }, { key: 'cascade', label: '级联删除全部下游', danger: true }], onClick: ({ key }) => deleteRelease(release, key as 'record' | 'artifacts' | 'cascade') }}><Button size="small" danger icon={<MoreHorizontal size={13} />}>删除与清理</Button></Dropdown></>}
   />)}</div> : <Table rowKey="id" size={compact ? 'small' : 'middle'} columns={columns} dataSource={data} pagination={false} />
   return compact ? table : <DataPanel title="数据集版本" subtitle="校验、校验和与 DVC 状态">{table}</DataPanel>
-}
-
-function SystemView({ health, onRefresh }: { health: HealthStatus | null; onRefresh: () => void }) {
-  const disk = health?.disk
-  const gpu = health?.gpu
-  const jobs = health?.active_jobs
-  const versions = health?.versions
-  const db = health?.database
-  const totalGiB = disk ? disk.total / 1024 ** 3 : 0
-  const freeGiB = disk ? disk.free / 1024 ** 3 : 0
-  const diskPercent = disk && disk.total > 0 ? Math.round((disk.used / disk.total) * 100) : 0
-  const lowDisk = disk !== undefined && freeGiB < 8
-  const title = (icon: React.ReactNode, label: string) => <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>{icon}{label}</span>
-
-  return (
-    <div className="platform-stack">
-      <div className="platform-panel-heading">
-        <div><h3>系统状态</h3><p>存储、GPU、运行环境与活跃任务概览</p></div>
-        <Button icon={<RefreshCw size={15} />} onClick={onRefresh}>刷新</Button>
-      </div>
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={12}>
-          <Card size="small" title={title(<HardDrive size={14} />, '存储')}>
-            <Descriptions column={1} size="small">
-              <Descriptions.Item label="根目录">{health?.storage_root ?? '-'}</Descriptions.Item>
-              <Descriptions.Item label="磁盘">
-                <Progress percent={diskPercent} status={lowDisk ? 'exception' : 'normal'} size="small" />
-                <small>{freeGiB.toFixed(1)} GiB 可用 / {totalGiB.toFixed(1)} GiB（已用 {diskPercent}%）</small>
-              </Descriptions.Item>
-              <Descriptions.Item label="数据库">{db ? `${formatBytes(db.size_bytes)} · ${db.path}` : '-'}</Descriptions.Item>
-            </Descriptions>
-          </Card>
-        </Col>
-        <Col xs={24} lg={12}>
-          <Card size="small" title={title(<Box size={14} />, 'GPU / CUDA')}>
-            <Descriptions column={1} size="small">
-              <Descriptions.Item label="状态"><Tag color={gpu?.available ? 'green' : 'default'}>{gpu?.available ? '可用' : '不可用'}</Tag></Descriptions.Item>
-              <Descriptions.Item label="设备">{gpu?.device ?? '-'}</Descriptions.Item>
-              <Descriptions.Item label="显存">{gpu?.memory_bytes != null ? formatBytes(gpu.memory_bytes) : '-'}</Descriptions.Item>
-              <Descriptions.Item label="CUDA">{gpu?.cuda_version ?? '-'}</Descriptions.Item>
-            </Descriptions>
-          </Card>
-        </Col>
-        <Col xs={24} lg={12}>
-          <Card size="small" title={title(<Server size={14} />, '运行环境')}>
-            <Descriptions column={1} size="small">
-              <Descriptions.Item label="Python">{versions?.python ?? '-'}</Descriptions.Item>
-              <Descriptions.Item label="PyTorch">{versions?.torch ?? '-'}</Descriptions.Item>
-              <Descriptions.Item label="Ultralytics">{versions?.ultralytics ?? '-'}</Descriptions.Item>
-              <Descriptions.Item label="服务 API">{`${window.location.origin}/api`}</Descriptions.Item>
-              <Descriptions.Item label="许可"><a href="https://github.com/idCntrue/TrainForge" target="_blank" rel="noreferrer">AGPL-3.0</a></Descriptions.Item>
-            </Descriptions>
-          </Card>
-        </Col>
-        <Col xs={24} lg={12}>
-          <Card size="small" title={title(<Activity size={14} />, '活跃任务')}>
-            <Descriptions column={1} size="small">
-              <Descriptions.Item label="训练中">{jobs?.training ?? 0}</Descriptions.Item>
-              <Descriptions.Item label="推理中">{jobs?.inference ?? 0}</Descriptions.Item>
-            </Descriptions>
-          </Card>
-        </Col>
-      </Row>
-    </div>
-  )
 }
 
 function DataPanel({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {

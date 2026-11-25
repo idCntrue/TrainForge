@@ -72,7 +72,7 @@ def _arrange(tmp_path: Path):
 def test_appends_only_new_video_frames_and_preserves_existing_batch(tmp_path: Path) -> None:
     storage, registry, source, manifest = _arrange(tmp_path)
 
-    def fake_extract(video_path, output_dir, collection_id, video_id, interval, quality):
+    def fake_extract(video_path, output_dir, collection_id, video_id, interval, quality, **options):
         frame_path = output_dir / f"{video_id}.jpg"
         frame_path.parent.mkdir(parents=True, exist_ok=True)
         frame_path.write_bytes(b"new-frame")
@@ -116,11 +116,62 @@ def test_appends_only_new_video_frames_and_preserves_existing_batch(tmp_path: Pa
     assert payload["appended_videos"][0]["original_name"] == "new.mp4"
 
 
+def test_forwards_frame_extraction_bounds_and_records_them_in_manifest(tmp_path: Path) -> None:
+    storage, registry, source, manifest = _arrange(tmp_path)
+    calls = []
+
+    def fake_extract(video_path, output_dir, collection_id, video_id, interval, quality, **options):
+        calls.append(options)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        frame_path = output_dir / f"{video_id}.jpg"
+        frame_path.write_bytes(b"bounded-frame")
+        return [ExtractedFrame(
+            path=frame_path,
+            sha256=sha256_file(frame_path),
+            source_video_sha256=sha256_file(video_path),
+            timestamp_ms=10_500,
+            frame_index=105,
+            width=640,
+            height=480,
+        )]
+
+    result = append_videos_to_batch(
+        "batch-existing", source, storage, registry,
+        interval=0.5, quality=92,
+        start_seconds=10, end_seconds=40, max_frames=120,
+        extractor=fake_extract,
+    )
+
+    assert result.created_frame_count == 1
+    assert calls == [{"start_seconds": 10, "end_seconds": 40, "max_frames": 120}]
+    payload = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    appended = payload["appended_videos"][0]
+    assert appended["interval"] == 0.5
+    assert appended["start_seconds"] == 10
+    assert appended["end_seconds"] == 40
+    assert appended["max_frames"] == 120
+
+
+def test_rejects_end_before_start_before_touching_storage(tmp_path: Path) -> None:
+    storage, registry, source, manifest = _arrange(tmp_path)
+    original_manifest = manifest.read_bytes()
+
+    with pytest.raises(ValueError, match="end_seconds must be greater than start_seconds"):
+        append_videos_to_batch(
+            "batch-existing", source, storage, registry,
+            interval=1.0, quality=90, start_seconds=20, end_seconds=10,
+        )
+
+    assert manifest.read_bytes() == original_manifest
+    with session_scope(registry) as session:
+        assert session.query(VideoAsset).count() == 1
+
+
 def test_skips_task_duplicate_video_without_extracting_again(tmp_path: Path) -> None:
     storage, registry, source, _ = _arrange(tmp_path)
     calls = []
 
-    def fake_extract(*args):
+    def fake_extract(*args, **options):
         calls.append(args)
         return []
 
@@ -180,7 +231,10 @@ def test_batch_video_upload_runs_append_job_and_cleans_staging(
     with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
         response = client.post(
             "/api/frame-batches/batch-existing/videos",
-            data={"interval": "1.5", "quality": "88"},
+            data={
+                "interval": "1.5", "quality": "88",
+                "start_seconds": "5", "end_seconds": "90", "max_frames": "240",
+            },
             files=[("files", ("new.mp4", b"video", "video/mp4"))],
         )
         assert response.status_code == 202, response.text
@@ -204,5 +258,29 @@ def test_batch_video_upload_runs_append_job_and_cleans_staging(
     assert captured["storage_root"] == storage.resolve()
     assert captured["interval"] == 1.5
     assert captured["quality"] == 88
+    assert captured["start_seconds"] == 5
+    assert captured["end_seconds"] == 90
+    assert captured["max_frames"] == 240
+    staging = storage / "imports" / "video-uploads"
+    assert not staging.exists() or not list(staging.iterdir())
+
+
+def test_batch_video_upload_rejects_frame_bounds_that_end_before_they_start(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    storage, _, _, _ = _arrange(tmp_path)
+    calls = []
+    monkeypatch.setattr(app_module, "append_videos_to_batch", lambda *args, **kwargs: calls.append(kwargs))
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        response = client.post(
+            "/api/frame-batches/batch-existing/videos",
+            data={"interval": "1", "quality": "90", "start_seconds": "30", "end_seconds": "10"},
+            files=[("files", ("new.mp4", b"video", "video/mp4"))],
+        )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "end_seconds must be greater than start_seconds"
+    assert calls == []
     staging = storage / "imports" / "video-uploads"
     assert not staging.exists() or not list(staging.iterdir())

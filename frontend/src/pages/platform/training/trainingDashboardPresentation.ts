@@ -71,11 +71,36 @@ const qualityDefinitions: Record<'box' | 'mask', Array<Omit<TrainingMetricCard, 
   ],
 }
 
-export function metricCards(taskType: string, history: TrainingEpochMetrics[]): TrainingMetricCard[] {
+export interface RunMetricFallback {
+  primary?: number
+  primaryLabel?: string
+  boxMap?: number
+  maskMap?: number
+}
+
+/**
+ * The run list only carries the headline metric. When epoch history is unavailable
+ * (historical runs, or a run that has not written per-epoch data yet) fall back to
+ * that headline value instead of showing "--" next to a number the list already shows.
+ */
+export function fallbackMetric(key: string, fallback?: RunMetricFallback): number | null {
+  if (!fallback || fallback.primary == null) return null
+  const label = (fallback.primaryLabel ?? '').toLocaleLowerCase()
+  if (key === 'map50_mask') return fallback.maskMap ?? (label.includes('mask') ? fallback.primary : null)
+  if (key === 'map50_95_mask') return null
+  if (key === 'map50_box') return fallback.boxMap ?? (label.includes('box') ? fallback.primary : null)
+  if (key === 'map50_95_box') return null
+  return null
+}
+
+export function metricCards(taskType: string, history: TrainingEpochMetrics[], fallback?: RunMetricFallback): TrainingMetricCard[] {
   const definitions = taskType === 'segment'
     ? [...qualityDefinitions.mask, ...qualityDefinitions.box]
     : qualityDefinitions.box
-  return definitions.map((item) => ({ ...item, value: latestFiniteMetric(history, item.key) }))
+  return definitions.map((item) => ({
+    ...item,
+    value: latestFiniteMetric(history, item.key) ?? fallbackMetric(item.key, fallback),
+  }))
 }
 
 const lossDefinitions: Array<Omit<TrainingMetricCard, 'value'> & { segmentOnly?: boolean }> = [

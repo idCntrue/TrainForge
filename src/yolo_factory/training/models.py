@@ -24,6 +24,7 @@ class TrainingRunSpec:
     close_mosaic: int = 10
     augment_profile: str = "standard"
     augmentation: dict[str, float] = field(default_factory=dict)
+    lr0: float | None = None
 
 
 @dataclass(frozen=True)
@@ -46,3 +47,4 @@ class TrainingRun:
     total_epochs: int | None = None
     metrics: dict[str, float | None] = field(default_factory=dict)
     artifacts: dict[str, str | None] = field(default_factory=dict)
+    note: str | None = None

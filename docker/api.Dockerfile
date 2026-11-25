@@ -31,6 +31,10 @@ RUN python3.10 -m pip install --no-cache-dir --upgrade pip setuptools wheel \
         --index-url https://download.pytorch.org/whl/cpu \
     && python3.10 -m pip install --no-cache-dir . onnx==1.18.0 onnxruntime==1.22.1
 
+# The feedback board seeds each release's notes from these files at startup, so
+# they have to live beside the package root (/app) rather than only in the repo.
+COPY CHANGELOG.md CHANGELOG.zh.md ./
+
 RUN chmod +x /usr/local/bin/api-entrypoint.sh \
     && mkdir -p /data/task-configs /models
 

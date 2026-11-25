@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createApiTrainingRepository } from './apiTrainingRepository'
+import { createApiTrainingRepository, mapTrainingRun } from './apiTrainingRepository'
 
 const backendRun = {
   id: 'training-001',
@@ -31,6 +31,16 @@ const backendRun = {
 }
 
 describe('API training repository', () => {
+  it('never maps an epoch past the requested count', () => {
+    expect(mapTrainingRun({ ...backendRun, epoch: 21, total_epochs: 20 } as never).epoch).toBe(20)
+  })
+
+  it('carries the operator note through and drops blank notes', () => {
+    expect(mapTrainingRun({ ...backendRun, note: '最终采用这份权重' } as never).note).toBe('最终采用这份权重')
+    expect(mapTrainingRun({ ...backendRun, note: '   ' } as never).note).toBeUndefined()
+    expect(mapTrainingRun(backendRun as never).note).toBeUndefined()
+  })
+
   it('maps backend runs and filters them locally', async () => {
     const client = {
       listTrainingRuns: vi.fn().mockResolvedValue([backendRun]),

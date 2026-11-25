@@ -7,6 +7,7 @@ import yaml
 from sqlalchemy import select
 
 from yolo_factory.common.hashing import sha256_file
+from yolo_factory.common.path_safety import resolve_within, validate_path_component
 from yolo_factory.config.models import TaskConfig
 from yolo_factory.integrations.datumaro import (
     validate_roboflow_detection_dataset,
@@ -141,18 +142,22 @@ def import_roboflow_export(
     storage_root: Path,
     registry: Registry,
 ) -> AnnotationImportResult:
+    validate_path_component(provider_project, "project")
+    validate_path_component(provider_version, "provider_version")
     zip_path = zip_path.resolve()
     if not zipfile.is_zipfile(zip_path):
         raise ValueError(f"not a ZIP archive: {zip_path}")
 
     content_hash = sha256_file(zip_path)
+    storage_path = storage_root.resolve()
     import_id = f"annotation-{task.task_id}-{provider_project}-{provider_version}"
-    export_root = (
-        storage_root
-        / "annotation-exports"
-        / task.task_id
-        / provider_project
-        / provider_version
+    export_root = resolve_within(
+        storage_path,
+        "annotation-exports",
+        task.task_id,
+        provider_project,
+        provider_version,
+        field="annotation export path",
     )
     original_zip = export_root / "original.zip"
     extracted_root = export_root / "extracted"
@@ -212,7 +217,7 @@ def import_roboflow_export(
                 task_id=task.task_id,
                 provider_project=provider_project,
                 provider_version=provider_version,
-                zip_path=original_zip.relative_to(storage_root).as_posix(),
+                zip_path=original_zip.relative_to(storage_path).as_posix(),
                 sha256=content_hash,
             )
         )

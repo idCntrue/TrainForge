@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createApiPlatformRepository } from './apiPlatformRepository'
+import type { InferenceRunApiResponse, WorkspaceOverview } from '../api'
+import { createApiPlatformRepository, dashboardDataFromOverview, mapInference } from './apiPlatformRepository'
 
 const model = {
   id: 'model-001', name: 'Example Segment', version: '0.1.0', task_type: 'segment', training_run_id: 'training-001',
@@ -15,7 +16,7 @@ const inference = {
   status: 'completed', progress: 100, message: 'Completed', output_directory: 'outputs', result_path: 'result.json',
   result: { items: [{ source: 'image0.jpg', detections: [{ class_id: 0, class_name: 'door', confidence: 0.92, box: [10, 20, 30, 40], polygon: [0.1, 0.2, 0.3, 0.2, 0.3, 0.4] }], speed: { inference: 12.5 }, raw_onnx_output: { input: { name: 'images', shape: [1, 3, 640, 640], dtype: 'float32' }, outputs: [{ name: 'output0', shape: [1, 300, 38], dtype: 'float32', elements: 11400, min: 0, max: 640, preview: [0.1] }], preview_limit: 256 } }], media: ['annotated.jpg'] },
   created_at: '2026-07-14T00:02:00Z', updated_at: '2026-07-14T00:02:01Z', finished_at: '2026-07-14T00:02:01Z',
-}
+} satisfies InferenceRunApiResponse
 
 function client() {
   return {
@@ -34,6 +35,30 @@ describe('API platform repository', () => {
     expect(dashboard.gpu).toBeUndefined()
     expect(dashboard.totals).toEqual({ tasks: 2, dataSources: 7, datasetReleases: 1, trainingRuns: 0, models: 1, publishedModels: 1, inferenceRuns: 1 })
     expect(dashboard.recentModels[0].id).toBe('model-001')
+  })
+
+  it('builds the dashboard from the aggregate overview without repeating requests', () => {
+    const overview = {
+      summary: { tasks: 2, video_collections: 3, video_assets: 10, frame_batches: 4, annotation_exports: 1, dataset_releases: 5 },
+      tasks: [],
+      collections: { items: [], total: 3, limit: 50 },
+      releases: { items: [], total: 5, limit: 50 },
+      training_runs: { items: [], total: 12, limit: 50 },
+      models: { items: [model], total: 40, limit: 100 },
+      inference_runs: { items: [], total: 52, limit: 50 },
+      health: {},
+    } as unknown as WorkspaceOverview
+    const data = dashboardDataFromOverview(overview)
+    expect(data.totals).toEqual({
+      tasks: 2,
+      dataSources: 7,
+      datasetReleases: 5,
+      trainingRuns: 12,
+      models: 40,
+      publishedModels: 1,
+      inferenceRuns: 52,
+    })
+    expect(data.recentModels[0].id).toBe('model-001')
   })
 
   it('maps published model artifacts, gates and metrics', async () => {
@@ -63,6 +88,30 @@ describe('API platform repository', () => {
       input: { name: 'images', shape: [1, 3, 640, 640] },
       outputs: [{ name: 'output0', elements: 11400, preview: [0.1] }],
       previewLimit: 256,
+    })
+  })
+
+  it('renders video runs from the summary when per-frame items are not sent', () => {
+    const run = mapInference({
+      ...inference,
+      mode: 'video',
+      sources: ['D:\\managed\\clip.mp4'],
+      result: {
+        items: [],
+        media: ['annotated/clip.mp4'],
+        items_truncated: true,
+        item_count: 3521,
+        detection_count: 8299,
+        average_inference_ms: 18.4,
+      },
+    })
+    expect(run.results).toHaveLength(1)
+    expect(run.results[0]).toMatchObject({
+      sourceName: 'D:\\managed\\clip.mp4',
+      detections: 8299,
+      durationMs: 18.4,
+      summary: '3521 帧，8299 个目标',
+      mediaPath: 'annotated/clip.mp4',
     })
   })
 })

@@ -134,4 +134,13 @@ describe('training dashboard presentation', () => {
     expect(groups.reports.map((item) => item.key)).toEqual(['results_csv', 'runner_log'])
     expect(groups.other.map((item) => item.key)).toEqual(['args'])
   })
+
+  it('falls back to the run headline metric when epoch history is unavailable', () => {
+    const cards = metricCards('segment', [], { primary: 0.861, primaryLabel: 'Mask mAP50', boxMap: 0.9 })
+    const byKey = Object.fromEntries(cards.map((card) => [card.key, card.value]))
+    expect(byKey.map50_mask).toBe(0.861)
+    expect(byKey.map50_box).toBe(0.9)
+    expect(byKey.map50_95_mask).toBeNull()
+    expect(metricCards('segment', [], { primaryLabel: 'Box mAP50' }).find((card) => card.key === 'map50_mask')?.value).toBeNull()
+  })
 })

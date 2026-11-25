@@ -35,6 +35,25 @@ describe('cascade delete requests', () => {
   })
 })
 
+describe('training run pagination', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('requests one page with the task scope encoded', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ items: [], total: 0, limit: 20, offset: 20, counts: {}, latest_completed: null }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.listTrainingRunPage({ group: 'done', taskType: 'segment', limit: 20, offset: 20 })
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      '/api/training-runs/page?group=done&limit=20&offset=20&task_type=segment',
+    )
+  })
+})
+
 describe('task requests', () => {
   afterEach(() => vi.unstubAllGlobals())
 
@@ -151,7 +170,35 @@ describe('dataset release requests', () => {
         version: '1.2.0',
         split_ratios: { train: 70, val: 20, test: 10 },
         split_seed: 42,
+        split_mode: 'baseline',
+        base_release_id: null,
       }),
+    }))
+  })
+
+  it('sends incremental train-only release provenance', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ release_id: 'release-2', release_path: 'dataset-releases/release-2' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.releaseDataset(
+      'inspection',
+      'annotation-2',
+      '巡检数据集增量版',
+      '1.2.1',
+      { train: 70, val: 20, test: 10 },
+      42,
+      'incremental_train_only',
+      'dataset-inspection-1.2.0',
+    )
+
+    const [, options] = fetchMock.mock.calls[0]
+    expect(JSON.parse(options.body)).toEqual(expect.objectContaining({
+      split_mode: 'incremental_train_only',
+      base_release_id: 'dataset-inspection-1.2.0',
     }))
   })
 })
@@ -169,8 +216,24 @@ describe('annotation queue requests', () => {
 
     await api.listAnnotationImages('inspection', 'reviewed', 3, 30)
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/annotation-images?task_id=inspection&status=reviewed&page=3&page_size=30')
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/annotation-images?task_id=inspection&status=reviewed&page=3&page_size=30',
+      { credentials: 'same-origin' },
+    )
     expect(api.getAnnotationThumbnailUrl('frame/1')).toBe('/api/annotation-images/frame%2F1/thumbnail')
+  })
+
+  it('requests the read-only quality report for a task', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ task_id: 'inspection', scanned_images: 0, scanned_shapes: 0, images_with_issues: 0, error_count: 0, warning_count: 0, code_counts: {}, issues: [], truncated: false }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.getAnnotationQuality('inspection')
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/annotation-quality?task_id=inspection', { credentials: 'same-origin' })
   })
 })
 
@@ -193,6 +256,39 @@ describe('frame recycle requests', () => {
     expect(options.method).toBe('POST')
     expect(options.body).toBeInstanceOf(FormData)
     expect(options.body.getAll('files')).toEqual([file])
+  })
+
+  it('uploads hundreds of appended images in sequential bounded requests', async () => {
+    let activeRequests = 0
+    let maxActiveRequests = 0
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, options: { body: FormData }) => {
+      activeRequests += 1
+      maxActiveRequests = Math.max(maxActiveRequests, activeRequests)
+      const count = options.body.getAll('files').length
+      await Promise.resolve()
+      activeRequests -= 1
+      return {
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: () => Promise.resolve({ batch_id: 'batch-1', imported_count: count, frames: [] }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const files = Array.from(
+      { length: 501 },
+      (_, index) => new File(['image'], `image-${index}.jpg`, { type: 'image/jpeg' }),
+    )
+    const onProgress = vi.fn()
+
+    const result = await api.appendBatchImages('batch-1', files, onProgress)
+
+    expect(fetchMock).toHaveBeenCalledTimes(11)
+    expect(fetchMock.mock.calls.map(([, options]) => (options.body as FormData).getAll('files').length)).toEqual([
+      50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 1,
+    ])
+    expect(maxActiveRequests).toBe(1)
+    expect(result.imported_count).toBe(501)
+    expect(onProgress).toHaveBeenLastCalledWith(501, 501)
   })
 
   it('serializes cross-page trash filters and exclusions', async () => {
@@ -250,7 +346,7 @@ describe('video upload requests', () => {
     const file = new File(['video'], 'camera.mp4', { type: 'video/mp4' })
     const onProgress = vi.fn()
 
-    await api.uploadVideos('inspection', 'collection-1', [file], onProgress)
+    await api.uploadVideos('inspection', 'collection-1', [file], undefined, onProgress)
 
     const request = FakeXMLHttpRequest.instance
     expect(request.method).toBe('POST')
@@ -259,7 +355,72 @@ describe('video upload requests', () => {
     expect(request.body?.get('task_id')).toBe('inspection')
     expect(request.body?.get('collection_id')).toBe('collection-1')
     expect(request.body?.getAll('files')).toEqual([file])
+    expect(request.body?.get('extract')).toBeNull()
     expect(onProgress).toHaveBeenCalledWith(50)
+  })
+
+  it('sends frame extraction settings with an uploading batch', async () => {
+    class FakeXMLHttpRequest {
+      static instance: FakeXMLHttpRequest
+      upload: { onprogress?: (event: { lengthComputable: boolean; loaded: number; total: number }) => void } = {}
+      status = 202
+      responseText = JSON.stringify({ job_id: 'job-2', uploaded_count: 1, filenames: ['camera.mp4'], batch_id: 'frames-1' })
+      method = ''
+      url = ''
+      body?: FormData
+      onload?: () => void
+      onerror?: () => void
+      constructor() { FakeXMLHttpRequest.instance = this }
+      open(method: string, url: string) { this.method = method; this.url = url }
+      send(body: FormData) { this.body = body; this.onload?.() }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
+    const file = new File(['video'], 'camera.mp4', { type: 'video/mp4' })
+
+    await api.uploadVideos('inspection', 'collection-1', [file], {
+      batchId: 'frames-1',
+      extract: true,
+      params: { interval: 0.5, quality: 92, startSeconds: 10, endSeconds: 40, maxFrames: 120 },
+    })
+
+    const body = FakeXMLHttpRequest.instance.body
+    expect(body?.get('extract')).toBe('true')
+    expect(body?.get('batch_id')).toBe('frames-1')
+    expect(body?.get('interval')).toBe('0.5')
+    expect(body?.get('quality')).toBe('92')
+    expect(body?.get('start_seconds')).toBe('10')
+    expect(body?.get('end_seconds')).toBe('40')
+    expect(body?.get('max_frames')).toBe('120')
+  })
+
+  it('leaves unset frame extraction bounds out of the upload form', async () => {
+    class FakeXMLHttpRequest {
+      static instance: FakeXMLHttpRequest
+      upload: { onprogress?: (event: { lengthComputable: boolean; loaded: number; total: number }) => void } = {}
+      status = 202
+      responseText = JSON.stringify({ job_id: 'job-3', uploaded_count: 1, filenames: ['camera.mp4'], batch_id: 'frames-2' })
+      method = ''
+      url = ''
+      body?: FormData
+      onload?: () => void
+      onerror?: () => void
+      constructor() { FakeXMLHttpRequest.instance = this }
+      open(method: string, url: string) { this.method = method; this.url = url }
+      send(body: FormData) { this.body = body; this.onload?.() }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
+    const file = new File(['video'], 'camera.mp4', { type: 'video/mp4' })
+
+    await api.uploadVideos('inspection', 'collection-1', [file], {
+      batchId: 'frames-2',
+      extract: true,
+      params: { interval: 1, quality: 95, startSeconds: null, endSeconds: null, maxFrames: null },
+    })
+
+    const body = FakeXMLHttpRequest.instance.body
+    expect(body?.get('start_seconds')).toBeNull()
+    expect(body?.get('end_seconds')).toBeNull()
+    expect(body?.get('max_frames')).toBeNull()
   })
 
   it('appends videos and extraction settings to an existing batch', async () => {
@@ -280,7 +441,9 @@ describe('video upload requests', () => {
     vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
     const file = new File(['video'], 'more.mp4', { type: 'video/mp4' })
 
-    await api.appendBatchVideos('batch-1', [file], 1.5, 88)
+    await api.appendBatchVideos('batch-1', [file], {
+      interval: 1.5, quality: 88, startSeconds: 5, endSeconds: 90, maxFrames: 240,
+    })
 
     const request = FakeXMLHttpRequest.instance
     expect(request.method).toBe('POST')
@@ -288,6 +451,39 @@ describe('video upload requests', () => {
     expect(request.body?.getAll('files')).toEqual([file])
     expect(request.body?.get('interval')).toBe('1.5')
     expect(request.body?.get('quality')).toBe('88')
+    expect(request.body?.get('start_seconds')).toBe('5')
+    expect(request.body?.get('end_seconds')).toBe('90')
+    expect(request.body?.get('max_frames')).toBe('240')
+  })
+
+  it('leaves unset frame bounds out when appending videos', async () => {
+    class FakeXMLHttpRequest {
+      static instance: FakeXMLHttpRequest
+      upload: { onprogress?: (event: { lengthComputable: boolean; loaded: number; total: number }) => void } = {}
+      status = 202
+      responseText = JSON.stringify({ job_id: 'job-append-2', uploaded_count: 1, filenames: ['more.mp4'] })
+      method = ''
+      url = ''
+      body?: FormData
+      onload?: () => void
+      onerror?: () => void
+      constructor() { FakeXMLHttpRequest.instance = this }
+      open(method: string, url: string) { this.method = method; this.url = url }
+      send(body: FormData) { this.body = body; this.onload?.() }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
+    const file = new File(['video'], 'more.mp4', { type: 'video/mp4' })
+
+    await api.appendBatchVideos('batch-1', [file], {
+      interval: 1, quality: 95, startSeconds: null, endSeconds: null, maxFrames: null,
+    })
+
+    const body = FakeXMLHttpRequest.instance.body
+    expect(body?.get('interval')).toBe('1')
+    expect(body?.get('quality')).toBe('95')
+    expect(body?.get('start_seconds')).toBeNull()
+    expect(body?.get('end_seconds')).toBeNull()
+    expect(body?.get('max_frames')).toBeNull()
   })
 })
 

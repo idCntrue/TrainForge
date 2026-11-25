@@ -30,7 +30,13 @@ describe('dataset release presentation', () => {
 
   it('falls back to the task identifier for legacy runtime payloads', () => {
     expect(formatDatasetReleaseLabel({ ...release, display_name: '' })).toBe(
-      'example-segmentation · v0.1.3 · example-segmentation',
+      'example-segmentation · v0.1.3',
+    )
+  })
+
+  it('does not repeat a version already present in the display name', () => {
+    expect(formatDatasetReleaseLabel({ ...release, display_name: 'OTIS 外観巡検 0.1.3' })).toBe(
+      'OTIS 外観巡検 0.1.3 · example-segmentation',
     )
   })
 

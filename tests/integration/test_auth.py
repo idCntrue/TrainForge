@@ -1,0 +1,509 @@
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from yolo_factory.api.app import create_app
+from yolo_factory.auth.models import ROLE_SUPER_ADMIN, User, UserSession
+from yolo_factory.registry.database import create_registry, session_scope
+
+PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout"}
+ADMIN = {"username": "admin", "password": "admin123"}
+
+
+@pytest.fixture
+def storage(tmp_path: Path) -> Path:
+    return tmp_path / "storage"
+
+
+def make_app(storage: Path, monkeypatch: pytest.MonkeyPatch, **environment: str):
+    monkeypatch.setenv("AUTH_FORCE_PASSWORD_CHANGE", environment.pop("force_change", "0"))
+    for key, value in environment.items():
+        monkeypatch.setenv(key, value)
+    return create_app(
+        storage_root=storage, training_engine="simulation", auth_enabled=True
+    )
+
+
+def login(client: TestClient, username: str = "admin", password: str = "admin123"):
+    return client.post(
+        "/api/auth/login", json={"username": username, "password": password}
+    )
+
+
+def registry_for(storage: Path):
+    return create_registry(storage / "registry" / "factory.db")
+
+
+# ------------------------------------------------------------------ anonymous
+
+
+def test_every_route_except_health_requires_login(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    checked = 0
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        if route.path in PUBLIC_PATHS:
+            continue
+        path = re.sub(r"\{[^}]+\}", "missing", route.path)
+        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+            if method in {"POST", "PUT", "PATCH"}:
+                response = client.request(method, path, json={})
+            else:
+                response = client.request(method, path)
+            assert response.status_code == 401, (method, route.path, response.status_code)
+            checked += 1
+    assert checked > 50
+
+
+def test_health_stays_public(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/health/details").status_code == 401
+
+
+def test_api_docs_are_disabled_by_default(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    assert client.get("/docs").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+
+# ---------------------------------------------------------------------- login
+
+
+def test_login_sets_hardened_cookies(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    response = login(client)
+    assert response.status_code == 200
+    access_headers = response.headers.get_list("set-cookie")
+    access = next(item for item in access_headers if item.startswith("tf_session="))
+    refresh = next(item for item in access_headers if item.startswith("tf_refresh="))
+    assert "HttpOnly" in access and "SameSite=strict" in access
+    assert "Path=/;" in access or access.endswith("Path=/")
+    assert "HttpOnly" in refresh and "path=/api/auth" in refresh.lower()
+
+
+def test_wrong_password_and_unknown_user_look_identical(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    wrong = login(client, "admin", "wrong-password-1")
+    unknown = login(client, "nobody", "wrong-password-1")
+    assert wrong.status_code == unknown.status_code == 401
+    assert wrong.json() == unknown.json()
+    assert wrong.json()["detail"]["code"] == "invalid_credentials"
+
+
+def test_login_rate_limit_blocks_further_attempts(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    for _ in range(5):
+        assert login(client, "admin", "wrong-password-1").status_code == 401
+    blocked = login(client, "admin", "admin123")
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+
+
+def test_account_locks_across_ips_and_can_be_unlocked(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    for index in range(10):
+        client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "wrong-password-1"},
+            headers={"x-real-ip": f"10.0.0.{index + 1}"},
+        )
+    locked = login(client)
+    assert locked.status_code == 429
+    from yolo_factory.auth.service import AuthService
+
+    service = AuthService(registry_for(storage))
+    admin = service.find_user_by_username("admin")
+    assert admin is not None
+    service.unlock_user(admin.id, actor=None)
+    client.cookies.clear()
+    assert login(client).status_code == 200
+
+
+# --------------------------------------------------------------- single session
+
+
+def test_new_login_evicts_previous_session(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    first = TestClient(app)
+    second = TestClient(app)
+    assert login(first).status_code == 200
+    assert first.get("/api/auth/me").status_code == 200
+    assert login(second).status_code == 200
+    kicked = first.get("/api/auth/me")
+    assert kicked.status_code == 401
+    assert kicked.json()["detail"]["code"] == "session_revoked"
+    assert kicked.json()["detail"]["reason"] == "replaced_by_login"
+    assert second.get("/api/auth/me").status_code == 200
+
+
+def test_logout_invalidates_both_tokens(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    refresh_token = client.cookies.get("tf_refresh")
+    assert client.post("/api/auth/logout").status_code == 204
+    assert client.get("/api/auth/me").status_code == 401
+    client.cookies.set("tf_refresh", refresh_token, path="/api/auth")
+    assert client.post("/api/auth/refresh").status_code == 401
+
+
+# ---------------------------------------------------------------- dual token
+
+
+def test_logout_with_the_previous_refresh_token_revokes_the_session(
+    storage: Path, monkeypatch
+) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    previous_refresh = client.cookies.get("tf_refresh")
+    assert client.post("/api/auth/refresh").status_code == 200
+    current_refresh = client.cookies.get("tf_refresh")
+    assert current_refresh != previous_refresh
+
+    # A second tab still holding the pre-rotation cookie logs out.
+    client.cookies.clear()
+    client.cookies.set("tf_refresh", previous_refresh, path="/api/auth")
+    assert client.post("/api/auth/logout").status_code == 204
+
+    client.cookies.clear()
+    client.cookies.set("tf_refresh", current_refresh, path="/api/auth")
+    assert client.post("/api/auth/refresh").status_code == 401
+
+
+def test_refresh_rotates_both_tokens(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    old_access = client.cookies.get("tf_session")
+    old_refresh = client.cookies.get("tf_refresh")
+    response = client.post("/api/auth/refresh")
+    assert response.status_code == 200
+    assert client.cookies.get("tf_session") != old_access
+    assert client.cookies.get("tf_refresh") != old_refresh
+    assert client.get("/api/auth/me").status_code == 200
+
+
+def test_expired_access_token_can_be_refreshed(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    registry = registry_for(storage)
+    with session_scope(registry) as session:
+        record = session.scalar(select(UserSession))
+        assert record is not None
+        record.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    expired = client.get("/api/auth/me")
+    assert expired.status_code == 401
+    assert expired.json()["detail"]["code"] == "access_expired"
+    assert client.post("/api/auth/refresh").status_code == 200
+    assert client.get("/api/auth/me").status_code == 200
+
+
+def test_expired_refresh_token_ends_the_session(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    registry = registry_for(storage)
+    with session_scope(registry) as session:
+        record = session.scalar(select(UserSession))
+        assert record is not None
+        record.expires_at = datetime.now(timezone.utc) - timedelta(minutes=2)
+        record.refresh_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    response = client.get("/api/auth/me")
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "session_expired"
+    assert client.post("/api/auth/refresh").status_code == 401
+
+
+def test_replayed_rotated_refresh_token_revokes_the_session(
+    storage: Path, monkeypatch
+) -> None:
+    app = make_app(storage, monkeypatch, AUTH_REFRESH_GRACE_SECONDS="0")
+    client = TestClient(app)
+    login(client)
+    old_refresh = client.cookies.get("tf_refresh")
+    assert client.post("/api/auth/refresh").status_code == 200
+    client.cookies.clear()
+    client.cookies.set(
+        "tf_refresh", old_refresh, path="/api/auth", domain="testserver.local"
+    )
+    replay = client.post("/api/auth/refresh")
+    assert replay.status_code == 401
+    assert replay.json()["detail"]["code"] == "session_revoked"
+    assert client.get("/api/auth/me").status_code == 401
+
+
+# ------------------------------------------------------------------- super admin
+
+
+def test_only_one_super_admin_can_exist(storage: Path, monkeypatch) -> None:
+    make_app(storage, monkeypatch)
+    registry = registry_for(storage)
+    with pytest.raises(IntegrityError):
+        with session_scope(registry) as session:
+            session.add(
+                User(
+                    id="second-admin",
+                    username="admin2",
+                    password_hash="scrypt$1$1$1$YQ==$YQ==",
+                    display_name="second",
+                    role=ROLE_SUPER_ADMIN,
+                    status="active",
+                )
+            )
+
+
+def test_super_admin_cannot_be_deleted_or_disabled(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    admin_id = client.get("/api/auth/me").json()["user"]["id"]
+    assert client.delete(f"/api/admin/users/{admin_id}").status_code == 403
+    assert (
+        client.patch(f"/api/admin/users/{admin_id}", json={"status": "disabled"}).status_code
+        == 403
+    )
+
+
+# ---------------------------------------------------------------- user admin
+
+
+def _create_member(client: TestClient, username: str = "alice") -> dict:
+    response = client.post(
+        "/api/admin/users",
+        json={
+            "username": username,
+            "display_name": username.title(),
+            "password": "alice12345",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_member_cannot_reach_admin_endpoints(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    admin_client = TestClient(app)
+    login(admin_client)
+    _create_member(admin_client)
+    member = TestClient(app)
+    assert login(member, "alice", "alice12345").status_code == 200
+    assert member.get("/api/admin/users").status_code == 403
+
+
+def test_created_member_must_change_password_first(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    admin_client = TestClient(app)
+    login(admin_client)
+    _create_member(admin_client)
+    member = TestClient(app)
+    assert login(member, "alice", "alice12345").status_code == 200
+    blocked = member.get("/api/dashboard")
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"]["code"] == "password_change_required"
+    changed = member.post(
+        "/api/auth/password",
+        json={"current_password": "alice12345", "new_password": "aliceNew12345"},
+    )
+    assert changed.status_code == 200
+    assert member.get("/api/dashboard").status_code == 200
+
+
+def test_duplicate_username_is_rejected_case_insensitively(
+    storage: Path, monkeypatch
+) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    _create_member(client)
+    duplicate = client.post(
+        "/api/admin/users",
+        json={"username": "ALICE", "display_name": "Alice", "password": "alice12345"},
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["code"] == "username_exists"
+
+
+def test_weak_password_is_rejected(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    response = client.post(
+        "/api/admin/users",
+        json={"username": "bob", "display_name": "Bob", "password": "short"},
+    )
+    assert response.status_code == 422 or response.status_code == 400
+
+
+def test_admin_reset_password_revokes_sessions_and_forces_change(
+    storage: Path, monkeypatch
+) -> None:
+    app = make_app(storage, monkeypatch)
+    admin_client = TestClient(app)
+    login(admin_client)
+    member_data = _create_member(admin_client)
+    member = TestClient(app)
+    login(member, "alice", "alice12345")
+    member.post(
+        "/api/auth/password",
+        json={"current_password": "alice12345", "new_password": "aliceNew12345"},
+    )
+    assert member.get("/api/dashboard").status_code == 200
+
+    reset = admin_client.post(
+        f"/api/admin/users/{member_data['id']}/reset-password"
+    )
+    assert reset.status_code == 200
+    temporary = reset.json()["temporary_password"]
+    assert len(temporary) >= 12
+    assert member.get("/api/dashboard").status_code == 401
+    resumed = TestClient(app)
+    assert login(resumed, "alice", temporary).status_code == 200
+    assert resumed.get("/api/auth/me").json()["user"]["must_change_password"] is True
+
+
+def test_deleted_user_disappears_and_username_stays_reserved(
+    storage: Path, monkeypatch
+) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    member_data = _create_member(client)
+    assert client.delete(f"/api/admin/users/{member_data['id']}").status_code == 204
+    listing = client.get("/api/admin/users").json()
+    assert all(item["username"] != "alice" for item in listing["items"])
+    reused = client.post(
+        "/api/admin/users",
+        json={"username": "alice", "display_name": "Alice", "password": "alice12345"},
+    )
+    assert reused.status_code == 409
+    assert login(TestClient(app), "alice", "alice12345").status_code == 401
+
+
+def test_disabling_user_kills_its_session(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    admin_client = TestClient(app)
+    login(admin_client)
+    member_data = _create_member(admin_client)
+    member = TestClient(app)
+    login(member, "alice", "alice12345")
+    member.post(
+        "/api/auth/password",
+        json={"current_password": "alice12345", "new_password": "aliceNew12345"},
+    )
+    assert member.get("/api/dashboard").status_code == 200
+    assert (
+        admin_client.patch(
+            f"/api/admin/users/{member_data['id']}", json={"status": "disabled"}
+        ).status_code
+        == 200
+    )
+    assert member.get("/api/dashboard").status_code == 401
+
+
+# --------------------------------------------------------------- password change
+
+
+def test_password_change_requires_current_password(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    response = client.post(
+        "/api/auth/password",
+        json={"current_password": "not-the-password", "new_password": "brandNew123"},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_current_password"
+
+
+def test_password_change_enforces_policy(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    response = client.post(
+        "/api/auth/password",
+        json={"current_password": "admin123", "new_password": "password"},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "weak_password"
+
+
+# -------------------------------------------------------------------- security
+
+
+def test_cross_site_post_is_rejected(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin123"},
+        headers={"origin": "https://evil.example", "host": "factory.example.com"},
+    )
+    assert response.status_code == 403
+
+
+def test_local_development_origin_is_allowed(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin123"},
+        headers={"origin": "http://localhost:5173", "host": "127.0.0.1:8000"},
+    )
+    assert response.status_code == 200
+
+
+def test_secure_cookie_when_forwarded_proto_is_https(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin123"},
+        headers={"x-forwarded-proto": "https"},
+    )
+    assert response.status_code == 200
+    assert all(
+        "secure" in header.lower()
+        for header in response.headers.get_list("set-cookie")
+    )
+
+
+def test_audit_log_records_login_and_user_changes(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    client = TestClient(app)
+    login(client)
+    _create_member(client)
+    events = client.get("/api/admin/audit-events?page_size=100").json()["items"]
+    actions = {event["action"] for event in events}
+    assert "auth.login.success" in actions
+    assert "user.created" in actions
+
+
+def test_login_never_stores_raw_password(storage: Path, monkeypatch) -> None:
+    make_app(storage, monkeypatch)
+    registry = registry_for(storage)
+    with session_scope(registry) as session:
+        user = session.scalar(select(User).where(User.username == "admin"))
+        assert user is not None
+        assert "admin123" not in user.password_hash
+        assert user.password_hash.startswith("scrypt$")
+    database_bytes = (storage / "registry" / "factory.db").read_bytes()
+    assert b"admin123" not in database_bytes

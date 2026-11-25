@@ -331,6 +331,49 @@ def test_refresh_does_not_reapply_already_consumed_progress_event(tmp_path: Path
     assert metadata["progress_offset"] == (run_directory / "progress.jsonl").stat().st_size
 
 
+def test_refresh_records_completed_epochs_instead_of_extra_epoch_event(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-epoch")
+    run_directory = tmp_path / "storage" / "training-runs" / "run-epoch"
+    run_directory.mkdir(parents=True)
+    (run_directory / "process.json").write_text('{"pid": 123, "progress_offset": 0}', encoding="utf-8")
+    events = [
+        {"status": "running", "phase": "training", "progress": 70, "message": "Epoch 6/5", "epoch": 6, "total_epochs": 5},
+        {"status": "evaluating", "phase": "test_evaluation", "progress": 96, "message": "Validating best weights"},
+        {"status": "exporting", "phase": "artifacts", "progress": 99, "message": "Registering PT artifacts"},
+        {"status": "verifying", "phase": "verification", "progress": 99.5, "message": "PT artifacts verified"},
+        {
+            "status": "completed", "phase": "completed", "progress": 100,
+            "message": "Training and validation completed", "completed_epochs": 5,
+        },
+    ]
+    (run_directory / "progress.jsonl").write_text(
+        "".join(json.dumps(event) + "\n" for event in events), encoding="utf-8",
+    )
+    repository.transition(
+        "run-epoch",
+        "running",
+        phase="training",
+        pid=123,
+        run_directory=str(run_directory),
+    )
+    executor = LocalTrainingExecutor(repository, tmp_path / "storage")
+
+    class RunningProcess:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    executor._processes["run-epoch"] = RunningProcess()
+
+    run = executor.refresh("run-epoch")
+
+    assert run.status == "completed"
+    assert run.epoch == 5
+    assert run.total_epochs == 5
+
+
 def test_windows_process_tree_termination_uses_taskkill(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
@@ -131,7 +132,7 @@ class TrainingResourcePolicy:
     min_free_disk_gb: int = 8
     min_free_disk_percent: int = 10
     min_available_commit_gb: int = 8
-    runtime_min_available_commit_gb: int = 4
+    runtime_min_available_commit_gb: float = 4.0
     min_available_memory_gb: int = 4
 
     @classmethod
@@ -156,7 +157,7 @@ class TrainingResourcePolicy:
             "min_available_commit_gb": cls._positive_integer(
                 environment, "TRAINING_MIN_AVAILABLE_COMMIT_GB", 8
             ),
-            "runtime_min_available_commit_gb": cls._positive_integer(
+            "runtime_min_available_commit_gb": cls._positive_float(
                 environment, "TRAINING_RUNTIME_MIN_AVAILABLE_COMMIT_GB", 4
             ),
             "min_available_memory_gb": cls._positive_integer(
@@ -171,6 +172,16 @@ class TrainingResourcePolicy:
                 "TRAINING_MIN_AVAILABLE_COMMIT_GB"
             )
         return cls(**values)
+
+    @staticmethod
+    def _positive_float(environment: Mapping[str, str], name: str, default: float) -> float:
+        try:
+            value = float(environment.get(name, str(default)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a positive finite number") from exc
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be a positive finite number")
+        return value
 
     @staticmethod
     def _positive_integer(environment: Mapping[str, str], name: str, default: int) -> int:
@@ -236,7 +247,7 @@ class TrainingResourcePolicy:
         self,
         snapshot: Mapping[str, int | None],
         *,
-        required_commit_gb: int,
+        required_commit_gb: float,
         check_physical: bool,
     ) -> None:
         available_commit = snapshot.get("windows_available_commit_bytes")

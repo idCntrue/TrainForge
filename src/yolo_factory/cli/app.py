@@ -4,6 +4,7 @@ from pathlib import Path
 import typer
 
 from yolo_factory.annotations.import_service import import_roboflow_export
+from yolo_factory.auth.service import AuthError, AuthService
 from yolo_factory.annotations.package_service import build_roboflow_package
 from yolo_factory.config.loader import load_system_config, load_task_config
 from yolo_factory.datasets.release import release_dataset
@@ -219,6 +220,80 @@ def dataset_release(
         display_name=display_name,
     )
     typer.echo(f"{result.release_id} {result.release_path}")
+
+
+auth_app = typer.Typer(no_args_is_help=True, help="账号与会话运维：建超管、重置密码、解锁")
+app.add_typer(auth_app, name="auth")
+
+
+def _auth_service(system_path: Path) -> AuthService:
+    _, registry = _context(system_path)
+    return AuthService(registry)
+
+
+@auth_app.command("create-admin")
+def auth_create_admin(
+    system: Path = typer.Option(..., exists=True, dir_okay=False),
+) -> None:
+    service = _auth_service(system)
+    if service.super_admin_exists():
+        typer.echo("超级管理员已存在，如需找回密码请用 auth reset-password", err=True)
+        raise typer.Exit(code=1)
+    username = typer.prompt("用户名", default="admin")
+    password = typer.prompt("密码", hide_input=True, confirmation_prompt=True)
+    try:
+        user = service.create_super_admin(
+            username=username,
+            password=password,
+            must_change_password=False,
+        )
+    except AuthError as exc:
+        typer.echo(f"创建失败：{exc.message}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"已创建超级管理员 {user.username}")
+
+
+@auth_app.command("reset-password")
+def auth_reset_password(
+    system: Path = typer.Option(..., exists=True, dir_okay=False),
+    username: str = typer.Option("admin", "--username"),
+) -> None:
+    service = _auth_service(system)
+    password = typer.prompt("新密码", hide_input=True, confirmation_prompt=True)
+    try:
+        user = service.reset_password_via_cli(username, password)
+    except AuthError as exc:
+        typer.echo(f"重置失败：{exc.message}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"已重置 {user.username} 的密码，该账号所有会话已失效")
+
+
+@auth_app.command("unlock")
+def auth_unlock(
+    system: Path = typer.Option(..., exists=True, dir_okay=False),
+    username: str = typer.Option(..., "--username"),
+) -> None:
+    service = _auth_service(system)
+    user = service.find_user_by_username(username)
+    if user is None:
+        typer.echo(f"用户不存在：{username}", err=True)
+        raise typer.Exit(code=2)
+    service.unlock_user(user.id, actor=None)
+    typer.echo(f"已解锁 {user.username}")
+
+
+@auth_app.command("list")
+def auth_list(
+    system: Path = typer.Option(..., exists=True, dir_okay=False),
+) -> None:
+    service = _auth_service(system)
+    users, total = service.list_users(page_size=100)
+    for user in users:
+        typer.echo(
+            f"{user.username:<20} {user.role:<12} {user.status:<10} "
+            f"{user.last_login_ip or '-':<16} {user.last_login_at or '-'}"
+        )
+    typer.echo(f"total={total}")
 
 
 if __name__ == "__main__":

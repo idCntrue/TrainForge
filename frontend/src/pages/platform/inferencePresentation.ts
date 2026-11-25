@@ -43,3 +43,67 @@ export function clampInferenceResultIndex(index: number, resultCount: number) {
 export function canNavigateInferenceResults(mode: InferenceMode, resultCount: number) {
   return mode === 'batch' && resultCount > 1
 }
+
+/** 推理状态不能复用训练页的文案：那里的 running 是「训练中」。 */
+const inferenceStatusLabels: Record<string, string> = {
+  queued: '排队中',
+  running: '推理中',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  interrupted: '已中断',
+}
+
+export function inferenceStatusLabel(status: string): string {
+  return inferenceStatusLabels[status] ?? status
+}
+
+const inferenceModeLabels: Record<InferenceMode, string> = {
+  image: '单张图片',
+  batch: '批量图片',
+  video: '视频',
+}
+
+export function inferenceModeLabel(mode: InferenceMode): string {
+  return inferenceModeLabels[mode] ?? mode
+}
+
+const modelStatusLabels: Record<string, string> = {
+  candidate: '候选',
+  published: '已发布',
+  blocked: '已阻断',
+  archived: '已归档',
+}
+
+/** 推理页的模型下拉不要漏英文状态：中文界面里出现 "published" 很出戏。 */
+export function inferenceModelStatusLabel(status: string): string {
+  return modelStatusLabels[status] ?? status
+}
+
+export type HistoryStatusFilter = 'all' | 'active' | 'completed' | 'finished'
+
+/** 历史筛选 → 后端的 status 参数（逗号分隔，空表示不过滤）。 */
+export function historyStatusParam(filter: HistoryStatusFilter): string | undefined {
+  if (filter === 'active') return 'queued,running'
+  if (filter === 'completed') return 'completed'
+  if (filter === 'finished') return 'failed,cancelled,interrupted'
+  return undefined
+}
+
+/** 删掉当前页最后一条时回退一页，避免停在一个空页上。 */
+export function pageAfterDelete(page: number, total: number, pageSize: number): number {
+  const remaining = Math.max(0, total - 1)
+  const lastPage = Math.max(1, Math.ceil(remaining / pageSize))
+  return Math.min(Math.max(1, page), lastPage)
+}
+
+export function formatRunDuration(createdAt: string | null | undefined, finishedAt: string | null | undefined): string {
+  if (!createdAt || !finishedAt) return '—'
+  const start = Date.parse(createdAt)
+  const end = Date.parse(finishedAt)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '—'
+  const seconds = (end - start) / 1000
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)} 秒`
+  const minutes = Math.floor(seconds / 60)
+  return `${minutes} 分 ${Math.round(seconds % 60)} 秒`
+}

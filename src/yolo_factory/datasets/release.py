@@ -11,6 +11,8 @@ from yolo_factory.common.hashing import sha256_file
 from yolo_factory.config.models import TaskConfig
 from yolo_factory.datasets.validation import validate_dataset
 from yolo_factory.datasets.split_planner import SampleRef, SplitRatios, plan_grouped_split
+from yolo_factory.datasets.incremental_release import build_incremental_release
+from yolo_factory.datasets.split_index import write_split_index
 from yolo_factory.manifests.writer import write_manifest
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import AnnotationExport, DatasetRelease
@@ -85,6 +87,8 @@ def release_dataset(
     display_name: str,
     split_ratios: dict[str, int] | None = None,
     split_seed: int = 42,
+    split_mode: str = "baseline",
+    base_release_id: str | None = None,
 ) -> DatasetReleaseResult:
     if SEMANTIC_VERSION.fullmatch(version) is None:
         raise ValueError(f"invalid semantic version: {version}")
@@ -93,6 +97,7 @@ def release_dataset(
     release_path = release_root / f"dataset-v{version}"
     staging_path = release_root / f"dataset-v{version}.staging"
 
+    base_release_path: Path | None = None
     with session_scope(registry) as session:
         annotation_export = session.get(AnnotationExport, annotation_import_id)
         if annotation_export is None or annotation_export.task_id != task.task_id:
@@ -111,6 +116,21 @@ def release_dataset(
             return DatasetReleaseResult(release_id, release_path, version, "published")
         source_zip = storage_root / annotation_export.zip_path
         source_root = source_zip.parent / "extracted"
+        if split_mode == "incremental_train_only":
+            if not base_release_id:
+                raise ValueError("base_release_id is required for incremental_train_only")
+            base_release = session.get(DatasetRelease, base_release_id)
+            if (
+                base_release is None
+                or base_release.task_id != task.task_id
+                or base_release.status != "published"
+            ):
+                raise ValueError(f"unknown published base dataset release: {base_release_id}")
+            base_release_path = storage_root / base_release.release_path
+            if not base_release_path.is_dir():
+                raise ValueError(f"base dataset release data is missing: {base_release_id}")
+        elif split_mode != "baseline":
+            raise ValueError(f"unknown split mode: {split_mode}")
 
     if release_path.exists():
         raise ValueError(f"dataset release path already exists: {release_path}")
@@ -121,11 +141,31 @@ def release_dataset(
     try:
         source_index_path = source_root / "source-index.json"
         split_metadata: dict = {}
-        if source_index_path.is_file():
+        if split_mode == "incremental_train_only":
+            assert base_release_path is not None
+            split_metadata = build_incremental_release(
+                source_root=source_root,
+                base_release_root=base_release_path,
+                destination=staging_path,
+                base_release_id=base_release_id or "",
+                version=version,
+            )
+        elif source_index_path.is_file():
             entries = json.loads(source_index_path.read_text(encoding="utf-8"))
             requested = split_ratios or {"train": 70, "val": 20, "test": 10}
+
+            def _has_annotation(entry: dict) -> bool:
+                label = source_root / "train" / "labels" / f"{Path(entry['image_name']).stem}.txt"
+                try:
+                    return bool(label.read_text(encoding="utf-8").strip())
+                except OSError:
+                    return False
+
             plan = plan_grouped_split(
-                [SampleRef(entry["frame_id"], entry["source_group"]) for entry in entries],
+                [
+                    SampleRef(entry["frame_id"], entry["source_group"], _has_annotation(entry))
+                    for entry in entries
+                ],
                 SplitRatios(requested["train"], requested["val"], requested["test"]),
                 seed=split_seed,
             )
@@ -139,12 +179,36 @@ def release_dataset(
                 target_label.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source_image, target_image)
                 shutil.copy2(source_label, target_label)
+            write_split_index(
+                staging_path / "split-index.json",
+                strategy="grouped-stratified",
+                samples=[
+                    {
+                        "frame_id": entry["frame_id"],
+                        "image_name": entry["image_name"],
+                        "source_group": entry["source_group"],
+                        "image_sha256": entry.get("image_sha256")
+                        or sha256_file(source_root / "train" / "images" / entry["image_name"]),
+                        "label_sha256": entry.get("label_sha256")
+                        or sha256_file(
+                            source_root / "train" / "labels" / f"{Path(entry['image_name']).stem}.txt"
+                        ),
+                        "split": plan.split_for(entry["frame_id"]),
+                        "assignment_reason": "grouped-stratified",
+                        "first_assigned_release": version,
+                    }
+                    for entry in entries
+                ],
+            )
             split_metadata = {
+                "split_strategy": "grouped-stratified",
                 "requested_ratios": plan.requested_ratios,
                 "actual_ratios": plan.actual_ratios,
                 "split_counts": plan.counts,
+                "split_positive_counts": plan.positive_counts,
                 "split_seed": split_seed,
                 "grouping_strategy": "source-video",
+                "split_index": "split-index.json",
             }
         else:
             for split in ("train", "val", "test"):

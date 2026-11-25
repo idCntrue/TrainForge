@@ -164,6 +164,10 @@ def test_runs_ultralytics_with_normalized_progress_metrics_and_artifacts(tmp_pat
                         "epoch,metrics/mAP50-95(M)\n1,0.7\n2,0.6\n", encoding="utf-8",
                     )
                 self.callbacks["on_fit_epoch_end"](trainer)
+            # Ultralytics fires on_fit_epoch_end once more after the final epoch,
+            # when trainer.epoch already equals trainer.epochs.
+            trainer.epoch = 2
+            self.callbacks["on_fit_epoch_end"](trainer)
 
     model = FakeModel()
     class ValidationModel:
@@ -317,3 +321,63 @@ def test_evaluate_existing_mode_never_calls_train(tmp_path: Path) -> None:
 
     assert result["test_metrics"]["overall"]["map50_95"] == 0.5
     assert events[-1]["status"] == "completed"
+
+
+def test_passes_explicit_learning_rate_and_optimizer_to_ultralytics(tmp_path: Path) -> None:
+    source_yaml = _dataset(tmp_path / "release")
+    run_directory = tmp_path / "finetune-run"
+    weights = run_directory / "ultralytics" / "weights"
+    weights.mkdir(parents=True)
+    (weights / "best.pt").write_bytes(b"best")
+    (weights / "last.pt").write_bytes(b"last")
+
+    class Metrics:
+        results_dict = {"metrics/mAP50-95(M)": 0.6, "metrics/mAP50-95(B)": 0.6}
+
+    class FakeModel:
+        def __init__(self) -> None:
+            self.callbacks = {}
+            self.trainer = type("TrainerState", (), {"best": weights / "best.pt", "last": weights / "last.pt"})()
+            self.train_kwargs = None
+
+        def add_callback(self, name, callback):
+            self.callbacks[name] = callback
+
+        def train(self, **kwargs):
+            self.train_kwargs = kwargs
+            (run_directory / "ultralytics" / "results.csv").write_text(
+                "epoch,metrics/mAP50-95(B),metrics/mAP50-95(M)\n1,0.6,0.6\n", encoding="utf-8",
+            )
+            trainer = type("Trainer", (), {"epoch": 0, "epochs": 1})()
+            self.callbacks["on_fit_epoch_end"](trainer)
+
+        def val(self, **kwargs):
+            return Metrics()
+
+    model = FakeModel()
+    factory_calls = []
+
+    def factory(weight):
+        factory_calls.append(weight)
+        return model
+
+    run_ultralytics({
+        "run_id": "finetune",
+        "spec": {
+            "task_type": "segment",
+            "base_model": "yolo26s-seg.pt",
+            "epochs": 1,
+            "batch": 1,
+            "image_size": 320,
+            "device": "cpu",
+            "selected_classes": ["a", "b", "c"],
+            "class_aliases": {},
+            "optimizer": "AdamW",
+            "lr0": 0.0001,
+        },
+        "dataset": {"data_yaml_path": str(source_yaml)},
+        "execution": {"workers": 0, "cache": False, "cpu_threads": 4},
+    }, run_directory, [].append, yolo_factory=factory)
+
+    assert model.train_kwargs["optimizer"] == "AdamW"
+    assert model.train_kwargs["lr0"] == 0.0001

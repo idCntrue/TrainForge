@@ -216,3 +216,17 @@ def test_runtime_memory_gate_still_rejects_low_commit_memory() -> None:
 
     assert error.value.failed_checks == ("commit",)
     assert error.value.required_commit_gib == 4
+
+
+def test_runtime_commit_threshold_accepts_fractional_gib():
+    policy = TrainingResourcePolicy.from_environment({"TRAINING_RUNTIME_MIN_AVAILABLE_COMMIT_GB": "2.5"})
+    assert policy.runtime_min_available_commit_gb == 2.5
+    policy.validate_runtime_memory_snapshot({"windows_available_commit_bytes": int(2.5 * 1024**3)})
+    with pytest.raises(InsufficientTrainingMemory):
+        policy.validate_runtime_memory_snapshot({"windows_available_commit_bytes": int(2.5 * 1024**3) - 1})
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0", "-2.5", "invalid"])
+def test_runtime_commit_threshold_rejects_invalid_float(value):
+    with pytest.raises(ValueError, match="TRAINING_RUNTIME_MIN_AVAILABLE_COMMIT_GB"):
+        TrainingResourcePolicy.from_environment({"TRAINING_RUNTIME_MIN_AVAILABLE_COMMIT_GB": value})

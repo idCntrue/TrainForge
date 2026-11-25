@@ -1,8 +1,11 @@
+import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from yolo_factory.inference import runner as runner_module
 from yolo_factory.inference.runner import (
     ONNX_RAW_PREVIEW_LIMIT,
     _detections,
@@ -229,3 +232,38 @@ def test_video_output_is_transcoded_to_browser_compatible_mp4(tmp_path: Path) ->
     ]
     assert commands[0][1] == {"check": True, "capture_output": True, "text": True}
     assert not avi.exists()
+
+
+def _write_manifest(directory: Path, runtime: str) -> Path:
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps({
+        "run_id": f"inference-{runtime}",
+        "task_type": "segment",
+        "artifact_path": str(directory / "source.onnx"),
+        "runtime": runtime,
+        "mode": "image",
+        "sources": [str(directory / "input.jpg")],
+        "confidence": 0.25,
+        "device": "cpu",
+    }), encoding="utf-8")
+    return manifest
+
+
+def test_onnx_manifest_runs_without_importing_ultralytics(tmp_path: Path, monkeypatch) -> None:
+    captured = []
+
+    def fake_run_onnx(manifest, progress_path, output_directory):
+        captured.append((manifest, progress_path, output_directory))
+        return 0
+
+    monkeypatch.setattr(runner_module, "_run_onnx", fake_run_onnx)
+    # Any attempt to import ultralytics inside run() would now fail.
+    monkeypatch.setitem(sys.modules, "ultralytics", None)
+    manifest_path = _write_manifest(tmp_path, "onnx")
+
+    assert runner_module.run(manifest_path) == 0
+
+    assert (tmp_path / "outputs").is_dir()
+    assert captured[0][0]["run_id"] == "inference-onnx"
+    assert captured[0][1] == tmp_path / "progress.jsonl"
+    assert captured[0][2] == tmp_path / "outputs"

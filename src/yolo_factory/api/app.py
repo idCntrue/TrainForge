@@ -1,6 +1,9 @@
 import os
 import json
+import logging
+import re
 import shutil
+import threading
 import uuid
 import hashlib
 import yaml
@@ -9,7 +12,7 @@ from functools import wraps
 from pathlib import Path
 from datetime import datetime
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
@@ -24,21 +27,28 @@ from yolo_factory.api.queries import (
     list_tasks,
     list_video_collections,
     registered_video_path,
+    task_overviews,
+    video_collection_contents,
+    video_collection_overviews,
 )
 from yolo_factory.api.schemas import (
     DashboardSummary,
     DatasetReleaseSummary,
     DatasetReconciliationFindingResponse,
     DatasetReconciliationRegisterRequest,
+    TaskOverview,
     TaskSummary,
     TaskCreateRequest,
     TaskUpdateRequest,
+    VideoCollectionContents,
+    VideoCollectionOverview,
     VideoCollectionSummary,
     VideoImportRequest,
     FrameExtractRequest,
     FrameAssetSummary,
     FramePageResponse,
     FrameStatusCounts,
+    BulkFrameSelection,
     BulkFrameSelectionRequest,
     FrameTrashRequest,
     RecycleMutationRequest,
@@ -50,7 +60,10 @@ from yolo_factory.api.schemas import (
     DatasetReleaseRequest,
     TrainingRunCreateRequest,
     TrainingRetryRequest,
+    TrainingRunNoteRequest,
+    TrainingRunPage,
     TrainingRunResponse,
+    TrainingRunStatusCounts,
     ModelVersionCreateRequest,
     ModelVersionResponse,
     ModelGateReportResponse,
@@ -62,9 +75,17 @@ from yolo_factory.api.schemas import (
     AnnotationSyncRequest,
     AnnotationShapeMutationRequest,
     AnnotationStatusRequest,
+    AnnotationDetectRequest,
+    AnnotationDetectResponse,
+    AnnotationShapeStatusRequest,
+    AnnotationConfirmAllRequest,
+    PrelabelStartRequest,
+    PrelabelRunResponse,
+    LabelModelResponse,
     AnnotationImageResponse,
     AnnotationImagePageResponse,
     AnnotationSyncResponse,
+    AnnotationQualityReportResponse,
     NativeAnnotationExportRequest,
     SamSuggestionRequest,
     SystemStatusResponse,
@@ -105,19 +126,37 @@ from yolo_factory.models.imported_repository import ImportedModelRepository, Ref
 from yolo_factory.inference.executor import InferenceExecutionError, LocalInferenceExecutor
 from yolo_factory.inference.repository import ActiveInferenceRunDeletion, InferenceRunRepository
 from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard
+from yolo_factory.common.path_safety import UnsafePathError, validate_path_component
 from yolo_factory.common.process_identity import ProcessOwnershipError
 from yolo_factory.video.import_service import VIDEO_EXTENSIONS, import_video_collection
 from yolo_factory.frames.extractor import extract_interval_frames
 from yolo_factory.frames.video_append import append_videos_to_batch
 from yolo_factory.frames.deduplication import find_duplicate_groups
-from yolo_factory.frames.selection import sync_selection
+from yolo_factory.frames.selection import IMAGE_EXTENSIONS, sync_selection
 from yolo_factory.frames.recycle_bin import FrameRecycleBin
 from yolo_factory.storage.objects import LocalObjectStorage
 from yolo_factory.annotations.package_service import build_roboflow_package
 from yolo_factory.annotations.exporter import export_reviewed_annotations
 from yolo_factory.annotations.geometry import GeometryError
 from yolo_factory.annotations.repository import AnnotationConflict, AnnotationRepository, AnnotationSourceUnavailable, InvalidAnnotationTransition
+from yolo_factory.annotations.quality import analyze_annotation_quality
 from yolo_factory.annotations.sam_executor import LocalSamExecutor, SamExecutionError
+from yolo_factory.labeling.detector import DetectorExecutionError, LocalDetectorExecutor
+from yolo_factory.labeling.mapping import build_class_mapping
+from yolo_factory.labeling.prelabel import PrelabelError, PrelabelService
+from yolo_factory.labeling.repository import PrelabelRunRepository, adoption_stats
+from yolo_factory.auth.bootstrap import bootstrap_super_admin
+from yolo_factory.auth.dependencies import require_session
+from yolo_factory.auth.middleware import AuthSecurityMiddleware, trusted_origins_from_environment
+from yolo_factory.auth.router import register_auth_routes
+from yolo_factory.auth.service import AuthService, AuthSettings
+from yolo_factory import APP_VERSION
+from yolo_factory.ai.review import AiReviewService
+from yolo_factory.ai.router import register_ai_review_routes, register_ai_routes
+from yolo_factory.ai.service import AiConnectionService, secret_box_for
+from yolo_factory.feedback import service as feedback_service
+from yolo_factory.feedback.releases import ensure_current_release
+from yolo_factory.feedback.router import register_feedback_routes, resolve_actor
 
 project_root = Path(__file__).resolve().parents[3]
 
@@ -137,8 +176,29 @@ def _cors_allowed_origins(environment=os.environ) -> list[str]:
     ]
 
 
+def _auth_enabled(override: bool | None, environment=os.environ) -> bool:
+    if override is not None:
+        return override
+    # Test-only escape hatch. Production environments must not set both values.
+    if (
+        environment.get("YOLO_FACTORY_ENV") == "test"
+        and environment.get("YOLO_FACTORY_AUTH_DISABLED") == "1"
+    ):
+        return False
+    return True
+
+
+def _api_docs_enabled(environment=os.environ) -> bool:
+    return (environment.get("YOLO_FACTORY_ENABLE_API_DOCS") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _upload_byte_limit(environment=os.environ) -> int:
-    raw = environment.get("YOLO_FACTORY_MAX_UPLOAD_BYTES", str(2 * 1024**3))
+    raw = environment.get("YOLO_FACTORY_MAX_UPLOAD_BYTES", str(20 * 1024**3))
     try:
         limit = int(raw)
     except (TypeError, ValueError) as exc:
@@ -148,6 +208,28 @@ def _upload_byte_limit(environment=os.environ) -> int:
     return limit
 
 
+def frame_extract_param_error(
+    *,
+    interval: float,
+    quality: int,
+    start_seconds: float | None,
+    end_seconds: float | None,
+    max_frames: int | None,
+) -> str | None:
+    """Validate extraction settings once, so every entry point agrees."""
+    if interval <= 0:
+        return "frame interval must be positive"
+    if not 1 <= quality <= 100:
+        return "JPEG quality must be between 1 and 100"
+    if start_seconds is not None and start_seconds < 0:
+        return "start_seconds must not be negative"
+    if end_seconds is not None and end_seconds <= (start_seconds or 0):
+        return "end_seconds must be greater than start_seconds"
+    if max_frames is not None and max_frames < 1:
+        return "max_frames must be at least 1"
+    return None
+
+
 def bg_video_import(job_id: str, args: dict):
     task_id = args["task_id"]
     collection_id = args["collection_id"]
@@ -155,6 +237,7 @@ def bg_video_import(job_id: str, args: dict):
     storage_root = args["storage_root"]
     registry = args["registry"]
     task_config = args["task_config"]
+    tracker = args.get("job_tracker", fallback_job_tracker)
 
     # Register task first
     with session_scope(registry) as session:
@@ -168,23 +251,72 @@ def bg_video_import(job_id: str, args: dict):
                 classes_json=classes_json
             ))
 
+    tracker.update_job(job_id, progress=1.0, message="正在归档视频...")
     try:
-        import_video_collection(task_id, collection_id, source_dir, storage_root, registry)
+        import_result = import_video_collection(task_id, collection_id, source_dir, storage_root, registry)
     finally:
         if args.get("cleanup_source"):
             shutil.rmtree(source_dir, ignore_errors=True)
 
+    if args.get("extract"):
+        if import_result.imported_count == 0:
+            # Every uploaded file was a duplicate of an existing video; there is
+            # nothing new to extract, and failing here would misreport success.
+            tracker.update_job(
+                job_id,
+                progress=100.0,
+                message=f"没有新增视频（{import_result.duplicate_count} 个重复），跳过抽帧",
+            )
+            return
+        run_frame_extract(
+            job_id,
+            tracker=tracker,
+            collection_id=collection_id,
+            batch_id=args["batch_id"],
+            task_id=task_id,
+            storage_root=storage_root,
+            registry=registry,
+            interval=args.get("interval", 1.0),
+            quality=args.get("quality", 95),
+            start_seconds=args.get("start_seconds"),
+            end_seconds=args.get("end_seconds"),
+            max_frames=args.get("max_frames"),
+        )
+
 
 def bg_frame_extract(job_id: str, args: dict):
-    tracker = args.get("job_tracker", fallback_job_tracker)
-    collection_id = args["collection_id"]
-    batch_id = args["batch_id"]
-    interval = args["interval"]
-    quality = args["quality"]
-    storage_root = args["storage_root"]
-    registry = args["registry"]
-    task_id = args["task_id"]
+    run_frame_extract(
+        job_id,
+        tracker=args.get("job_tracker", fallback_job_tracker),
+        collection_id=args["collection_id"],
+        batch_id=args["batch_id"],
+        task_id=args["task_id"],
+        storage_root=args["storage_root"],
+        registry=args["registry"],
+        interval=args["interval"],
+        quality=args["quality"],
+        start_seconds=args.get("start_seconds"),
+        end_seconds=args.get("end_seconds"),
+        max_frames=args.get("max_frames"),
+    )
 
+
+def run_frame_extract(
+    job_id: str,
+    *,
+    tracker,
+    collection_id: str,
+    batch_id: str,
+    task_id: str,
+    storage_root: Path,
+    registry,
+    interval: float,
+    quality: int,
+    start_seconds: float | None = None,
+    end_seconds: float | None = None,
+    max_frames: int | None = None,
+) -> int:
+    """Extract frames for one collection and record the settings on the batch."""
     with session_scope(registry) as session:
         videos = list(session.execute(
             select(VideoAsset.id, VideoAsset.stored_path, VideoAsset.sha256)
@@ -197,15 +329,29 @@ def bg_frame_extract(job_id: str, args: dict):
     batch_dir = storage_root / "frame-batches" / task_id / batch_id
     candidates_dir = batch_dir / "candidates"
     candidates_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = batch_dir / "manifest.yaml"
 
     with session_scope(registry) as session:
-        existing = session.get(FrameBatch, batch_id)
-        if existing is None:
+        batch = session.get(FrameBatch, batch_id)
+        if batch is None:
             session.add(FrameBatch(
                 id=batch_id,
                 collection_id=collection_id,
-                manifest_path=(batch_dir / "manifest.yaml").relative_to(storage_root).as_posix()
+                manifest_path=manifest_path.relative_to(storage_root).as_posix(),
+                interval_seconds=interval,
+                jpeg_quality=quality,
+                start_seconds=start_seconds,
+                end_seconds=end_seconds,
+                max_frames=max_frames,
             ))
+        else:
+            # Re-running into the same batch keeps the row describing what the
+            # frames on disk were actually produced with.
+            batch.interval_seconds = interval
+            batch.jpeg_quality = quality
+            batch.start_seconds = start_seconds
+            batch.end_seconds = end_seconds
+            batch.max_frames = max_frames
 
     total = len(videos)
     all_frames = []
@@ -225,7 +371,10 @@ def bg_frame_extract(job_id: str, args: dict):
             collection_id,
             video_db_id,
             interval,
-            quality
+            quality,
+            start_seconds=start_seconds,
+            end_seconds=end_seconds,
+            max_frames=max_frames,
         )
         all_frames.extend(frames)
 
@@ -251,6 +400,28 @@ def bg_frame_extract(job_id: str, args: dict):
                     size_bytes=frame.path.stat().st_size,
                 ))
 
+    manifest = {
+        "task_id": task_id,
+        "batch_id": batch_id,
+        "collection_id": collection_id,
+        "source": "video-frames",
+        "interval_seconds": interval,
+        "jpeg_quality": quality,
+        "start_seconds": start_seconds,
+        "end_seconds": end_seconds,
+        "max_frames": max_frames,
+        "frame_count": len(all_frames),
+        "videos": [
+            {"video_id": video_db_id, "stored_path": stored_path, "sha256": sha256}
+            for video_db_id, stored_path, sha256 in videos
+        ],
+    }
+    manifest_path.write_text(
+        yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    return len(all_frames)
+
 
 def bg_append_batch_videos(job_id: str, args: dict):
     tracker = args.get("job_tracker", fallback_job_tracker)
@@ -263,6 +434,9 @@ def bg_append_batch_videos(job_id: str, args: dict):
             args["registry"],
             interval=args["interval"],
             quality=args["quality"],
+            start_seconds=args.get("start_seconds"),
+            end_seconds=args.get("end_seconds"),
+            max_frames=args.get("max_frames"),
         )
         payload = asdict(result)
         tracker.update_job(
@@ -279,6 +453,11 @@ def bg_append_batch_videos(job_id: str, args: dict):
 
 
 def _training_response(run: TrainingRun) -> TrainingRunResponse:
+    # Older runs recorded one epoch past the requested count; never report a
+    # completed run as "289 / 288" to any client.
+    epoch = run.epoch
+    if epoch is not None and run.spec.epochs and epoch > run.spec.epochs:
+        epoch = run.spec.epochs
     return TrainingRunResponse(
         id=run.id,
         name=run.spec.name,
@@ -301,7 +480,7 @@ def _training_response(run: TrainingRun) -> TrainingRunResponse:
         exit_code=run.exit_code,
         selected_classes=list(run.spec.selected_classes),
         class_aliases=run.spec.class_aliases,
-        epoch=run.epoch,
+        epoch=epoch,
         total_epochs=run.total_epochs,
         metrics=run.metrics,
         artifacts=run.artifacts,
@@ -314,14 +493,31 @@ def _training_response(run: TrainingRun) -> TrainingRunResponse:
         close_mosaic=run.spec.close_mosaic,
         augment_profile=run.spec.augment_profile,
         augmentation=run.spec.augmentation,
+        lr0=run.spec.lr0,
+        note=run.note,
     )
+
+
+_ARTIFACT_METADATA_CACHE: dict[tuple[str, int, int], dict] = {}
+_ARTIFACT_METADATA_CACHE_LIMIT = 512
 
 
 def _artifact_response(path_value: str) -> dict:
     path = Path(path_value).resolve()
     if not path.is_file():
         return {"path": str(path), "exists": False, "size_bytes": 0, "sha256": ""}
-    return {**file_metadata(path), "exists": True}
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    cached = _ARTIFACT_METADATA_CACHE.get(key)
+    if cached is None:
+        # Hashing a PT/ONNX artifact costs hundreds of milliseconds; caching by
+        # (path, size, mtime) keeps list endpoints fast and still refreshes when
+        # the file on disk changes.
+        cached = {**file_metadata(path), "exists": True}
+        if len(_ARTIFACT_METADATA_CACHE) >= _ARTIFACT_METADATA_CACHE_LIMIT:
+            _ARTIFACT_METADATA_CACHE.clear()
+        _ARTIFACT_METADATA_CACHE[key] = cached
+    return dict(cached)
 
 
 def _model_response(model) -> ModelVersionResponse:
@@ -354,12 +550,123 @@ def _model_response(model) -> ModelVersionResponse:
     )
 
 
-def _inference_response(run: dict) -> InferenceRunResponse:
+def _cuda_available() -> bool:
+    """Is a CUDA device usable from this process?
+
+    Ask torch first: on Windows the driver exposes no ``/dev/nvidia0`` node, so
+    checking the Linux device file alone reports "no GPU" on a machine whose
+    torch build sees the card. The device node stays as a fallback for GPU
+    containers whose torch is a CPU build.
+    """
+    try:
+        import torch
+    except Exception:  # noqa: BLE001 - a broken torch install is not a GPU
+        return Path("/dev/nvidia0").exists()
+    try:
+        if torch.cuda.is_available():
+            return True
+    except Exception:  # noqa: BLE001 - driver probing must never break inference
+        pass
+    return Path("/dev/nvidia0").exists()
+
+
+def _pt_inference_device() -> str:
+    """Resolve the device for PT inference, failing fast when no GPU is present.
+
+    torch CPU inference needs several hundred MB of RSS; on the 2-core / 1 GiB
+    deployment it gets the api container OOM-killed (verified). Rejecting the
+    request up front is far better than killing the service mid-run.
+    """
+    override = os.environ.get("YOLO_FACTORY_INFERENCE_DEVICE", "").strip()
+    if override:
+        return override
+    if _cuda_available():
+        return "cuda:0"
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "当前服务器没有可用的 CUDA 设备，PT 推理在这里跑不了（内存会爆）。"
+            "请把“推理制品”切换为 ONNX（CPU 推理），或在带 GPU 的本机跑 PT。"
+        ),
+    )
+
+
+_ITEM_MARKER = b'"source":'
+_DETECTION_MARKER = b'"confidence":'
+_SPEED_PATTERN = re.compile(rb'"inference":\s*([0-9.eE+-]+)')
+_VIDEO_RESULT_SCAN_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def _scan_video_result(path: Path) -> dict:
+    """Count frames/detections in a video result.json without loading it.
+
+    A 3521-frame video result is 60 MB; json.loads on it spikes memory and makes
+    the detail request take tens of seconds over a slow link. The viewer only
+    needs the totals, so stream the file and count marker keys instead.
+    """
+    item_count = 0
+    detection_count = 0
+    speed_total = 0.0
+    speed_count = 0
+    carry = b""
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(1 << 20)
+            if not chunk:
+                break
+            data = carry + chunk
+            head, carry = data[:-32], data[-32:]
+            item_count += head.count(_ITEM_MARKER)
+            detection_count += head.count(_DETECTION_MARKER)
+            for match in _SPEED_PATTERN.finditer(head):
+                try:
+                    speed_total += float(match.group(1))
+                    speed_count += 1
+                except ValueError:
+                    pass
+    return {
+        "item_count": item_count,
+        "detection_count": detection_count,
+        "average_inference_ms": (speed_total / speed_count) if speed_count else None,
+    }
+
+
+def _video_result_summary(run: dict) -> dict:
+    result_path = Path(run["result_path"])
+    stat = result_path.stat()
+    key = (str(result_path), stat.st_mtime_ns, stat.st_size)
+    summary = _VIDEO_RESULT_SCAN_CACHE.get(key)
+    if summary is None:
+        summary = _scan_video_result(result_path)
+        if len(_VIDEO_RESULT_SCAN_CACHE) > 64:
+            _VIDEO_RESULT_SCAN_CACHE.clear()
+        _VIDEO_RESULT_SCAN_CACHE[key] = summary
+    media: list[str] = []
+    if run.get("output_directory"):
+        # runner 把标注视频写到 <run_dir>/outputs/annotated/（见 inference/runner.py）
+        annotated = Path(run["output_directory"]) / "outputs" / "annotated"
+        if annotated.is_dir():
+            media = sorted(str(item) for item in annotated.rglob("*") if item.is_file())
+    return {
+        "run_id": run["id"],
+        "runtime": run["runtime"],
+        "mode": run["mode"],
+        "media": media,
+        "items": [],
+        "items_truncated": True,
+        **summary,
+    }
+
+
+def _inference_response(run: dict, *, include_result: bool = True, include_items: bool = True) -> InferenceRunResponse:
     result = None
-    if run["result_path"]:
+    if include_result and run["result_path"]:
         result_path = Path(run["result_path"])
         if result_path.is_file():
-            result = json.loads(result_path.read_text(encoding="utf-8"))
+            if run.get("mode") == "video" and not include_items:
+                result = _video_result_summary(run)
+            else:
+                result = json.loads(result_path.read_text(encoding="utf-8"))
     return InferenceRunResponse(**run, result=result)
 
 
@@ -373,13 +680,42 @@ def _imported_model_response(model) -> ImportedModelResponse:
     )
 
 
+def _thumbnail_response(
+    root: Path,
+    source_path: Path,
+    cache_key: str,
+    *,
+    cache_group: str,
+    size: tuple[int, int],
+) -> FileResponse:
+    """Serve a cached JPEG thumbnail, generating it on first use."""
+    cache_dir = root / "thumbnails" / cache_group
+    cache_path = cache_dir / f"{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()}.jpg"
+    if not cache_path.is_file():
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        temporary_path = cache_path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            with Image.open(source_path) as source:
+                thumbnail = ImageOps.exif_transpose(source)
+                thumbnail.thumbnail(size)
+                if thumbnail.mode != "RGB":
+                    thumbnail = thumbnail.convert("RGB")
+                thumbnail.save(temporary_path, format="JPEG", quality=82, optimize=True)
+            temporary_path.replace(cache_path)
+        finally:
+            if temporary_path.exists():
+                temporary_path.unlink()
+    return FileResponse(cache_path, media_type="image/jpeg")
+
+
 def _annotation_response(image) -> AnnotationImageResponse:
     return AnnotationImageResponse(
         frame_id=image.frame_id, task_id=image.task_id, task_type=image.task_type,
         image_path=image.image_path, width=image.width, height=image.height,
         status=image.status, revision=image.revision, classes=list(image.classes),
-        shapes=[{"id": shape.id, "class_id": shape.class_id, "class_name": shape.class_name, "shape_type": shape.shape_type, "coordinates": list(shape.coordinates), "source": shape.source, "created_at": shape.created_at, "updated_at": shape.updated_at} for shape in image.shapes],
+        shapes=[{"id": shape.id, "class_id": shape.class_id, "class_name": shape.class_name, "shape_type": shape.shape_type, "coordinates": list(shape.coordinates), "source": shape.source, "status": shape.status, "confidence": shape.confidence, "model_source": shape.model_source, "created_at": shape.created_at, "updated_at": shape.updated_at} for shape in image.shapes],
         created_at=image.created_at, updated_at=image.updated_at,
+        source_name=image.source_name, frame_index=image.frame_index, timestamp_ms=image.timestamp_ms,
     )
 
 
@@ -392,6 +728,8 @@ def create_app(
     model_gate_executor=None,
     inference_executor=None,
     sam_executor=None,
+    detector_executor=None,
+    prelabel_runner_factory=None,
     training_resource_policy: TrainingResourcePolicy | None = None,
     training_disk_usage=shutil.disk_usage,
     training_storage_cleanup=cleanup_training_storage,
@@ -400,6 +738,7 @@ def create_app(
     imported_model_inspector=inspect_imported_model,
     operational_health_collector: OperationalHealthCollector | None = None,
     database_backup_service: DatabaseBackupService | None = None,
+    auth_enabled: bool | None = None,
 ) -> FastAPI:
     root = (storage_root or _default_storage_root()).resolve()
     max_upload_bytes = _upload_byte_limit()
@@ -410,10 +749,42 @@ def create_app(
     database_path = root / "registry" / "factory.db"
     registry = create_registry(database_path)
     job_tracker = JobTracker(registry)
-    app = FastAPI(title="YOLO Model Factory", version="0.2.6-rc.1")
+    authentication_enabled = _auth_enabled(auth_enabled)
+    auth_service = AuthService(registry, settings=AuthSettings.from_environment(os.environ))
+    docs_enabled = _api_docs_enabled()
+    app = FastAPI(
+        title="YOLO Model Factory",
+        version=APP_VERSION,
+        dependencies=[Depends(require_session)] if authentication_enabled else [],
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+    )
     app.state.storage_root = root
     app.state.registry = registry
     app.state.job_tracker = job_tracker
+    app.state.auth = auth_service
+    app.state.auth_enabled = authentication_enabled
+    if authentication_enabled:
+        bootstrap_super_admin(auth_service)
+    else:
+        # The feedback board needs a stable author identity even when login is
+        # switched off for local use.
+        feedback_service.ensure_local_actor(registry)
+    # Every running version gets its own board. The board is shown to Chinese
+    # readers, so the Chinese changelog wins when the image ships one.
+    changelog = project_root / "CHANGELOG.zh.md"
+    if not changelog.is_file():
+        changelog = project_root / "CHANGELOG.md"
+    app.state.feedback_release = ensure_current_release(
+        registry, APP_VERSION, changelog
+    )
+    register_auth_routes(app)
+    register_feedback_routes(app)
+    # Per-user AI endpoints live in their own encrypted table; the service is
+    # created here so the key file is provisioned before the first request.
+    app.state.ai_connections = AiConnectionService(registry, secret_box_for(root))
+    register_ai_routes(app)
     object_storage = LocalObjectStorage(root)
     recycle_bin = FrameRecycleBin(registry, object_storage, operations_root=root / "recycle-bin" / "operations")
     app.state.recycle_bin = recycle_bin
@@ -428,6 +799,32 @@ def create_app(
     )
     app.state.training_repository = training_repository
     app.state.training_executor = training_executor
+
+    _training_progress_lock = threading.Lock()
+    _training_progress_logger = logging.getLogger(__name__)
+
+    def sync_active_training_progress() -> None:
+        """Pull runner-written progress into the registry before serving reads.
+
+        The runner only appends events to progress.jsonl; nothing else writes
+        them back to the registry, so without this the API keeps returning the
+        progress recorded when the run started and the UI looks frozen.
+        """
+        if not _training_progress_lock.acquire(timeout=5):
+            return
+        try:
+            for status in ("running", "evaluating", "exporting", "verifying"):
+                for run in training_repository.list(status=status):
+                    try:
+                        training_executor.refresh(run.id)
+                    except Exception:
+                        _training_progress_logger.warning(
+                            "could not sync progress for training run %s", run.id, exc_info=True
+                        )
+        except Exception:
+            _training_progress_logger.warning("training progress sync skipped", exc_info=True)
+        finally:
+            _training_progress_lock.release()
 
     def prepare_training_storage() -> None:
         try:
@@ -458,8 +855,13 @@ def create_app(
             job_tracker.purge_expired,
             training_executor.recover_stale_runs,
             recover_inference_runs,
+            auth_service.revoke_expired_sessions,
         ],
-        periodic_actions=[PeriodicAction("frame-recycle-cleanup", 24 * 60 * 60, lambda: recycle_bin.purge_expired(limit=100))],
+        periodic_actions=[
+            PeriodicAction("frame-recycle-cleanup", 24 * 60 * 60, lambda: recycle_bin.purge_expired(limit=100)),
+            PeriodicAction("auth-session-cleanup", 60 * 60, auth_service.revoke_expired_sessions),
+            PeriodicAction("auth-history-retention", 24 * 60 * 60, auth_service.purge_history),
+        ],
     )
     app.state.lifecycle = lifecycle
     app.router.lifespan_context = lifespan_for(lifecycle)
@@ -467,8 +869,29 @@ def create_app(
     app.state.inference_executor = local_inference_executor
     annotation_repository = AnnotationRepository(registry, object_storage)
     app.state.annotation_repository = annotation_repository
+    # Review calls go through the user's own AI connection; results are advice
+    # stored per frame and never applied to the annotation automatically.
+    app.state.ai_reviews = AiReviewService(
+        registry, app.state.ai_connections, annotation_repository
+    )
+    register_ai_review_routes(app)
     local_sam_executor = sam_executor or LocalSamExecutor(root)
     app.state.sam_executor = local_sam_executor
+    local_detector_executor = detector_executor or LocalDetectorExecutor()
+    app.state.detector_executor = local_detector_executor
+    prelabel_run_repository = PrelabelRunRepository(registry)
+    prelabel_service = PrelabelService(
+        registry=registry,
+        storage_root=root,
+        job_tracker=job_tracker,
+        annotation_repository=annotation_repository,
+        model_repository=model_repository,
+        imported_model_repository=imported_model_repository,
+        run_repository=prelabel_run_repository,
+        runner_factory=prelabel_runner_factory,
+    )
+    app.state.prelabel_service = prelabel_service
+    app.state.prelabel_run_repository = prelabel_run_repository
 
     async def save_uploaded_file(upload: UploadFile, destination: Path) -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -524,6 +947,7 @@ def create_app(
             classes, display_names = decode_task_classes(task.classes_json)
             return TaskConfig(
                 task_id=task.id,
+                display_name=task.display_name,
                 task_type=task.task_type,
                 classes=classes,
                 class_display_names=display_names,
@@ -637,6 +1061,10 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(
+        AuthSecurityMiddleware,
+        trusted_origins=trusted_origins_from_environment(os.environ),
+    )
 
     @app.get("/api/health", response_model=SystemStatusResponse)
     def health() -> SystemStatusResponse:
@@ -703,9 +1131,92 @@ def create_app(
     def dashboard() -> DashboardSummary:
         return dashboard_summary(registry)
 
+    @app.get("/api/workspace-overview")
+    def workspace_overview(
+        request: Request,
+        collection_limit: int = Query(default=50, ge=1, le=500),
+        release_limit: int = Query(default=50, ge=1, le=500),
+        run_limit: int = Query(default=50, ge=1, le=500),
+        model_limit: int = Query(default=100, ge=1, le=500),
+        inference_limit: int = Query(default=50, ge=1, le=500),
+    ) -> dict:
+        """Everything the workbench shell and dashboard need, in one round trip.
+
+        The home page used to fire nine requests (dashboard, tasks, collections,
+        releases, health, training runs, model versions, inference runs, and the
+        dashboard again from the platform repository). On a link with ~70 ms
+        round trips that alone costs most of a second, so the shell now asks for
+        one payload and every list is bounded.
+        """
+        summary = dashboard_summary(registry)
+        tasks = list_tasks(registry)
+        collections = list_video_collections(registry, limit=collection_limit)
+        releases = list_dataset_releases(registry, root, limit=release_limit)
+        training_runs = training_repository.list(limit=run_limit)
+        models = model_repository.list(limit=model_limit)
+        inference_runs = inference_repository.list(limit=inference_limit)
+        with session_scope(registry) as session:
+            totals = {
+                "collections": int(
+                    session.scalar(select(func.count()).select_from(VideoCollection)) or 0
+                ),
+                "releases": int(
+                    session.scalar(select(func.count()).select_from(DatasetRelease)) or 0
+                ),
+                "training_runs": int(
+                    session.scalar(select(func.count()).select_from(TrainingRunRecord)) or 0
+                ),
+                "models": int(
+                    session.scalar(select(func.count()).select_from(ModelVersionRecord)) or 0
+                ),
+                "inference_runs": int(
+                    session.scalar(select(func.count()).select_from(InferenceRunRecord)) or 0
+                ),
+            }
+        return {
+            "summary": summary.model_dump(mode="json"),
+            "tasks": [task.model_dump(mode="json") for task in tasks],
+            "collections": {
+                "items": [item.model_dump(mode="json") for item in collections],
+                "total": totals["collections"],
+                "limit": collection_limit,
+            },
+            "releases": {
+                "items": [item.model_dump(mode="json") for item in releases],
+                "total": totals["releases"],
+                "limit": release_limit,
+            },
+            "training_runs": {
+                "items": [_training_response(run).model_dump(mode="json") for run in training_runs],
+                "total": totals["training_runs"],
+                "limit": run_limit,
+            },
+            "models": {
+                "items": [_model_response(model).model_dump(mode="json") for model in models],
+                "total": totals["models"],
+                "limit": model_limit,
+            },
+            "inference_runs": {
+                "items": [
+                    _inference_response(run, include_result=False).model_dump(mode="json")
+                    for run in inference_runs
+                ],
+                "total": totals["inference_runs"],
+                "limit": inference_limit,
+            },
+            "feedback": feedback_service.overview_feedback(
+                registry, resolve_actor(app, request)
+            ),
+            "health": system_status(registry, root, database_path),
+        }
+
     @app.get("/api/tasks", response_model=list[TaskSummary])
     def tasks() -> list[TaskSummary]:
         return list_tasks(registry)
+
+    @app.get("/api/tasks/overview", response_model=list[TaskOverview])
+    def tasks_overview() -> list[TaskOverview]:
+        return task_overviews(registry)
 
     @app.post("/api/tasks", response_model=TaskSummary, status_code=201)
     def create_task(req: TaskCreateRequest) -> TaskSummary:
@@ -718,17 +1229,18 @@ def create_app(
             temporary_path = config_path.with_suffix(".yaml.tmp")
             temporary_path.write_text(yaml.safe_dump({
                 "task_id": req.id,
+                "display_name": req.display_name,
                 "task_type": req.task_type,
                 "classes": req.classes,
                 "class_display_names": req.class_display_names,
                 "annotation_format": annotation_format,
             }, allow_unicode=True, sort_keys=False), encoding="utf-8")
             temporary_path.replace(config_path)
-            task = Task(id=req.id, task_type=req.task_type, annotation_format=annotation_format, classes_json=encode_task_classes(req.classes, req.class_display_names))
+            task = Task(id=req.id, display_name=req.display_name, task_type=req.task_type, annotation_format=annotation_format, classes_json=encode_task_classes(req.classes, req.class_display_names))
             session.add(task)
             session.flush()
             session.refresh(task)
-            return TaskSummary(id=task.id, task_type=task.task_type, annotation_format=task.annotation_format, classes=req.classes, class_display_names=req.class_display_names, created_at=task.created_at)
+            return TaskSummary(id=task.id, display_name=task.display_name, task_type=task.task_type, annotation_format=task.annotation_format, classes=req.classes, class_display_names=req.class_display_names, created_at=task.created_at)
 
     @app.patch("/api/tasks/{task_id}", response_model=TaskSummary)
     def update_task(task_id: str, req: TaskUpdateRequest) -> TaskSummary:
@@ -737,18 +1249,25 @@ def create_app(
             task = session.get(Task, task_id)
             if task is None:
                 raise HTTPException(status_code=404, detail="task not found")
-            classes, _ = decode_task_classes(task.classes_json)
-            unknown = set(req.class_display_names) - set(classes)
-            if unknown:
-                raise HTTPException(status_code=422, detail="class display names must target declared classes")
-            task.classes_json = encode_task_classes(classes, req.class_display_names)
+            classes, current_display_names = decode_task_classes(task.classes_json)
+            display_names = req.class_display_names
+            if display_names is not None:
+                unknown = set(display_names) - set(classes)
+                if unknown:
+                    raise HTTPException(status_code=422, detail="class display names must target declared classes")
+                task.classes_json = encode_task_classes(classes, display_names)
+            else:
+                display_names = current_display_names
+            if req.display_name is not None:
+                task.display_name = req.display_name or None
             task_configs.mkdir(parents=True, exist_ok=True)
             temporary_path = config_path.with_suffix(".yaml.tmp")
             temporary_path.write_text(yaml.safe_dump({
                 "task_id": task.id,
+                "display_name": task.display_name,
                 "task_type": task.task_type,
                 "classes": classes,
-                "class_display_names": req.class_display_names,
+                "class_display_names": display_names,
                 "annotation_format": task.annotation_format,
             }, allow_unicode=True, sort_keys=False), encoding="utf-8")
             temporary_path.replace(config_path)
@@ -756,10 +1275,11 @@ def create_app(
             session.refresh(task)
             return TaskSummary(
                 id=task.id,
+                display_name=task.display_name,
                 task_type=task.task_type,
                 annotation_format=task.annotation_format,
                 classes=classes,
-                class_display_names=req.class_display_names,
+                class_display_names=display_names,
                 created_at=task.created_at,
             )
 
@@ -835,15 +1355,47 @@ def create_app(
         "/api/video-collections",
         response_model=list[VideoCollectionSummary],
     )
-    def video_collections() -> list[VideoCollectionSummary]:
-        return list_video_collections(registry)
+    def video_collections(
+        limit: int | None = Query(default=None, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[VideoCollectionSummary]:
+        return list_video_collections(registry, limit=limit, offset=offset)
+
+    @app.get(
+        "/api/video-collections/overview",
+        response_model=list[VideoCollectionOverview],
+    )
+    def video_collection_overview() -> list[VideoCollectionOverview]:
+        return video_collection_overviews(registry)
+
+    @app.get(
+        "/api/video-collections/{collection_id}/contents",
+        response_model=VideoCollectionContents,
+    )
+    def video_collection_contents_route(
+        collection_id: str,
+        asset_page: int = Query(1, ge=1),
+        asset_page_size: int = Query(24, ge=1, le=120),
+    ) -> VideoCollectionContents:
+        contents = video_collection_contents(
+            registry,
+            collection_id,
+            asset_page=asset_page,
+            asset_page_size=asset_page_size,
+        )
+        if contents is None:
+            raise HTTPException(status_code=404, detail="video collection not found")
+        return contents
 
     @app.get(
         "/api/dataset-releases",
         response_model=list[DatasetReleaseSummary],
     )
-    def dataset_releases() -> list[DatasetReleaseSummary]:
-        return list_dataset_releases(registry, root)
+    def dataset_releases(
+        limit: int | None = Query(default=None, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[DatasetReleaseSummary]:
+        return list_dataset_releases(registry, root, limit=limit, offset=offset)
 
     @app.get(
         "/api/dataset-releases/reconciliation",
@@ -948,6 +1500,7 @@ def create_app(
                 close_mosaic=req.close_mosaic,
                 augment_profile=req.augment_profile,
                 augmentation=req.augmentation.model_dump() if hasattr(req.augmentation, "model_dump") else dict(req.augmentation),
+                lr0=req.lr0,
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
@@ -1050,11 +1603,70 @@ def create_app(
         limit: int | None = Query(default=None, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
     ) -> list[TrainingRunResponse]:
+        sync_active_training_progress()
         return [_training_response(run) for run in training_repository.list(status=status, limit=limit, offset=offset)]
+
+    training_status_groups = {
+        "active": ("queued", "running", "evaluating", "exporting", "verifying"),
+        "done": ("completed",),
+        "problem": ("failed", "interrupted", "cancelled"),
+    }
+
+    @app.get("/api/training-runs/page", response_model=TrainingRunPage)
+    def training_runs_page(
+        group: str = Query(default="all", pattern="^(all|active|done|problem)$"),
+        task_type: str | None = Query(default=None, pattern="^(detect|segment)$"),
+        search: str | None = Query(default=None, max_length=120),
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ) -> TrainingRunPage:
+        """Paginated training runs with whole-collection counts.
+
+        The page needs accurate tab counters and summary cards without
+        downloading every run, so totals come from one grouped query. A name
+        search narrows the page and its total, while the tab counters keep
+        describing the whole collection.
+        """
+        sync_active_training_progress()
+        statuses = None if group == "all" else training_status_groups[group]
+        items = training_repository.list_page(
+            task_type=task_type,
+            statuses=statuses,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
+        raw = training_repository.status_counts(task_type=task_type)
+        active = sum(raw.get(status, 0) for status in training_status_groups["active"])
+        done = sum(raw.get(status, 0) for status in training_status_groups["done"])
+        problem = sum(raw.get(status, 0) for status in training_status_groups["problem"])
+        training = sum(
+            raw.get(status, 0)
+            for status in ("running", "evaluating", "exporting", "verifying")
+        )
+        queued = raw.get("queued", 0)
+        total = training_repository.count_page(task_type=task_type, statuses=statuses, search=search)
+        latest = training_repository.latest_completed(task_type=task_type)
+        return TrainingRunPage(
+            items=[_training_response(run) for run in items],
+            total=total,
+            limit=limit,
+            offset=offset,
+            counts=TrainingRunStatusCounts(
+                all=sum(raw.values()),
+                active=active,
+                done=done,
+                problem=problem,
+                training=training,
+                queued=queued,
+            ),
+            latest_completed=_training_response(latest) if latest is not None else None,
+        )
 
     @app.get("/api/training-runs/{run_id}", response_model=TrainingRunResponse)
     def training_run(run_id: str) -> TrainingRunResponse:
         try:
+            sync_active_training_progress()
             return _training_response(training_repository.get_required(run_id))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="training run not found") from exc
@@ -1063,6 +1675,9 @@ def create_app(
     def training_run_details(run_id: str) -> dict:
         try:
             run = training_repository.get_required(run_id)
+            if run.status in {"running", "evaluating", "exporting", "verifying"}:
+                sync_active_training_progress()
+                run = training_repository.get_required(run_id)
             return build_training_details(run, root, registry)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="training run not found") from exc
@@ -1135,6 +1750,7 @@ def create_app(
                 close_mosaic=source.spec.close_mosaic,
                 augment_profile=source.spec.augment_profile,
                 augmentation=source.spec.augmentation,
+                lr0=source.spec.lr0,
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
@@ -1205,6 +1821,7 @@ def create_app(
                 close_mosaic=source.spec.close_mosaic,
                 augment_profile=source.spec.augment_profile,
                 augmentation=source.spec.augmentation,
+                lr0=source.spec.lr0,
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
@@ -1230,6 +1847,19 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ProcessOwnershipError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.patch("/api/training-runs/{run_id}/note", response_model=TrainingRunResponse)
+    def update_training_run_note(run_id: str, req: TrainingRunNoteRequest) -> TrainingRunResponse:
+        """Attach the operator's remark to a run, finished or not.
+
+        The note is the only mutable field on a historical run: conclusions
+        like "this weight is the one to ship" belong next to the record, and
+        they must be editable long after training ended.
+        """
+        try:
+            return _training_response(training_repository.update_note(run_id, req.note))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="training run not found") from exc
 
     @app.delete("/api/training-runs/{run_id}", status_code=204)
     def delete_training_run(run_id: str, delete_artifacts: bool = False, cascade: bool = False) -> Response:
@@ -1687,6 +2317,9 @@ def create_app(
         if not artifact_path or not Path(artifact_path).is_file():
             raise HTTPException(status_code=409, detail=f"model {req.runtime.upper()} artifact is missing")
 
+        # 先解析设备再落库：没有 GPU 时 PT 请求直接 409，不留下一条失败的推理记录
+        device = "cpu" if req.runtime == "onnx" else _pt_inference_device()
+
         run_id = f"inference-{uuid.uuid4().hex}"
         inference_repository.create(
             run_id=run_id,
@@ -1706,7 +2339,7 @@ def create_app(
             "mode": req.mode,
             "sources": [str(source) for source in sources],
             "confidence": req.confidence,
-            "device": "cpu" if req.runtime == "onnx" else "cuda:0",
+            "device": device,
         }
         if hasattr(local_inference_executor, "start"):
             try:
@@ -1714,12 +2347,18 @@ def create_app(
             except InferenceExecutionError as exc:
                 failed = inference_repository.update(run_id, "failed", progress=100, message=str(exc))
                 return _inference_response(failed)
+            except Exception as exc:
+                inference_repository.update(run_id, "failed", progress=100, message=f"runner failed to start: {exc}")
+                raise HTTPException(status_code=500, detail="inference runner failed to start") from exc
         inference_repository.update(run_id, "running", progress=5, message="Inference runner started")
         try:
             result, output_directory, result_path = local_inference_executor.run(run_id, payload)
         except InferenceExecutionError as exc:
             failed = inference_repository.update(run_id, "failed", progress=100, message=str(exc))
             return _inference_response(failed)
+        except Exception as exc:
+            inference_repository.update(run_id, "failed", progress=100, message=f"runner failed: {exc}")
+            raise HTTPException(status_code=500, detail="inference runner failed") from exc
         completed = inference_repository.update(
             run_id,
             "completed",
@@ -1779,22 +2418,68 @@ def create_app(
         status: str | None = None,
         limit: int | None = Query(default=None, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
+        include_results: bool = Query(
+            default=True,
+            description="内联每次推理的完整结果。历史列表请传 false，否则几十条记录会返回上百 MB。",
+        ),
     ) -> list[InferenceRunResponse]:
-        return [_inference_response(run) for run in inference_repository.list(status=status, limit=limit, offset=offset)]
+        return [
+            _inference_response(run, include_result=include_results)
+            for run in inference_repository.list(status=status, limit=limit, offset=offset)
+        ]
+
+    @app.get("/api/inference-runs/page")
+    def inference_runs_page(
+        status: str | None = Query(default=None, description="单个状态，或逗号分隔的多个状态，例如 queued,running"),
+        mode: str | None = None,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=10, ge=1, le=100),
+    ) -> dict:
+        """分页的历史列表：只取当前页的摘要，并带上总条数。
+
+        历史页此前一次拉 200 条，小屏幕上没人看得完，而且每次刷新都要把
+        整个列表重新传一遍。分页后每页 10 条，翻页只付一页的代价。
+        """
+        statuses = [value.strip() for value in status.split(",") if value.strip()] if status else None
+        total = inference_repository.count(statuses=statuses, mode=mode)
+        items = inference_repository.list(
+            statuses=statuses,
+            mode=mode,
+            limit=page_size,
+            offset=(page - 1) * page_size,
+        )
+        return {
+            "items": [
+                _inference_response(run, include_result=False).model_dump(mode="json")
+                for run in items
+            ],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        }
 
     @app.get("/api/inference-runs/{run_id}", response_model=InferenceRunResponse)
-    def inference_run(run_id: str) -> InferenceRunResponse:
+    def inference_run(
+        run_id: str,
+        include_items: bool = Query(
+            default=True,
+            description="视频结果请传 false：只返回帧数/目标数和标注视频，避免下载几十 MB 的逐帧明细。",
+        ),
+    ) -> InferenceRunResponse:
         try:
-            return _inference_response(inference_repository.get_required(run_id))
+            return _inference_response(inference_repository.get_required(run_id), include_items=include_items)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="inference run not found") from exc
 
     @app.post("/api/inference-runs/{run_id}/refresh", response_model=InferenceRunResponse)
     def refresh_inference_run(run_id: str) -> InferenceRunResponse:
         try:
-            if hasattr(local_inference_executor, "refresh"):
-                return _inference_response(local_inference_executor.refresh(run_id))
-            return _inference_response(inference_repository.get_required(run_id))
+            run = (
+                local_inference_executor.refresh(run_id)
+                if hasattr(local_inference_executor, "refresh")
+                else inference_repository.get_required(run_id)
+            )
+            return _inference_response(run, include_items=run.get("mode") != "video")
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="inference run not found") from exc
 
@@ -1879,6 +2564,14 @@ def create_app(
             status_counts=status_counts,
         )
 
+    @app.get("/api/annotation-quality", response_model=AnnotationQualityReportResponse)
+    def annotation_quality(task_id: str) -> AnnotationQualityReportResponse:
+        try:
+            report = analyze_annotation_quality(registry, task_id=task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task not found") from exc
+        return AnnotationQualityReportResponse(**report.model_dump())
+
     @app.get("/api/annotation-images/{frame_id}", response_model=AnnotationImageResponse)
     def annotation_image(frame_id: str) -> AnnotationImageResponse:
         try:
@@ -1910,24 +2603,13 @@ def create_app(
             raise HTTPException(status_code=403, detail="annotation image is outside storage root") from exc
         if not source_path.is_file():
             raise HTTPException(status_code=404, detail="annotation image file not found")
-
-        cache_dir = root / "thumbnails" / "annotations"
-        cache_path = cache_dir / f"{hashlib.sha256(frame_id.encode('utf-8')).hexdigest()}.jpg"
-        if not cache_path.is_file():
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            temporary_path = cache_path.with_suffix(f".{uuid.uuid4().hex}.tmp")
-            try:
-                with Image.open(source_path) as source:
-                    thumbnail = ImageOps.exif_transpose(source)
-                    thumbnail.thumbnail((160, 120))
-                    if thumbnail.mode != "RGB":
-                        thumbnail = thumbnail.convert("RGB")
-                    thumbnail.save(temporary_path, format="JPEG", quality=82, optimize=True)
-                temporary_path.replace(cache_path)
-            finally:
-                if temporary_path.exists():
-                    temporary_path.unlink()
-        return FileResponse(cache_path, media_type="image/jpeg")
+        return _thumbnail_response(
+            root,
+            source_path,
+            frame_id,
+            cache_group="annotations",
+            size=(160, 120),
+        )
 
     @app.post("/api/annotation-images/{frame_id}/shapes", response_model=AnnotationImageResponse, status_code=201)
     def create_annotation_shape(frame_id: str, req: AnnotationShapeMutationRequest) -> AnnotationImageResponse:
@@ -1978,7 +2660,12 @@ def create_app(
     def native_annotation_export(req: NativeAnnotationExportRequest) -> dict:
         try:
             result = export_reviewed_annotations(req.task_id, req.export_name, root, registry)
-            return {"export_id": result.export_id, "extracted_root": str(result.extracted_root), "sample_count": result.sample_count}
+            return {
+                "export_id": result.export_id,
+                "extracted_root": str(result.extracted_root),
+                "sample_count": result.sample_count,
+                "duplicate_samples_skipped": result.duplicate_samples_skipped,
+            }
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="task not found") from exc
         except ValueError as exc:
@@ -1989,8 +2676,8 @@ def create_app(
     def suggest_annotation_with_sam(frame_id: str, req: SamSuggestionRequest) -> AnnotationImageResponse:
         if any(run["status"] in {"queued", "running"} for run in inference_repository.list()):
             raise HTTPException(status_code=409, detail="another GPU operation is active")
-        if req.model not in {"sam2_t.pt", "sam2_s.pt"}:
-            raise HTTPException(status_code=422, detail="SAM model must be sam2_t.pt or sam2_s.pt")
+        if req.model not in {"sam2_t.pt", "sam2_s.pt", "sam2_b.pt"}:
+            raise HTTPException(status_code=422, detail="SAM model must be sam2_t.pt, sam2_s.pt or sam2_b.pt")
         if len(req.point) != 2 or any(value < 0 or value > 1 for value in req.point):
             raise HTTPException(status_code=422, detail="SAM point must be normalized to [0, 1]")
         try:
@@ -2015,8 +2702,8 @@ def create_app(
     @app.post("/api/annotation-images/{frame_id}/sam/preview")
     @heavy_operation("sam-preview")
     def preview_annotation_with_sam(frame_id: str, req: SamPreviewRequest) -> dict:
-        if req.model not in {"sam2_t.pt", "sam2_s.pt"}:
-            raise HTTPException(status_code=422, detail="SAM model must be sam2_t.pt or sam2_s.pt")
+        if req.model not in {"sam2_t.pt", "sam2_s.pt", "sam2_b.pt"}:
+            raise HTTPException(status_code=422, detail="SAM model must be sam2_t.pt, sam2_s.pt or sam2_b.pt")
         try:
             image = annotation_repository.get_required(frame_id)
         except KeyError as exc:
@@ -2030,6 +2717,116 @@ def create_app(
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         except (GeometryError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/annotation-images/{frame_id}/detect", response_model=AnnotationDetectResponse)
+    @heavy_operation("detect")
+    def suggest_annotation_with_model(frame_id: str, req: AnnotationDetectRequest) -> AnnotationDetectResponse:
+        try:
+            image = annotation_repository.get_required(frame_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="annotation image not found") from exc
+        if image.status == "reviewed":
+            raise HTTPException(status_code=409, detail="reviewed images are read-only")
+        if prelabel_service.has_active_run():
+            raise HTTPException(status_code=409, detail="批量预标注运行中，暂不能单张检测")
+        try:
+            model = prelabel_service.resolve_model(req.model_source)
+        except PrelabelError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if model.task_type != image.task_type:
+            raise HTTPException(status_code=409, detail=f"模型类型 {model.task_type} 与任务类型 {image.task_type} 不一致")
+        already_loaded = local_detector_executor.loaded_model_path() == model.path
+        try:
+            result = local_detector_executor.detect(
+                image.image_path, model.path, image.task_type,
+                confidence=req.confidence, iou=req.iou,
+            )
+        except DetectorExecutionError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        mapping = build_class_mapping(result["names"], list(image.classes), model.aliases)
+        drafts = [item for detection in result["detections"] if (item := mapping.map_detection(detection)) is not None]
+        try:
+            created = annotation_repository.create_draft_shapes(
+                frame_id, drafts, model_source=model.source,
+                revision=req.revision, skip_if_confirmed=False,
+            )
+        except AnnotationConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return AnnotationDetectResponse(
+            image=_annotation_response(annotation_repository.get_required(frame_id)),
+            created=created,
+            unmapped_classes=list(mapping.unmapped),
+            model_was_loaded=not already_loaded,
+        )
+
+    @app.post("/api/annotation-images/{frame_id}/shapes/{shape_id}/status", response_model=AnnotationImageResponse)
+    def set_annotation_shape_status(frame_id: str, shape_id: str, req: AnnotationShapeStatusRequest) -> AnnotationImageResponse:
+        try:
+            return _annotation_response(annotation_repository.set_shape_status(frame_id, shape_id, revision=req.revision, status=req.status))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="annotation shape not found") from exc
+        except (AnnotationConflict, InvalidAnnotationTransition) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/annotation-images/{frame_id}/drafts/confirm", response_model=AnnotationImageResponse)
+    def confirm_annotation_drafts(frame_id: str, req: AnnotationConfirmAllRequest) -> AnnotationImageResponse:
+        try:
+            return _annotation_response(annotation_repository.confirm_all_drafts(frame_id, revision=req.revision))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="annotation image not found") from exc
+        except (AnnotationConflict, InvalidAnnotationTransition) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/label-models", response_model=list[LabelModelResponse])
+    def list_label_models(task_id: str) -> list[LabelModelResponse]:
+        try:
+            return [LabelModelResponse(**item) for item in prelabel_service.list_label_models(task_id)]
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task not found") from exc
+
+    @app.post("/api/frame-batches/{batch_id}/prelabel")
+    def start_batch_prelabel(batch_id: str, req: PrelabelStartRequest) -> dict:
+        try:
+            # The runner subprocess loads its own copy of the weights; release the
+            # interactive cache first so the API container stays inside its memory cap.
+            unload_detector = getattr(local_detector_executor, "unload", None)
+            if callable(unload_detector):
+                unload_detector()
+            return prelabel_service.start(
+                batch_id, model_source=req.model_source,
+                confidence=req.confidence, iou=req.iou, overwrite=req.overwrite,
+            )
+        except PrelabelError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/prelabel-runs", response_model=list[PrelabelRunResponse])
+    def list_prelabel_runs(task_id: str | None = None, limit: int = 20) -> list[PrelabelRunResponse]:
+        return [
+            PrelabelRunResponse(
+                id=run.id, job_id=run.job_id, batch_id=run.batch_id, task_id=run.task_id,
+                model_source=run.model_source, model_name=run.model_name,
+                confidence=run.confidence, iou=run.iou, status=run.status,
+                frames_total=run.frames_total, frames_processed=run.frames_processed,
+                frames_skipped=run.frames_skipped, shapes_created=run.shapes_created,
+                unmapped_classes=list(run.unmapped_classes), error=run.error,
+                started_at=run.started_at, finished_at=run.finished_at,
+            )
+            for run in prelabel_run_repository.list(task_id=task_id, limit=max(1, min(limit, 100)))
+        ]
+
+    @app.post("/api/prelabel-runs/{run_id}/cancel", status_code=204)
+    def cancel_prelabel_run(run_id: str) -> Response:
+        try:
+            prelabel_service.cancel(run_id)
+        except PrelabelError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return Response(status_code=204)
+
+    @app.get("/api/prelabel-stats")
+    def prelabel_statistics(model_source: str | None = None, task_id: str | None = None) -> dict:
+        return adoption_stats(registry, model_source=model_source, task_id=task_id)
 
     @app.get("/api/frame-batches")
     def list_all_batches() -> list[dict]:
@@ -2165,7 +2962,7 @@ def create_app(
             for index, upload in enumerate(files):
                 original_name = Path(upload.filename or f"image-{index}.jpg").name
                 extension = Path(original_name).suffix.lower()
-                if extension not in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}:
+                if extension not in IMAGE_EXTENSIONS:
                     raise HTTPException(status_code=422, detail=f"unsupported image format: {original_name}")
                 content = await upload.read()
                 if not content:
@@ -2206,46 +3003,36 @@ def create_app(
             collection = session.get(VideoCollection, batch.collection_id)
             if collection is None:
                 raise HTTPException(status_code=409, detail="batch collection not found")
-            existing_hashes = set(session.scalars(select(FrameAsset.sha256).where(FrameAsset.batch_id == batch_id)))
             max_index = session.scalar(select(func.max(FrameAsset.frame_index)).where(FrameAsset.batch_id == batch_id))
             task_id = collection.task_id
             collection_id = collection.id
             manifest_key = batch.manifest_path
         imported: list[dict] = []
-        skipped: list[dict] = []
         assets: list[VideoAsset] = []
         frames: list[FrameAsset] = []
-        pending: list[tuple[str, bytes, str]] = []
         next_index = int(max_index if max_index is not None else -1) + 1
-        for upload in files:
-            original_name = Path(upload.filename or "image.jpg").name
-            extension = Path(original_name).suffix.lower()
-            if extension not in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}:
-                raise HTTPException(status_code=422, detail=f"unsupported image format: {original_name}")
-            content = await upload.read()
-            if not content:
-                raise HTTPException(status_code=422, detail=f"empty image: {original_name}")
-            if len(content) > 50 * 1024 * 1024:
-                raise HTTPException(status_code=413, detail=f"image exceeds 50 MB: {original_name}")
-            sha256 = hashlib.sha256(content).hexdigest()
-            if sha256 in existing_hashes:
-                skipped.append({"filename": original_name, "reason": "duplicate_content"})
-                continue
-            pending.append((original_name, content, sha256))
-            existing_hashes.add(sha256)
-
         stored_keys: list[str] = []
         try:
-            for original_name, content, sha256 in pending:
+            for upload in files:
+                original_name = Path(upload.filename or "image.jpg").name
+                extension = Path(original_name).suffix.lower()
+                if extension not in IMAGE_EXTENSIONS:
+                    raise HTTPException(status_code=422, detail=f"unsupported image format: {original_name}")
+                content = await upload.read()
+                if not content:
+                    raise HTTPException(status_code=422, detail=f"empty image: {original_name}")
+                if len(content) > 50 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail=f"image exceeds 50 MB: {original_name}")
+                sha256 = hashlib.sha256(content).hexdigest()
                 stored_name = f"{next_index:05d}-{uuid.uuid4().hex[:8]}-{original_name}"
-                storage_key = f"frame-batches/{task_id}/{batch_id}/selected/{stored_name}"
+                storage_key = f"frame-batches/{task_id}/{batch_id}/candidates/{stored_name}"
                 object_storage.put_bytes(storage_key, content)
                 stored_keys.append(storage_key)
                 video_id = f"image-source-{uuid.uuid4().hex}"
                 frame_id = f"frame-{uuid.uuid4().hex}"
                 assets.append(VideoAsset(id=video_id, collection_id=collection_id, original_name=original_name, stored_path=storage_key, sha256=sha256, size_bytes=len(content)))
-                frames.append(FrameAsset(id=frame_id, batch_id=batch_id, video_id=video_id, stored_path=storage_key, sha256=sha256, timestamp_ms=0, frame_index=next_index, status="selected", storage_key=storage_key, size_bytes=len(content)))
-                imported.append({"id": frame_id, "filename": stored_name, "stored_path": storage_key, "status": "selected", "frame_index": next_index})
+                frames.append(FrameAsset(id=frame_id, batch_id=batch_id, video_id=video_id, stored_path=storage_key, sha256=sha256, timestamp_ms=0, frame_index=next_index, status="candidate", storage_key=storage_key, size_bytes=len(content)))
+                imported.append({"id": frame_id, "filename": stored_name, "stored_path": storage_key, "status": "candidate", "frame_index": next_index})
                 next_index += 1
             if assets:
                 with session_scope(registry) as session:
@@ -2299,7 +3086,7 @@ def create_app(
         )
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(serialized_manifest, encoding="utf-8")
-        return {"batch_id": batch_id, "imported_count": len(imported), "skipped_count": len(skipped), "frames": imported, "skipped": skipped}
+        return {"batch_id": batch_id, "imported_count": len(imported), "frames": imported}
 
     def _release_root(release_id: str) -> Path:
         with session_scope(registry) as session:
@@ -2321,7 +3108,7 @@ def create_app(
         return [
             {"path": path.relative_to(release_root).as_posix(), "name": path.name, "size_bytes": path.stat().st_size}
             for path in sorted(release_root.rglob("*"))
-            if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
         ]
 
     @app.get("/api/dataset-releases/{release_id}/images/content")
@@ -2382,11 +3169,30 @@ def create_app(
     async def upload_videos(
         task_id: str = Form(...),
         collection_id: str = Form(...),
+        extract: bool = Form(False),
+        batch_id: str | None = Form(None),
+        interval: float = Form(1.0),
+        quality: int = Form(95),
+        start_seconds: float | None = Form(None),
+        end_seconds: float | None = Form(None),
+        max_frames: int | None = Form(None),
         files: list[UploadFile] = File(...),
     ) -> dict:
         task_config = resolve_task_config(task_id)
         if task_config is None:
             raise HTTPException(status_code=404, detail=f"Task config for {task_id} not found")
+        if extract:
+            if not batch_id or not batch_id.strip():
+                raise HTTPException(status_code=422, detail="batch_id is required when extraction is requested")
+            error = frame_extract_param_error(
+                interval=interval,
+                quality=quality,
+                start_seconds=start_seconds,
+                end_seconds=end_seconds,
+                max_frames=max_frames,
+            )
+            if error:
+                raise HTTPException(status_code=422, detail=error)
         with session_scope(registry) as session:
             if session.get(VideoCollection, collection_id) is not None:
                 raise HTTPException(status_code=409, detail=f"collection already exists: {collection_id}")
@@ -2428,13 +3234,25 @@ def create_app(
                 "task_config": task_config,
                 "job_tracker": job_tracker,
                 "cleanup_source": True,
+                "extract": extract,
+                "batch_id": batch_id,
+                "interval": interval,
+                "quality": quality,
+                "start_seconds": start_seconds,
+                "end_seconds": end_seconds,
+                "max_frames": max_frames,
             },
-            message=f"正在归档 {len(files)} 个上传视频到 {collection_id}",
+            message=(
+                f"正在归档并抽帧 {len(files)} 个上传视频到 {collection_id}"
+                if extract
+                else f"正在归档 {len(files)} 个上传视频到 {collection_id}"
+            ),
         )
         return {
             "job_id": job_id,
             "uploaded_count": len(files),
             "filenames": filenames,
+            "batch_id": batch_id if extract else None,
         }
 
     @app.post("/api/frame-batches/{batch_id}/videos", status_code=202)
@@ -2442,12 +3260,20 @@ def create_app(
         batch_id: str,
         interval: float = Form(1.0),
         quality: int = Form(95),
+        start_seconds: float | None = Form(None),
+        end_seconds: float | None = Form(None),
+        max_frames: int | None = Form(None),
         files: list[UploadFile] = File(...),
     ) -> dict:
-        if interval <= 0:
-            raise HTTPException(status_code=422, detail="frame interval must be positive")
-        if not 1 <= quality <= 100:
-            raise HTTPException(status_code=422, detail="JPEG quality must be between 1 and 100")
+        param_error = frame_extract_param_error(
+            interval=interval,
+            quality=quality,
+            start_seconds=start_seconds,
+            end_seconds=end_seconds,
+            max_frames=max_frames,
+        )
+        if param_error:
+            raise HTTPException(status_code=422, detail=param_error)
         with session_scope(registry) as session:
             if session.get(FrameBatch, batch_id) is None:
                 raise HTTPException(status_code=404, detail="frame batch not found")
@@ -2480,6 +3306,9 @@ def create_app(
                 "registry": registry,
                 "interval": interval,
                 "quality": quality,
+                "start_seconds": start_seconds,
+                "end_seconds": end_seconds,
+                "max_frames": max_frames,
                 "job_tracker": job_tracker,
             },
             message=f"正在向批次 {batch_id} 追加 {len(files)} 个视频并抽帧",
@@ -2507,6 +3336,15 @@ def create_app(
 
     @app.post("/api/frame-batches")
     def extract_frames(req: FrameExtractRequest) -> dict:
+        error = frame_extract_param_error(
+            interval=req.interval,
+            quality=req.quality,
+            start_seconds=req.start_seconds,
+            end_seconds=req.end_seconds,
+            max_frames=req.max_frames,
+        )
+        if error:
+            raise HTTPException(status_code=422, detail=error)
         # Check if collection exists and get its task_id
         with session_scope(registry) as session:
             collection = session.get(VideoCollection, req.collection_id)
@@ -2521,6 +3359,9 @@ def create_app(
                 "batch_id": req.batch_id,
                 "interval": req.interval,
                 "quality": req.quality,
+                "start_seconds": req.start_seconds,
+                "end_seconds": req.end_seconds,
+                "max_frames": req.max_frames,
                 "storage_root": root,
                 "registry": registry,
                 "task_id": task_id,
@@ -2570,12 +3411,33 @@ def create_app(
             status_counts=FrameStatusCounts(**{name: raw_counts.get(name, 0) for name in ("candidate", "selected", "rejected", "duplicate")}),
         )
 
+    def _explicit_frame_ids(session, batch_id: str, selection: BulkFrameSelection) -> set[str]:
+        ids = set(selection.ids)
+        if not selection.names:
+            return ids
+        # Filenames may come from pages the client never loaded, so resolve them
+        # against the batch instead of trusting the caller's id list.
+        wanted = set(selection.names)
+        rows = session.execute(
+            select(FrameAsset.id, FrameAsset.stored_path).where(
+                FrameAsset.batch_id == batch_id,
+                FrameAsset.lifecycle_status == "active",
+            )
+        )
+        ids.update(
+            frame_id
+            for frame_id, stored_path in rows
+            if Path(stored_path).name in wanted
+        )
+        return ids
+
     def _selected_frame_ids(batch_id: str, selection: FrameTrashRequest) -> list[str]:
         with session_scope(registry) as session:
             if session.get(FrameBatch, batch_id) is None:
                 raise HTTPException(status_code=404, detail="batch not found")
             if selection.mode == "explicit":
-                filters = [FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active", FrameAsset.id.in_(selection.ids)]
+                ids = _explicit_frame_ids(session, batch_id, selection)
+                filters = [FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active", FrameAsset.id.in_(ids)]
             else:
                 filters = _frame_filters(batch_id, selection.status, selection.search)
                 if selection.excluded_ids:
@@ -2698,7 +3560,8 @@ def create_app(
             if session.get(FrameBatch, batch_id) is None:
                 raise HTTPException(status_code=404, detail="batch not found")
             if req.selection.mode == "explicit":
-                filters = [FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active", FrameAsset.id.in_(req.selection.ids)]
+                ids = _explicit_frame_ids(session, batch_id, req.selection)
+                filters = [FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active", FrameAsset.id.in_(ids)]
             else:
                 filters = _frame_filters(batch_id, req.selection.status, req.selection.search)
                 if req.selection.excluded_ids:
@@ -2717,6 +3580,28 @@ def create_app(
         if not candidate.is_file():
             raise HTTPException(status_code=404, detail="file not found")
         return FileResponse(candidate)
+
+    @app.get("/api/frame-assets/{frame_id}/thumbnail")
+    def frame_asset_thumbnail(frame_id: str) -> FileResponse:
+        with session_scope(registry) as session:
+            frame = session.get(FrameAsset, frame_id)
+            stored_path = frame.stored_path if frame is not None else None
+        if not stored_path:
+            raise HTTPException(status_code=404, detail="frame asset not found")
+        source_path = (root / stored_path).resolve()
+        try:
+            source_path.relative_to(root.resolve())
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="frame asset is outside storage root") from exc
+        if not source_path.is_file():
+            raise HTTPException(status_code=404, detail="frame asset file not found")
+        return _thumbnail_response(
+            root,
+            source_path,
+            frame_id,
+            cache_group="frames",
+            size=(192, 144),
+        )
 
     @app.get("/api/frame-batches/{batch_id}/duplicates", response_model=list[DuplicateGroupSummary])
     def get_batch_duplicates(batch_id: str) -> list[DuplicateGroupSummary]:
@@ -2768,8 +3653,9 @@ def create_app(
         rejected_dir.mkdir(exist_ok=True)
 
         current_locations = {}
-        for path in batch_dir.rglob("*.jpg"):
-            current_locations[path.name] = path
+        for path in batch_dir.rglob("*"):
+            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+                current_locations[path.name] = path
 
         for filename, target_status in req.selections.items():
             if filename not in current_locations:
@@ -2873,6 +3759,11 @@ def create_app(
         provider_version: str = Form(...),
         file: UploadFile = File(...),
     ) -> dict:
+        try:
+            validate_path_component(project, "project")
+            validate_path_component(provider_version, "provider_version")
+        except UnsafePathError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         filename = safe_upload_name(file, {".zip"}, "annotation archive")
         staging_dir = root / "imports" / "annotation-uploads" / uuid.uuid4().hex
         destination = staging_dir / filename
@@ -2911,6 +3802,8 @@ def create_app(
                 display_name=req.display_name,
                 split_ratios=req.split_ratios.model_dump(),
                 split_seed=req.split_seed,
+                split_mode=req.split_mode,
+                base_release_id=req.base_release_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -60,6 +60,18 @@ def test_reports_invalid_segmentation_polygons(tmp_path: Path) -> None:
     }
 
 
+def test_reports_split_with_no_annotations(tmp_path: Path) -> None:
+    _sample(tmp_path, "train", "red", "0 0.5 0.5 0.2 0.2")
+    _sample(tmp_path, "val", "green", "")
+    assert "empty_split_annotations" in _codes(tmp_path, _task())
+
+
+def test_allows_annotation_free_dataset(tmp_path: Path) -> None:
+    _sample(tmp_path, "train", "red", "")
+    _sample(tmp_path, "val", "green", "")
+    assert "empty_split_annotations" not in _codes(tmp_path, _task())
+
+
 def test_reports_duplicate_image_hashes_across_splits(tmp_path: Path) -> None:
     first = _sample(tmp_path, "train", "red", "0 0.5 0.5 0.2 0.2")
     second = _sample(tmp_path, "test", "green", "1 0.5 0.5 0.2 0.2")

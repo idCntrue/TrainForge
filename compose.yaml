@@ -21,7 +21,7 @@ services:
       GPU_SEGMENT_MAX_BATCH: ${GPU_SEGMENT_MAX_BATCH:-2}
       GPU_TRAINING_MAX_IMAGE_SIZE: ${GPU_TRAINING_MAX_IMAGE_SIZE:-1280}
       GPU_ALLOWED_DEVICES: ${GPU_ALLOWED_DEVICES:-}
-      YOLO_FACTORY_MAX_UPLOAD_BYTES: ${YOLO_FACTORY_MAX_UPLOAD_BYTES:-2147483648}
+      YOLO_FACTORY_MAX_UPLOAD_BYTES: ${YOLO_FACTORY_MAX_UPLOAD_BYTES:-21474836480}
       MODEL_GATE_TIMEOUT_SECONDS: ${MODEL_GATE_TIMEOUT_SECONDS:-1200}
       DATABASE_BACKUP_RETENTION: ${DATABASE_BACKUP_RETENTION:-10}
       HEALTH_GPU_PROBE_TIMEOUT_SECONDS: ${HEALTH_GPU_PROBE_TIMEOUT_SECONDS:-2}
@@ -46,8 +46,20 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    environment:
+      TLS_ENABLED: ${TLS_ENABLED:-0}
+      TLS_CERT_PATH: ${TLS_CERT_PATH:-/etc/nginx/tls/fullchain.pem}
+      TLS_KEY_PATH: ${TLS_KEY_PATH:-/etc/nginx/tls/privkey.pem}
     ports:
       - ${WEB_PORT:-8080}:80
+      - ${WEB_TLS_PORT:-8443}:443
+    volumes:
+      - ${TLS_DIR:-./docker-data/tls}:/etc/nginx/tls:ro
+      - ${CERTBOT_WEBROOT:-./docker-data/certbot-webroot}:/var/www/certbot:ro
+      # nginx config is mounted rather than baked so tweaking it (e.g. the ACME
+      # location) does not cost a full frontend rebuild on a small host.
+      - ./docker/nginx.conf:/etc/nginx/templates/http.conf:ro
+      - ./docker/nginx.tls.conf:/etc/nginx/templates/tls.conf:ro
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/healthz]
       interval: 20s

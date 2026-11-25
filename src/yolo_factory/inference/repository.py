@@ -1,7 +1,8 @@
 import json
+from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import InferenceRunRecord
@@ -33,12 +34,18 @@ class InferenceRunRepository:
         self,
         *,
         status: str | None = None,
+        statuses: Sequence[str] | None = None,
+        mode: str | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[dict]:
         statement = select(InferenceRunRecord)
-        if status is not None:
+        if statuses:
+            statement = statement.where(InferenceRunRecord.status.in_(list(statuses)))
+        elif status is not None:
             statement = statement.where(InferenceRunRecord.status == status)
+        if mode is not None:
+            statement = statement.where(InferenceRunRecord.mode == mode)
         statement = statement.order_by(
             InferenceRunRecord.created_at.desc(),
             InferenceRunRecord.id.desc(),
@@ -49,6 +56,17 @@ class InferenceRunRepository:
             statement = statement.limit(limit)
         with session_scope(self._registry) as session:
             return [_to_dict(record) for record in session.scalars(statement)]
+
+    def count(self, *, status: str | None = None, statuses: Sequence[str] | None = None, mode: str | None = None) -> int:
+        statement = select(func.count()).select_from(InferenceRunRecord)
+        if statuses:
+            statement = statement.where(InferenceRunRecord.status.in_(list(statuses)))
+        elif status is not None:
+            statement = statement.where(InferenceRunRecord.status == status)
+        if mode is not None:
+            statement = statement.where(InferenceRunRecord.mode == mode)
+        with session_scope(self._registry) as session:
+            return int(session.scalar(statement) or 0)
 
     def update(self, run_id: str, status: str, *, progress: float, message: str, output_directory: str | None = None, result_path: str | None = None, pid: int | None = None, run_directory: str | None = None) -> dict:
         with session_scope(self._registry) as session:

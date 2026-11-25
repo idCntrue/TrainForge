@@ -83,6 +83,76 @@ def test_dashboard_exposes_workflow_summary(tmp_path: Path) -> None:
     }
 
 
+def test_workspace_overview_returns_the_shell_payload_in_one_request(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path)
+    response = client.get("/api/workspace-overview")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["summary"]["dataset_releases"] == 1
+    assert [task["id"] for task in body["tasks"]] == ["lights"]
+    assert body["collections"]["total"] == 1
+    assert [item["id"] for item in body["collections"]["items"]] == ["batch-1"]
+    assert body["releases"]["total"] == 1
+    assert [item["id"] for item in body["releases"]["items"]] == ["dataset-lights-1.0.0"]
+    assert body["training_runs"] == {"items": [], "total": 0, "limit": 50}
+    assert body["models"] == {"items": [], "total": 0, "limit": 100}
+    assert body["inference_runs"] == {"items": [], "total": 0, "limit": 50}
+    assert body["health"]["status"] == "ok"
+
+
+def test_workspace_overview_bounds_each_list(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path)
+    body = client.get("/api/workspace-overview?release_limit=1&collection_limit=1").json()
+    assert body["releases"]["limit"] == 1
+    assert body["collections"]["limit"] == 1
+    assert len(body["releases"]["items"]) == 1
+    assert body["releases"]["total"] == 1
+
+
+def test_dataset_release_list_honours_limit_and_offset(tmp_path: Path) -> None:
+    client, storage = _client(tmp_path)
+    registry = create_registry(storage / "registry" / "factory.db")
+    for index in (2, 3):
+        release_dir = storage / "dataset-releases" / "lights" / f"dataset-v1.0.{index}"
+        release_dir.mkdir(parents=True)
+        with session_scope(registry) as session:
+            session.add(
+                DatasetRelease(
+                    id=f"dataset-lights-1.0.{index}",
+                    task_id="lights",
+                    annotation_export_id="annotation-lights-rf-1",
+                    version=f"1.0.{index}",
+                    release_path=release_dir.relative_to(storage).as_posix(),
+                    status="published",
+                )
+            )
+
+    everything = client.get("/api/dataset-releases").json()
+    first_page = client.get("/api/dataset-releases?limit=2&offset=0").json()
+    second_page = client.get("/api/dataset-releases?limit=2&offset=2").json()
+
+    assert len(everything) == 3
+    assert len(first_page) == 2
+    assert len(second_page) == 1
+    assert {row["id"] for row in first_page + second_page} == {row["id"] for row in everything}
+
+
+def test_video_collection_list_honours_limit_and_offset(tmp_path: Path) -> None:
+    client, storage = _client(tmp_path)
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(VideoCollection(id="batch-2", task_id="lights"))
+
+    assert len(client.get("/api/video-collections").json()) == 2
+    first = client.get("/api/video-collections?limit=1&offset=0").json()
+    second = client.get("/api/video-collections?limit=1&offset=1").json()
+    beyond = client.get("/api/video-collections?limit=1&offset=2").json()
+    assert len(first) == 1 and len(second) == 1
+    assert {first[0]["id"], second[0]["id"]} == {"batch-1", "batch-2"}
+    assert beyond == []
+
+
 def test_cors_uses_configured_origins_without_credentials(
     tmp_path: Path, monkeypatch,
 ) -> None:
@@ -172,6 +242,7 @@ def test_lists_tasks_collections_and_releases(tmp_path: Path) -> None:
             "class_display_names": {},
             "classes": ["red", "green"],
             "created_at": client.get("/api/tasks").json()[0]["created_at"],
+            "display_name": None,
             "id": "lights",
             "task_type": "detect",
         }
@@ -206,6 +277,36 @@ def test_creates_task_and_persists_loadable_config(tmp_path: Path) -> None:
     listed = client.get("/api/tasks").json()[0]
     assert listed["id"] == "surface-defects"
     assert listed["class_display_names"] == {"scratch": "划痕", "dent": "凹痕"}
+
+
+def test_task_name_is_separate_from_the_system_identifier(tmp_path: Path) -> None:
+    config_dir = tmp_path / "task-configs"
+    client = TestClient(create_app(storage_root=tmp_path / "storage", task_config_dir=config_dir))
+
+    created = client.post("/api/tasks", json={
+        "id": "surface-defects",
+        "display_name": "  表面缺陷检测  ",
+        "task_type": "detect",
+        "classes": ["scratch"],
+    })
+
+    assert created.status_code == 201
+    assert created.json()["id"] == "surface-defects"
+    assert created.json()["display_name"] == "表面缺陷检测"
+    config = load_task_config(config_dir / "surface-defects.yaml")
+    assert config.task_id == "surface-defects"
+    assert config.display_name == "表面缺陷检测"
+
+    renamed = client.patch("/api/tasks/surface-defects", json={"display_name": "钢板表面缺陷"})
+    assert renamed.status_code == 200
+    assert renamed.json()["display_name"] == "钢板表面缺陷"
+    assert renamed.json()["id"] == "surface-defects"
+
+    # An empty string clears the name; the UI then falls back to the identifier.
+    cleared = client.patch("/api/tasks/surface-defects", json={"display_name": ""})
+    assert cleared.status_code == 200
+    assert cleared.json()["display_name"] is None
+    assert client.get("/api/tasks").json()[0]["display_name"] is None
 
 
 def test_task_config_directory_can_come_from_environment(tmp_path: Path, monkeypatch) -> None:

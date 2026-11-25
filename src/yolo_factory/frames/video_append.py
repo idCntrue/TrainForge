@@ -76,12 +76,21 @@ def append_videos_to_batch(
     *,
     interval: float,
     quality: int,
+    start_seconds: float | None = None,
+    end_seconds: float | None = None,
+    max_frames: int | None = None,
     extractor: Callable[..., list[ExtractedFrame]] = extract_interval_frames,
 ) -> VideoAppendResult:
     if interval <= 0:
         raise ValueError("interval must be positive")
     if not 1 <= quality <= 100:
         raise ValueError("quality must be between 1 and 100")
+    if start_seconds is not None and start_seconds < 0:
+        raise ValueError("start_seconds must not be negative")
+    if end_seconds is not None and end_seconds <= (start_seconds or 0):
+        raise ValueError("end_seconds must be greater than start_seconds")
+    if max_frames is not None and max_frames < 1:
+        raise ValueError("max_frames must be at least 1")
 
     with session_scope(registry) as session:
         batch = session.get(FrameBatch, batch_id)
@@ -157,6 +166,9 @@ def append_videos_to_batch(
                 video.id,
                 interval,
                 quality,
+                start_seconds=start_seconds,
+                end_seconds=end_seconds,
+                max_frames=max_frames,
             )
             created_for_video = 0
             duplicates_for_video = 0
@@ -191,6 +203,9 @@ def append_videos_to_batch(
                 "sha256": video.sha256,
                 "interval": interval,
                 "quality": quality,
+                "start_seconds": start_seconds,
+                "end_seconds": end_seconds,
+                "max_frames": max_frames,
                 "created_frame_count": created_for_video,
                 "duplicate_frame_count": duplicates_for_video,
             })

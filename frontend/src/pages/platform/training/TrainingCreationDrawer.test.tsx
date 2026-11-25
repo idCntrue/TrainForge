@@ -26,16 +26,16 @@ describe('TrainingCreationDrawer', () => {
 
   it('renders the four-step navigation and only the active basic fields', () => {
     const html = renderToStaticMarkup(<Harness step={0} />)
-    for (const label of ['基础设置', '训练策略', '数据增强', '确认启动']) expect(html).toContain(label)
-    expect(html).toContain('运行名称')
+    for (const label of ['数据与模型', '训练设置', '数据增强', '确认启动']) expect(html).toContain(label)
+    expect(html).toContain('这次训练叫什么')
     expect(html).not.toContain('提前停止耐心值')
   })
 
-  it('shows patience, optimizer and close mosaic on strategy step', () => {
+  it('keeps patience, optimizer and mosaic behind an advanced section on the settings step', () => {
     const html = renderToStaticMarkup(<Harness step={1} />)
-    expect(html).toContain('提前停止耐心值')
-    expect(html).toContain('优化器')
-    expect(html).toContain('关闭 Mosaic')
+    expect(html).toContain('高级训练设置（提前停止、优化器、Mosaic 收尾）')
+    expect(html).toContain('训练方案')
+    expect(html).toContain('每批图片数')
   })
 
   it('uses stable body and footer classes for responsive layout', () => {
@@ -47,7 +47,7 @@ describe('TrainingCreationDrawer', () => {
   it('summarizes preserved values from fields that are no longer mounted', () => {
     const html = renderToStaticMarkup(<Harness step={3} initialValues={{ name: '已填写训练', task: 'segment', datasetReleaseId: 'release-1', baseModel: 'yolo11n-seg.pt', epochs: 150, batch: 1, imageSize: 640, device: 'cpu', patience: 25, optimizer: 'AdamW', closeMosaic: 10 }} />)
     expect(html).toContain('已填写训练')
-    expect(html).toContain('release-1')
+    expect(html).toContain('数据集 A')
     expect(html).toContain('AdamW')
   })
 })

@@ -42,6 +42,7 @@ export interface TrainingRun {
   closeMosaic: number
   augmentProfile: 'conservative' | 'standard'
   augmentation: import('../api').TrainingAugmentationOptions
+  note?: string
 }
 
 export interface CreateTrainingRunInput {

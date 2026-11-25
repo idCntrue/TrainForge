@@ -62,6 +62,7 @@ def _database(path: Path, *, invalid_json: bool = False) -> None:
         CREATE TABLE annotation_images (image_path TEXT NOT NULL);
         CREATE TABLE training_runs (base_model TEXT NOT NULL, config_json TEXT NOT NULL, run_directory TEXT);
         CREATE TABLE model_versions (config_json TEXT NOT NULL, gate_report_path TEXT);
+        CREATE TABLE imported_models (artifact_path TEXT NOT NULL);
         CREATE TABLE inference_runs (config_json TEXT NOT NULL, output_directory TEXT, result_path TEXT);
     """)
     connection.execute("INSERT INTO frame_assets VALUES (?)", (r"D:\YOLO_DATA\frames\one.jpg",))
@@ -74,6 +75,10 @@ def _database(path: Path, *, invalid_json: bool = False) -> None:
     connection.execute(
         "INSERT INTO model_versions VALUES (?, ?)",
         (json.dumps({"pt_path": r"D:\YOLO_DATA\models\best.pt"}), r"D:\YOLO_DATA\models\gate.json"),
+    )
+    connection.execute(
+        "INSERT INTO imported_models VALUES (?)",
+        (r"D:\YOLO_DATA\imported-models\imported-model-1\best.onnx",),
     )
     connection.execute(
         "INSERT INTO inference_runs VALUES (?, ?, ?)",
@@ -116,6 +121,8 @@ def test_database_migration_dry_run_apply_backup_and_idempotency(tmp_path: Path)
         assert connection.execute("SELECT stored_path FROM frame_assets").fetchone()[0] == (new_root / "frames" / "one.jpg").as_posix()
         config = json.loads(connection.execute("SELECT config_json FROM model_versions").fetchone()[0])
         assert config["pt_path"] == (new_root / "models" / "best.pt").as_posix()
+        imported_path = connection.execute("SELECT artifact_path FROM imported_models").fetchone()[0]
+        assert imported_path == (new_root / "imported-models" / "imported-model-1" / "best.onnx").as_posix()
 
     repeated = migrate_storage_paths(database, r"D:\YOLO_DATA", new_root, apply=False)
     assert repeated.updated_values == 0

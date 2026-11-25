@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Any, List, Optional, Dict, Literal
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from yolo_factory.common.path_safety import SAFE_COMPONENT_RULE
 
 
 class DashboardSummary(BaseModel):
@@ -54,6 +56,7 @@ class SystemStatusResponse(BaseModel):
 
 class TaskSummary(BaseModel):
     id: str
+    display_name: str | None = None
     task_type: str
     annotation_format: str
     classes: List[str]
@@ -61,11 +64,62 @@ class TaskSummary(BaseModel):
     created_at: datetime
 
 
+class TaskReleaseBrief(BaseModel):
+    id: str
+    version: str
+    display_name: Optional[str] = None
+    status: str
+    created_at: datetime
+
+
+class TaskUsage(BaseModel):
+    """Per-task roll-up for the task console.
+
+    Every number comes from SQL aggregates over the registry; nothing here is
+    estimated from file listings. Annotation counts only include images whose
+    frame is still active, matching the annotation workspace.
+    """
+
+    image_total: int = 0
+    image_pending: int = 0
+    image_annotated: int = 0
+    image_reviewed: int = 0
+    class_shape_counts: Dict[str, int] = Field(default_factory=dict)
+    collections: int = 0
+    video_assets: int = 0
+    video_bytes: int = 0
+    dataset_releases: int = 0
+    latest_release_at: Optional[datetime] = None
+    recent_releases: List[TaskReleaseBrief] = Field(default_factory=list)
+    training_runs: int = 0
+    active_training_runs: int = 0
+    latest_training_at: Optional[datetime] = None
+    models: int = 0
+    published_models: int = 0
+    latest_model_at: Optional[datetime] = None
+    inference_runs: int = 0
+    latest_inference_at: Optional[datetime] = None
+    last_activity_at: Optional[datetime] = None
+
+
+class TaskOverview(TaskSummary):
+    usage: TaskUsage
+
+
 class TaskCreateRequest(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=128)
+    display_name: str | None = Field(default=None, max_length=200)
     task_type: str = Field(pattern=r"^(detect|segment)$")
     classes: List[str] = Field(min_length=1)
     class_display_names: Dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("display_name")
+    @classmethod
+    def normalize_display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
 
     @model_validator(mode="after")
     def validate_classes(self) -> "TaskCreateRequest":
@@ -85,13 +139,23 @@ class TaskCreateRequest(BaseModel):
 
 
 class TaskUpdateRequest(BaseModel):
-    class_display_names: Dict[str, str] = Field(default_factory=dict)
+    # None means "leave unchanged"; an empty string clears the task name and the
+    # UI falls back to the task id.
+    display_name: str | None = Field(default=None, max_length=200)
+    # None means "leave unchanged"; an empty object clears every class name.
+    class_display_names: Dict[str, str] | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def strip_display_name(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
 
     @model_validator(mode="after")
     def normalize_display_names(self) -> "TaskUpdateRequest":
-        self.class_display_names = {
-            key: value.strip() for key, value in self.class_display_names.items() if value.strip()
-        }
+        if self.class_display_names is not None:
+            self.class_display_names = {
+                key: value.strip() for key, value in self.class_display_names.items() if value.strip()
+            }
         return self
 
 
@@ -101,6 +165,67 @@ class VideoCollectionSummary(BaseModel):
     asset_count: int
     total_size_bytes: int
     created_at: datetime
+
+
+class VideoCollectionOverview(VideoCollectionSummary):
+    """A material batch plus what already came out of it.
+
+    The import page needs to answer "where is this batch in the pipeline"
+    without the browser loading every frame of every batch.
+    """
+
+    video_count: int = 0
+    image_count: int = 0
+    frame_batches: int = 0
+    latest_batch_id: Optional[str] = None
+    latest_batch_at: Optional[datetime] = None
+    frame_total: int = 0
+    frame_selected: int = 0
+    frame_rejected: int = 0
+    frame_candidate: int = 0
+    # A representative extracted image, so the list can show what the batch
+    # actually contains instead of asking people to read identifiers.
+    preview_frame_id: Optional[str] = None
+    # Up to three original filenames, for recognition and local search.
+    asset_names: List[str] = Field(default_factory=list)
+    annotation_total: int = 0
+    annotation_pending: int = 0
+    annotation_annotated: int = 0
+    annotation_reviewed: int = 0
+
+
+class VideoCollectionAssetSummary(BaseModel):
+    id: str
+    original_name: str
+    size_bytes: int
+    kind: Literal["video", "image"]
+    preview_frame_id: Optional[str] = None
+
+
+class FrameBatchBrief(BaseModel):
+    id: str
+    created_at: datetime
+    frame_total: int = 0
+    frame_selected: int = 0
+    frame_rejected: int = 0
+    frame_candidate: int = 0
+    interval_seconds: Optional[float] = None
+    jpeg_quality: Optional[int] = None
+    start_seconds: Optional[float] = None
+    end_seconds: Optional[float] = None
+    max_frames: Optional[int] = None
+
+
+class VideoCollectionContents(BaseModel):
+    """Everything the batch drawer shows, in one request."""
+
+    collection: VideoCollectionOverview
+    assets: List[VideoCollectionAssetSummary] = Field(default_factory=list)
+    asset_total: int = 0
+    asset_page: int = 1
+    asset_page_size: int = 24
+    batches: List[FrameBatchBrief] = Field(default_factory=list)
+    preview_frame_ids: List[str] = Field(default_factory=list)
 
 
 class DatasetReleaseSummary(BaseModel):
@@ -114,6 +239,7 @@ class DatasetReleaseSummary(BaseModel):
     requested_ratios: Optional[Dict[str, int]] = None
     actual_ratios: Dict[str, float] = Field(default_factory=dict)
     split_counts: Dict[str, int] = Field(default_factory=dict)
+    sample_count: Optional[int] = None
     split_seed: Optional[int] = None
     grouping_strategy: Optional[str] = None
     created_at: datetime
@@ -149,6 +275,9 @@ class FrameExtractRequest(BaseModel):
     batch_id: str
     interval: float = 1.0
     quality: int = 95
+    start_seconds: Optional[float] = None
+    end_seconds: Optional[float] = None
+    max_frames: Optional[int] = None
 
 
 class FrameAssetSummary(BaseModel):
@@ -180,6 +309,9 @@ class FramePageResponse(BaseModel):
 class BulkFrameSelection(BaseModel):
     mode: Literal["explicit", "all_matching"]
     ids: List[str] = Field(default_factory=list)
+    # Filenames let the client select rows it never saw (other pages of the same
+    # batch) without having to page through the whole list to collect ids.
+    names: List[str] = Field(default_factory=list, max_length=50_000)
     status: Optional[Literal["candidate", "selected", "rejected", "duplicate"]] = None
     search: str = ""
     excluded_ids: List[str] = Field(default_factory=list)
@@ -215,8 +347,8 @@ class SelectionUpdateRequest(BaseModel):
 class AnnotationImportRequest(BaseModel):
     task_id: str
     archive_path: str
-    project: str
-    provider_version: str
+    project: str = Field(min_length=1, max_length=64, pattern=SAFE_COMPONENT_RULE)
+    provider_version: str = Field(min_length=1, max_length=64, pattern=SAFE_COMPONENT_RULE)
 
 
 class SplitRatiosRequest(BaseModel):
@@ -238,12 +370,18 @@ class DatasetReleaseRequest(BaseModel):
     version: str
     split_ratios: SplitRatiosRequest = Field(default_factory=lambda: SplitRatiosRequest(train=70, val=20, test=10))
     split_seed: int = 42
+    split_mode: Literal["baseline", "incremental_train_only"] = "baseline"
+    base_release_id: Optional[str] = None
 
     @model_validator(mode="after")
     def normalize_display_name(self) -> "DatasetReleaseRequest":
         self.display_name = self.display_name.strip()
         if not self.display_name:
             raise ValueError("dataset display name must not be blank")
+        if self.split_mode == "incremental_train_only" and not self.base_release_id:
+            raise ValueError("base_release_id is required for incremental_train_only")
+        if self.split_mode == "baseline":
+            self.base_release_id = None
         return self
 
 
@@ -277,17 +415,34 @@ class TrainingRunCreateRequest(BaseModel):
     close_mosaic: int = Field(default=10, ge=0, le=10_000)
     augment_profile: str = Field(default="standard", pattern="^(conservative|standard)$")
     augmentation: TrainingAugmentationOptions = Field(default_factory=TrainingAugmentationOptions)
+    lr0: float | None = Field(default=None, gt=0.0, le=1.0)
 
     @model_validator(mode="after")
     def validate_training_strategy(self) -> "TrainingRunCreateRequest":
         if "close_mosaic" in self.model_fields_set and self.close_mosaic > self.epochs:
             raise ValueError("close_mosaic must not exceed epochs")
+        if self.lr0 is not None and self.optimizer == "auto":
+            raise ValueError("lr0 requires an explicit optimizer; auto overrides lr0")
         return self
 
 
 class TrainingRetryRequest(BaseModel):
     strategy: str = Field(pattern="^safe$")
     request_id: str = Field(min_length=8, max_length=128)
+
+
+class TrainingRunNoteRequest(BaseModel):
+    """Operator's remark on a run; an empty or null value clears it."""
+
+    note: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("note")
+    @classmethod
+    def normalize_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
 
 
 class TrainingRunResponse(BaseModel):
@@ -325,6 +480,26 @@ class TrainingRunResponse(BaseModel):
     close_mosaic: int = 10
     augment_profile: str = "standard"
     augmentation: dict[str, float] = Field(default_factory=dict)
+    lr0: float | None = None
+    note: str | None = None
+
+
+class TrainingRunStatusCounts(BaseModel):
+    all: int
+    active: int
+    done: int
+    problem: int
+    training: int
+    queued: int
+
+
+class TrainingRunPage(BaseModel):
+    items: list[TrainingRunResponse]
+    total: int
+    limit: int
+    offset: int
+    counts: TrainingRunStatusCounts
+    latest_completed: TrainingRunResponse | None = None
 
 
 class ModelVersionCreateRequest(BaseModel):
@@ -452,6 +627,9 @@ class AnnotationShapeResponse(BaseModel):
     shape_type: str
     coordinates: list[float]
     source: str
+    status: str = "confirmed"
+    confidence: float | None = None
+    model_source: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -469,6 +647,9 @@ class AnnotationImageResponse(BaseModel):
     shapes: list[AnnotationShapeResponse]
     created_at: datetime
     updated_at: datetime
+    source_name: str | None = None
+    frame_index: int | None = None
+    timestamp_ms: int | None = None
 
 
 class AnnotationImageSummaryResponse(BaseModel):
@@ -480,6 +661,9 @@ class AnnotationImageSummaryResponse(BaseModel):
     shape_count: int
     created_at: datetime
     updated_at: datetime
+    source_name: str | None = None
+    frame_index: int | None = None
+    timestamp_ms: int | None = None
 
 
 class AnnotationImagePageResponse(BaseModel):
@@ -495,9 +679,95 @@ class AnnotationSyncResponse(BaseModel):
     total_count: int
 
 
+class AnnotationQualityIssueResponse(BaseModel):
+    code: str
+    severity: str
+    frame_id: str
+    message: str
+    shape_id: str | None = None
+    related_shape_id: str | None = None
+    class_name: str | None = None
+    object_number: int | None = None
+    related_object_number: int | None = None
+    source_name: str | None = None
+    frame_index: int | None = None
+
+
+class AnnotationQualityReportResponse(BaseModel):
+    task_id: str
+    scanned_images: int
+    scanned_shapes: int
+    images_with_issues: int
+    error_count: int
+    warning_count: int
+    code_counts: dict[str, int] = Field(default_factory=dict)
+    issues: list[AnnotationQualityIssueResponse] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class NativeAnnotationExportRequest(BaseModel):
     task_id: str
-    export_name: str = Field(min_length=1, max_length=64)
+    export_name: str = Field(min_length=1, max_length=64, pattern=SAFE_COMPONENT_RULE)
+
+
+class AnnotationDetectRequest(BaseModel):
+    revision: int = Field(ge=0)
+    model_source: str
+    confidence: float = Field(0.25, ge=0.01, le=1)
+    iou: float = Field(0.7, ge=0.05, le=1)
+
+
+class AnnotationDetectResponse(BaseModel):
+    image: "AnnotationImageResponse"
+    created: int
+    unmapped_classes: list[str] = Field(default_factory=list)
+    model_was_loaded: bool = False
+
+
+class AnnotationShapeStatusRequest(BaseModel):
+    revision: int = Field(ge=0)
+    status: str
+
+
+class AnnotationConfirmAllRequest(BaseModel):
+    revision: int = Field(ge=0)
+
+
+class PrelabelStartRequest(BaseModel):
+    model_source: str
+    confidence: float = Field(0.25, ge=0.01, le=1)
+    iou: float = Field(0.7, ge=0.05, le=1)
+    overwrite: bool = False
+
+
+class PrelabelRunResponse(BaseModel):
+    id: str
+    job_id: str | None = None
+    batch_id: str | None = None
+    task_id: str
+    model_source: str
+    model_name: str
+    confidence: float
+    iou: float
+    status: str
+    frames_total: int
+    frames_processed: int
+    frames_skipped: int
+    shapes_created: int
+    unmapped_classes: list[str] = Field(default_factory=list)
+    error: str | None = None
+    started_at: datetime
+    finished_at: datetime | None = None
+
+
+class LabelModelResponse(BaseModel):
+    model_source: str
+    name: str
+    task_type: str
+    published_at: str | None = None
+    mapped_classes: int
+    unmapped_classes: list[str] = Field(default_factory=list)
+    classes: list[str] = Field(default_factory=list)
 
 
 class SamSuggestionRequest(BaseModel):

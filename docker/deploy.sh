@@ -74,12 +74,29 @@ docker compose up -d --no-build --remove-orphans
 
 WEB_PORT=$(sed -n 's/^WEB_PORT=//p' .env | tail -n 1)
 WEB_PORT=${WEB_PORT:-8080}
+TLS_ENABLED=$(sed -n 's/^TLS_ENABLED=//p' .env | tail -n 1)
+TLS_ENABLED=${TLS_ENABLED:-0}
+
+# With TLS on, port 80 answers every path with a 308 redirect issued by nginx
+# itself, so probing it proves nothing about the API behind it: curl --fail
+# treats 3xx as success. Probe the TLS listener instead and skip certificate
+# verification only because 127.0.0.1 is not in the certificate.
+if [ "$TLS_ENABLED" = "1" ]; then
+  TLS_PORT=$(sed -n 's/^WEB_TLS_PORT=//p' .env | tail -n 1)
+  TLS_PORT=${TLS_PORT:-8443}
+  HEALTH_URL="https://127.0.0.1:$TLS_PORT/api/health"
+  HEALTH_CURL_OPTS="--fail --silent --show-error --insecure"
+else
+  HEALTH_URL="http://127.0.0.1:$WEB_PORT/api/health"
+  HEALTH_CURL_OPTS="--fail --silent --show-error"
+fi
+
 attempt=0
 while [ "$attempt" -lt 60 ]; do
-  if curl --fail --silent "http://127.0.0.1:$WEB_PORT/api/health" >/dev/null; then
+  if curl $HEALTH_CURL_OPTS "$HEALTH_URL" >/dev/null; then
     persist_tag "$NEW_TAG"
     cleanup_docker_storage
-    echo "Deployment healthy: image tag $NEW_TAG, port $WEB_PORT"
+    echo "Deployment healthy: image tag $NEW_TAG, $HEALTH_URL"
     exit 0
   fi
   attempt=$((attempt + 1))

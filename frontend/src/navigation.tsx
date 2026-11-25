@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
 import type { MenuProps } from 'antd'
-import { BookOpen, Box, Boxes, Database, FlaskConical, FolderArchive, Gauge, PencilRuler, ScanSearch, Server, Upload } from 'lucide-react'
+import { BookOpen, Bot, Box, Boxes, Database, FlaskConical, FolderArchive, Gauge, PencilRuler, ScanSearch, Server, Upload, Users } from 'lucide-react'
 
-export type ViewKey = 'dashboard' | 'tasks' | 'videos' | 'review' | 'annotation' | 'datasets' | 'training' | 'models' | 'inference' | 'help' | 'system'
+export type ViewKey = 'dashboard' | 'tasks' | 'videos' | 'review' | 'annotation' | 'datasets' | 'training' | 'models' | 'inference' | 'ai' | 'help' | 'system' | 'users'
 
-const viewKeys: ViewKey[] = ['dashboard', 'tasks', 'videos', 'review', 'annotation', 'datasets', 'training', 'models', 'inference', 'help', 'system']
+const viewKeys: ViewKey[] = ['dashboard', 'tasks', 'videos', 'review', 'annotation', 'datasets', 'training', 'models', 'inference', 'ai', 'help', 'system', 'users']
 
 export function pathForView(view: ViewKey): string {
   return `/${view}`
@@ -31,8 +31,10 @@ export const navigationLabels: Record<ViewKey, string> = {
   training: '训练运行',
   models: '模型中心',
   inference: '推理工作台',
+  ai: 'AI 接入',
   help: '帮助中心',
   system: '系统状态',
+  users: '用户管理',
 }
 
 const item = (key: ViewKey, icon: ReactNode): NavigationItem => ({ key, label: navigationLabels[key], icon })
@@ -61,21 +63,50 @@ export const navigationGroups = [
     ],
   },
   {
+    // AI 接入、系统状态、用户管理都是对平台本身的配置，不是一次运行过程；叫
+    // 「运行管理」会让人以为这里放的是训练/推理的运行时信息。AI 接入放最前，
+    // 因为它是成员自己配置、配置完就回业务页用的东西。
     key: 'operations',
-    label: '运行管理',
+    label: '系统管理',
     items: [
-      item('help', <BookOpen size={18} />),
+      item('ai', <Bot size={18} />),
       item('system', <Server size={18} />),
     ],
   },
 ]
 
-export const navigationMenuItems: MenuProps['items'] = [
-  { ...dashboardNavigationItem },
-  ...navigationGroups.map((group) => ({
-    key: group.key,
-    type: 'group' as const,
-    label: group.label,
-    children: group.items.map((navigationItem) => ({ ...navigationItem })),
-  })),
-]
+export const userManagementNavigationItem = item('users', <Users size={18} />)
+
+// 帮助中心不属于任何业务分组：它解释全部页面，放在菜单末尾并用分隔线隔开。
+export const helpNavigationItem = item('help', <BookOpen size={18} />)
+
+/** 顶栏展示的分区名：用导航分组而不是页面标题，避免和主区标题重复。 */
+export function sectionLabelForView(view: ViewKey): string {
+  if (view === 'dashboard') return '总览'
+  if (view === 'help') return '帮助中心'
+  if (view === 'users') return '系统管理'
+  const group = navigationGroups.find((entry) => entry.items.some((item) => item.key === view))
+  return group?.label ?? navigationLabels[view]
+}
+
+export function navigationMenuItemsForRole(role?: string): MenuProps['items'] {
+  const includeUserManagement = role === 'super_admin'
+  return [
+    { ...dashboardNavigationItem },
+    ...navigationGroups.map((group) => ({
+      key: group.key,
+      type: 'group' as const,
+      label: group.label,
+      children: [
+        ...group.items.map((navigationItem) => ({ ...navigationItem })),
+        ...(includeUserManagement && group.key === 'operations'
+          ? [{ ...userManagementNavigationItem }]
+          : []),
+      ],
+    })),
+    { type: 'divider' as const },
+    { ...helpNavigationItem },
+  ]
+}
+
+export const navigationMenuItems: MenuProps['items'] = navigationMenuItemsForRole('super_admin')

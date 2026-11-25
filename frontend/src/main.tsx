@@ -4,7 +4,13 @@ import ReactDOM from 'react-dom/client'
 import { ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import App from './App'
+import { AppErrorBoundary } from './AppErrorBoundary'
+import { AuthGate } from './auth/AuthGate'
+import { AuthProvider } from './auth/AuthContext'
+import { installChunkReloadHandler } from './chunkRecovery'
 import './styles.css'
+
+installChunkReloadHandler()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -22,7 +28,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         },
       }}
     >
-      <App />
+      <AppErrorBoundary>
+        <AuthProvider>
+          <AuthGate>
+            <App />
+          </AuthGate>
+        </AuthProvider>
+      </AppErrorBoundary>
     </ConfigProvider>
   </React.StrictMode>,
 )

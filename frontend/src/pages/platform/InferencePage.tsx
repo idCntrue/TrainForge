@@ -1,29 +1,61 @@
-import { useEffect, useState } from 'react'
-import { Alert, Button, Empty, Form, Input, List, message, Modal, Progress, Segmented, Select, Slider, Spin, Tag, Tooltip, Upload as AntUpload } from 'antd'
-import { FileImage, Images, Plus, Play, Square, Trash2, Upload, Video } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Alert, Button, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tag, Tooltip, Upload as AntUpload } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import { FileImage, Images, Plus, Play, RefreshCw, Square, Trash2, Upload, Video } from 'lucide-react'
 
 import { api } from '../../api'
-import type { ImportedModelApiResponse } from '../../api'
+import type { ImportedModelApiResponse, InferenceRunApiResponse } from '../../api'
+import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { platformRepository } from '../../platform/repository'
 import { mapInference } from '../../platform/apiPlatformRepository'
 import type { InferenceMode, InferenceRun, ModelArtifact, TaskType } from '../../platform/types'
-import { InferenceResultViewer } from './InferenceResultViewer'
-import { selectInitialInferenceModel, selectModelForTask } from './inferencePresentation'
 import { startAdaptivePolling } from '../../polling'
+import { useMobileViewport } from '../../responsive/useMobileViewport'
+import { InferenceResultViewer } from './InferenceResultViewer'
+import {
+  formatRunDuration,
+  historyStatusParam,
+  inferenceModeLabel,
+  inferenceModelStatusLabel,
+  inferenceStatusLabel,
+  pageAfterDelete,
+  selectInitialInferenceModel,
+} from './inferencePresentation'
+import type { HistoryStatusFilter } from './inferencePresentation'
+
+const MODEL_CACHE_TTL_MS = 30_000
+const HISTORY_PAGE_SIZE = 10
+let modelCache: { at: number; registered: ModelArtifact[]; uploads: ImportedModelApiResponse[] } | undefined
+
+const statusColors: Record<string, string> = {
+  queued: 'gold', running: 'processing', completed: 'success', failed: 'error', cancelled: 'default', interrupted: 'warning',
+}
+
+const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 
 export default function InferencePage() {
+  const isMobile = useMobileViewport()
   const [sourceKind, setSourceKind] = useState<'published' | 'candidate' | 'imported'>('published')
   const [mode, setMode] = useState<InferenceMode>('image')
   const [task, setTask] = useState<TaskType>('detect')
   const [allModels, setAllModels] = useState<ModelArtifact[]>([])
   const [importedModels, setImportedModels] = useState<ImportedModelApiResponse[]>([])
+  const [modelsLoading, setModelsLoading] = useState(true)
   const [modelFile, setModelFile] = useState<File | undefined>(undefined)
   const [importOpen, setImportOpen] = useState(false)
   const [importing, setImporting] = useState(false)
   const [running, setRunning] = useState(false)
   const [run, setRun] = useState<InferenceRun>()
-  const [history, setHistory] = useState<InferenceRun[]>([])
+  const [historyRows, setHistoryRows] = useState<InferenceRunApiResponse[]>([])
+  const [historyTotal, setHistoryTotal] = useState(0)
+  const [historyPage, setHistoryPage] = useState(1)
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatusFilter>('all')
+  const [historyMode, setHistoryMode] = useState<'all' | InferenceMode>('all')
+  const [historyLoading, setHistoryLoading] = useState(true)
+  const [historyReloadKey, setHistoryReloadKey] = useState(0)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState<string>()
   const [sourceFiles, setSourceFiles] = useState<File[]>([])
   const [uploadProgress, setUploadProgress] = useState(0)
   const [showStructuredMasks, setShowStructuredMasks] = useState(false)
@@ -32,20 +64,62 @@ export default function InferencePage() {
   const confidence = Form.useWatch('confidence', form) ?? 0.25
   const models = allModels.filter((model) => model.task === task && (sourceKind === 'published' ? model.status === 'published' : ['candidate', 'blocked'].includes(model.status)))
   const imported = importedModels.filter((model) => model.task_type === task)
-  const reloadModels = () => Promise.all([platformRepository.listModels({}), api.listImportedModels()]).then(([registered, uploads]) => { setAllModels(registered); setImportedModels(uploads) })
+  // 模型清单只请求一次：已发布模型从同一份结果里筛，不再重复打 /model-versions。
+  // 30 秒内重进页面先用上次的清单（远端在新加坡，一次往返约 0.4 秒），后台再刷新。
+  const reloadModels = (options: { force?: boolean } = {}) => {
+    const cached = modelCache
+    if (cached) {
+      setAllModels(cached.registered)
+      setImportedModels(cached.uploads)
+      setModelsLoading(false)
+      if (!options.force && Date.now() - cached.at < MODEL_CACHE_TTL_MS) return Promise.resolve(cached.registered)
+    } else {
+      setModelsLoading(true)
+    }
+    return Promise.all([platformRepository.listModels({}), api.listImportedModels()])
+      .then(([registered, uploads]) => {
+        modelCache = { at: Date.now(), registered, uploads }
+        setAllModels(registered)
+        setImportedModels(uploads)
+        return registered
+      })
+      .finally(() => setModelsLoading(false))
+  }
   useEffect(() => {
     void reloadModels()
-      .then(() => platformRepository.listModels({ status: 'published' }))
-      .then((next) => {
-        const selection = selectInitialInferenceModel(next, 'detect')
+      .then((registered) => {
+        const selection = selectInitialInferenceModel(registered.filter((model) => model.status === 'published'), 'detect')
         setTask(selection.task)
         form.setFieldValue('modelId', selection.modelId)
       })
       .catch((error) => message.error(error.message))
   }, [form])
-  const loadHistory = () => api.listInferenceRuns().then((items) => setHistory(items.map(mapInference)))
-  useEffect(() => { void loadHistory().catch((error) => message.error(error.message)) }, [])
-  const activeRunIds = history
+
+  // 历史分页：每页 10 条，翻页只取一页；筛选条件变化时回到第 1 页。
+  useEffect(() => {
+    let cancelled = false
+    setHistoryLoading(true)
+    api.listInferenceRunsPage({
+      page: historyPage,
+      page_size: HISTORY_PAGE_SIZE,
+      status: historyStatusParam(historyStatus),
+      mode: historyMode === 'all' ? undefined : historyMode,
+    })
+      .then((data) => {
+        if (cancelled) return
+        setHistoryRows(data.items)
+        setHistoryTotal(data.total)
+      })
+      .catch((error) => {
+        if (!cancelled) message.error(error instanceof Error ? error.message : '推理历史加载失败')
+      })
+      .finally(() => { if (!cancelled) setHistoryLoading(false) })
+    return () => { cancelled = true }
+  }, [historyPage, historyStatus, historyMode, historyReloadKey])
+
+  const reloadHistory = useCallback(() => setHistoryReloadKey((key) => key + 1), [])
+
+  const activeRunIds = historyRows
     .filter((item) => ['queued', 'running'].includes(item.status))
     .map((item) => item.id)
     .sort()
@@ -54,10 +128,14 @@ export default function InferencePage() {
     const ids = activeRunIds ? activeRunIds.split(',') : []
     if (!ids.length) return
     return startAdaptivePolling(async (signal) => {
-      const mapped = (await Promise.all(ids.map((id) => api.refreshInferenceRun(id, signal)))).map(mapInference)
-      const byId = new Map(mapped.map((item) => [item.id, item]))
-      setHistory((current) => current.map((item) => byId.get(item.id) ?? item))
-      setRun((current) => current ? byId.get(current.id) ?? current : undefined)
+      const refreshed = await Promise.all(ids.map((id) => api.refreshInferenceRun(id, signal)))
+      const byId = new Map(refreshed.map((item) => [item.id, item]))
+      setHistoryRows((current) => current.map((item) => byId.get(item.id) ?? item))
+      setRun((current) => {
+        if (!current) return current
+        const next = byId.get(current.id)
+        return next ? mapInference(next) : current
+      })
     }, {
       foregroundMs: 1500,
       backgroundMs: 15000,
@@ -77,15 +155,65 @@ export default function InferencePage() {
       const next = { ...mapInference(response), task }
       setRun(next)
       setSourceFiles([])
-      await loadHistory()
+      // 新记录排在最前：回到第 1 页并清掉筛选，否则用户会以为记录没生成。
+      if (historyPage !== 1 || historyStatus !== 'all' || historyMode !== 'all') {
+        setHistoryStatus('all'); setHistoryMode('all'); setHistoryPage(1)
+      }
+      reloadHistory()
       next.status === 'completed' ? message.success('推理完成') : message.info('推理任务已提交到后台')
     } catch (error) {
       message.error(error instanceof Error ? error.message : '推理请求失败')
     } finally { setRunning(false); setUploadProgress(0) }
   }
 
-  const deleteHistory = (item: InferenceRun, deleteArtifacts: boolean) => Modal.confirm({ title: deleteArtifacts ? '删除推理记录和输出？' : '删除推理记录？', content: deleteArtifacts ? '标注媒体和结构化结果会被永久删除。' : '仅删除历史记录，输出文件保留。', okButtonProps: { danger: true }, okText: deleteArtifacts ? '永久删除' : '删除记录', onOk: async () => { try { await api.deleteInferenceRun(item.id, deleteArtifacts); if (run?.id === item.id) setRun(undefined); await loadHistory(); message.success('推理历史已删除') } catch (error) { message.error(error instanceof Error ? error.message : '删除推理历史失败'); throw error } } })
-  const cancel = async (item: InferenceRun) => { try { const next = mapInference(await api.cancelInferenceRun(item.id)); if (run?.id === item.id) setRun(next); await loadHistory(); message.info('已请求取消推理') } catch (error) { message.error(error instanceof Error ? error.message : '取消推理失败') } }
+  const deleteHistory = (item: { id: string }, deleteArtifacts: boolean) => Modal.confirm({
+    title: deleteArtifacts ? '删除推理记录和输出？' : '删除推理记录？',
+    content: deleteArtifacts ? '标注媒体和结构化结果会被永久删除。' : '仅删除历史记录，输出文件保留。',
+    okButtonProps: { danger: true },
+    okText: deleteArtifacts ? '永久删除' : '删除记录',
+    onOk: async () => {
+      try {
+        await api.deleteInferenceRun(item.id, deleteArtifacts)
+        if (run?.id === item.id) setRun(undefined)
+        const nextPage = pageAfterDelete(historyPage, historyTotal, HISTORY_PAGE_SIZE)
+        if (nextPage !== historyPage) setHistoryPage(nextPage)
+        else reloadHistory()
+        message.success('推理历史已删除')
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '删除推理历史失败')
+        throw error
+      }
+    },
+  })
+
+  // 历史列表只带摘要（结果可能上百 MB），打开某条记录时再单独拉完整结果。
+  // 视频的逐帧明细不下发，只要帧数/目标数和标注视频。
+  const openRun = async (item: { id: string; mode: InferenceMode; status: string }) => {
+    setDetailError(undefined)
+    setRun((current) => current?.id === item.id ? current : undefined)
+    if (item.status !== 'completed') {
+      const row = historyRows.find((candidate) => candidate.id === item.id)
+      if (row) setRun(mapInference(row))
+      return
+    }
+    setDetailLoading(true)
+    try {
+      setRun(mapInference(await api.getInferenceRun(item.id, item.mode !== 'video')))
+    } catch (error) {
+      const text = error instanceof Error ? error.message : '推理结果读取失败'
+      setDetailError(text)
+      message.error(text)
+    } finally { setDetailLoading(false) }
+  }
+
+  const cancel = async (item: { id: string; mode: InferenceMode; status: string }) => {
+    try {
+      const next = mapInference(await api.cancelInferenceRun(item.id))
+      if (run?.id === item.id) setRun(next)
+      reloadHistory()
+      message.info('已请求取消推理')
+    } catch (error) { message.error(error instanceof Error ? error.message : '取消推理失败') }
+  }
 
   const changeTask = (nextTask: TaskType) => {
     setTask(nextTask)
@@ -106,58 +234,250 @@ export default function InferencePage() {
     const name = String(values.name ?? '').trim()
     if (!modelFile) return message.warning('请选择 .pt 或 .onnx 文件')
     if (task !== 'detect' && task !== 'segment') return message.warning('当前仅支持检测和分割模型')
-    try { setImporting(true); const created = await api.uploadImportedModel({ name, task_type: task, class_names: [] }, modelFile); await reloadModels(); setSourceKind('imported'); form.setFieldsValue({ modelId: created.id, runtime: created.artifact_format }); setImportOpen(false); setModelFile(undefined); importForm.resetFields(); message.success('测试模型已导入并自动选中') }
+    try { setImporting(true); const created = await api.uploadImportedModel({ name, task_type: task, class_names: [] }, modelFile); await reloadModels({ force: true }); setSourceKind('imported'); form.setFieldsValue({ modelId: created.id, runtime: created.artifact_format }); setImportOpen(false); setModelFile(undefined); importForm.resetFields(); message.success('测试模型已导入并自动选中') }
     catch (error) { message.error(error instanceof Error ? error.message : '模型导入失败') } finally { setImporting(false) }
   }
 
-  return <div className="platform-stack">
-    <PageHeader title="推理工作台" description="可使用已发布模型，也可临时验证候选模型或已导入的 PT/ONNX 文件。" />
+  const columns: ColumnsType<InferenceRunApiResponse> = useMemo(() => [
+    {
+      title: '记录',
+      key: 'record',
+      width: 190,
+      render: (_, row) => (
+        <div className="table-primary">
+          <strong>{inferenceModeLabel(row.mode)} · {row.runtime.toUpperCase()}</strong>
+          <span>{formatTime(row.created_at)}</span>
+        </div>
+      ),
+    },
+    {
+      title: '素材',
+      key: 'sources',
+      render: (_, row) => (
+        <div className="table-primary">
+          <strong>{row.sources.length} 个{row.mode === 'video' ? '视频' : '文件'}</strong>
+          <small title={row.sources.join('\n')}>{row.sources[0] ?? '—'}</small>
+        </div>
+      ),
+    },
+    { title: '置信度', key: 'confidence', width: 86, render: (_, row) => row.confidence.toFixed(2) },
+    {
+      title: '状态',
+      key: 'status',
+      width: 170,
+      render: (_, row) => (
+        <div className="inference-history-status">
+          <Tag color={statusColors[row.status] ?? 'default'}>{inferenceStatusLabel(row.status)}</Tag>
+          {['queued', 'running'].includes(row.status) && (
+            <span className="inference-history-progress">
+              <Progress percent={row.progress} size="small" showInfo={false} />
+              <small>{row.message || `${row.progress}%`}</small>
+            </span>
+          )}
+        </div>
+      ),
+    },
+    { title: '耗时', key: 'duration', width: 92, render: (_, row) => formatRunDuration(row.created_at, row.finished_at) },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 150,
+      render: (_, row) => (
+        <div className="inference-history-actions">
+          <Button size="small" onClick={() => void openRun(row)}>查看</Button>
+          {['queued', 'running'].includes(row.status)
+            ? <Button size="small" danger icon={<Square size={12} />} onClick={() => void cancel(row)}>取消</Button>
+            : <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: [
+                    { key: 'record', label: '删除记录（保留输出）', danger: true },
+                    { key: 'artifacts', label: '删除记录和输出文件', danger: true },
+                  ],
+                  onClick: ({ key }) => deleteHistory(row, key === 'artifacts'),
+                }}
+              >
+                <Button size="small" danger icon={<Trash2 size={13} />} aria-label="删除推理记录" />
+              </Dropdown>}
+        </div>
+      ),
+    },
+  ], [historyRows, historyPage, historyTotal, run])
+
+  const historyPanel = (
+    <section className="platform-panel inference-history">
+      <div className="platform-panel-heading">
+        <div>
+          <h3>推理历史</h3>
+          <p>{historyTotal > 0 ? `共 ${historyTotal} 条，每页 ${HISTORY_PAGE_SIZE} 条` : '已持久化的图片、批量图片和视频推理记录'}</p>
+        </div>
+        <div className="inference-history-toolbar">
+          <Segmented
+            value={historyStatus}
+            onChange={(value) => { setHistoryStatus(value as HistoryStatusFilter); setHistoryPage(1) }}
+            options={[
+              { value: 'all', label: '全部' },
+              { value: 'active', label: '进行中' },
+              { value: 'completed', label: '已完成' },
+              { value: 'finished', label: '失败/取消' },
+            ]}
+          />
+          <Select
+            value={historyMode}
+            onChange={(value) => { setHistoryMode(value); setHistoryPage(1) }}
+            style={{ width: 118 }}
+            options={[
+              { value: 'all', label: '全部类型' },
+              { value: 'image', label: '单张图片' },
+              { value: 'batch', label: '批量图片' },
+              { value: 'video', label: '视频' },
+            ]}
+          />
+          <Tooltip title="刷新历史">
+            <Button icon={<RefreshCw size={15} />} onClick={reloadHistory} />
+          </Tooltip>
+        </div>
+      </div>
+      {isMobile
+        ? <div className="mobile-record-list">
+            {historyLoading && !historyRows.length
+              ? <Spin />
+              : historyRows.length === 0
+                ? <Empty description="暂无推理历史" />
+                : historyRows.map((row) => (
+                    <MobileRecordCard
+                      key={row.id}
+                      title={`${inferenceModeLabel(row.mode)} · ${row.runtime.toUpperCase()}`}
+                      subtitle={formatTime(row.created_at)}
+                      status={<Tag color={statusColors[row.status] ?? 'default'}>{inferenceStatusLabel(row.status)}</Tag>}
+                      metadata={[['素材', `${row.sources.length} 个`], ['置信度', row.confidence.toFixed(2)], ['耗时', formatRunDuration(row.created_at, row.finished_at)]]}
+                      metric={row.id.slice(0, 8)}
+                      onClick={() => void openRun(row)}
+                      actions={['queued', 'running'].includes(row.status)
+                        ? <Button size="small" danger onClick={() => void cancel(row)}>取消</Button>
+                        : <Button size="small" icon={<Trash2 size={13} />} onClick={() => deleteHistory(row, false)}>删除</Button>}
+                    />
+                  ))}
+          </div>
+        : <Table
+            rowKey="id"
+            size="middle"
+            loading={historyLoading}
+            columns={columns}
+            dataSource={historyRows}
+            pagination={false}
+            locale={{ emptyText: '暂无推理历史' }}
+          />}
+      {historyTotal > HISTORY_PAGE_SIZE && (
+        <div className="inference-history-foot">
+          <Pagination
+            simple={isMobile}
+            current={historyPage}
+            pageSize={HISTORY_PAGE_SIZE}
+            total={historyTotal}
+            showSizeChanger={false}
+            onChange={setHistoryPage}
+            showTotal={isMobile ? undefined : (total) => `共 ${total} 条`}
+          />
+        </div>
+      )}
+    </section>
+  )
+
+  return <div className="platform-stack inference-page">
+    <PageHeader
+      title="推理工作台"
+      description="可使用已发布模型，也可临时验证候选模型或已导入的 PT/ONNX 文件。"
+      actions={<Button icon={<RefreshCw size={15} />} onClick={() => { reloadHistory(); void reloadModels({ force: true }) }}>刷新</Button>}
+    />
     <section className="inference-workspace">
       <div className="platform-panel inference-controls">
-        <Segmented block value={mode} onChange={(value)=>{setMode(value as InferenceMode);setSourceFiles([])}} options={[{value:'image',label:'单张图片',icon:<FileImage size={15}/>},{value:'batch',label:'批量图片',icon:<Images size={15}/>},{value:'video',label:'视频文件',icon:<Video size={15}/>}]} />
-        <Form form={form} layout="vertical" initialValues={{ confidence:0.25, runtime:'pt' }}>
+        <Form form={form} layout="vertical" initialValues={{ confidence: 0.25, runtime: 'pt' }}>
           <section className="inference-control-section">
-            <div className="inference-control-heading"><strong>模型配置</strong><span>选择模型来源和任务类型</span></div>
+            <div className="inference-control-heading"><strong>模型</strong><span>来源、任务类型与权重</span></div>
             <Form.Item label="模型来源"><Segmented block value={sourceKind} onChange={(value) => changeSourceKind(value as typeof sourceKind)} options={[{ value: 'published', label: '已发布' }, { value: 'candidate', label: '候选 / 阻断' }, { value: 'imported', label: '导入模型' }]} /></Form.Item>
             {sourceKind !== 'published' && <Alert className="inference-test-notice" showIcon type="warning" message="测试模型：结果仅用于验证，不代表正式发布结论。" />}
             <Form.Item label="任务类型"><Segmented block value={task} onChange={(value) => changeTask(value as TaskType)} options={[{ value: 'detect', label: '目标检测' }, { value: 'segment', label: '实例分割' }]} /></Form.Item>
             <div className="inference-model-picker-row">
-              <Form.Item name="modelId" label={sourceKind === 'published' ? '已发布模型' : sourceKind === 'candidate' ? '候选或阻断模型' : '已导入测试模型'} rules={[{required:true,message:'请选择模型'}]}><Select placeholder="选择一个模型" onChange={(id) => { const item = importedModels.find((model) => model.id === id); if (item) form.setFieldValue('runtime', item.artifact_format) }} options={(sourceKind === 'imported' ? imported.map((model)=>({value:model.id,label:`${model.name} · ${model.artifact_format.toUpperCase()}`})) : models.map((model)=>({value:model.id,label:`${model.name} v${model.version} · ${model.status}`})))} /></Form.Item>
-              {sourceKind === 'imported' && <Button icon={<Plus size={15}/>} onClick={() => setImportOpen(true)}>导入新模型</Button>}
+              <Form.Item name="modelId" label={sourceKind === 'published' ? '已发布模型' : sourceKind === 'candidate' ? '候选或阻断模型' : '已导入测试模型'} rules={[{ required: true, message: '请选择模型' }]}>
+                <Select
+                  loading={modelsLoading}
+                  placeholder={modelsLoading ? '正在读取模型清单…' : '选择一个模型'}
+                  onChange={(id) => { const item = importedModels.find((model) => model.id === id); if (item) form.setFieldValue('runtime', item.artifact_format) }}
+                  options={(sourceKind === 'imported' ? imported.map((model) => ({ value: model.id, label: `${model.name} · ${model.artifact_format.toUpperCase()}` })) : models.map((model) => ({ value: model.id, label: `${model.name} v${model.version} · ${inferenceModelStatusLabel(model.status)}` })))}
+                />
+              </Form.Item>
+              {sourceKind === 'imported' && <Button icon={<Plus size={15} />} onClick={() => setImportOpen(true)}>导入新模型</Button>}
             </div>
           </section>
+
           <section className="inference-control-section">
-            <div className="inference-control-heading"><strong>运行配置</strong><span>PT 使用 CUDA，ONNX 使用 CPU</span></div>
-            <Form.Item name="runtime" label="推理制品" rules={[{required:true}]}><Segmented block options={[{label:'PyTorch / CUDA',value:'pt'},{label:'ONNX / CPU',value:'onnx'}]} /></Form.Item>
-          </section>
-          <section className="inference-control-section">
-            <div className="inference-control-heading"><strong>推理素材</strong><span className="inference-file-summary">已选择 {sourceFiles.length} 个文件</span></div>
-            <Form.Item label={mode === 'batch' ? '上传图片（可多选）' : mode === 'video' ? '上传视频' : '上传图片'} required>
-              <AntUpload.Dragger accept={mode === 'video' ? '.mp4,.avi,.mov,.mkv,.m4v' : 'image/*,.tif,.tiff'} multiple={mode === 'batch'} maxCount={mode === 'batch' ? undefined : 1} beforeUpload={(file) => { setSourceFiles((current) => mode === 'batch' ? [...current, file] : [file]); return false }} onRemove={(file) => { setSourceFiles((current) => current.filter((item) => item.name !== file.name || item.lastModified !== file.lastModified)); return true }} fileList={sourceFiles as any} disabled={running}>
-                <p><Upload size={22} /></p><p>{mode === 'batch' ? '点击或拖拽多张图片' : mode === 'video' ? '点击或拖拽一个视频' : '点击或拖拽一张图片'}</p>
-              </AntUpload.Dragger>
-              {running && uploadProgress > 0 && uploadProgress < 100 && <Progress percent={uploadProgress} size="small" style={{ marginTop: 12 }} />}
-            </Form.Item>
-          </section>
-          <section className="inference-control-section">
+            <div className="inference-control-heading"><strong>参数</strong><span>PT 使用 CUDA，ONNX 使用 CPU</span></div>
+            <Form.Item name="runtime" label="推理制品" rules={[{ required: true }]}><Segmented block options={[{ label: 'PyTorch / CUDA', value: 'pt' }, { label: 'ONNX / CPU', value: 'onnx' }]} /></Form.Item>
             <div className="inference-confidence-heading"><div><strong>置信度阈值</strong><span>低阈值偏召回，高阈值偏精确</span></div><output className="inference-confidence-value">{Number(confidence).toFixed(2)}</output></div>
-            <Form.Item name="confidence"><Slider min={0.05} max={0.95} step={0.05} marks={{0.05:'低',0.5:'平衡',0.95:'高'}} /></Form.Item>
+            <Form.Item name="confidence"><Slider min={0.05} max={0.95} step={0.05} marks={{ 0.05: '低', 0.5: '平衡', 0.95: '高' }} /></Form.Item>
           </section>
-          <div className="inference-submit-bar"><Button block type="primary" icon={<Play size={16}/>} loading={running} disabled={sourceKind === 'imported' ? !imported.length : !models.length} onClick={() => void execute()}>开始推理</Button></div>
+
+          <section className="inference-control-section">
+            <div className="inference-control-heading"><strong>素材</strong><span className="inference-file-summary">已选择 {sourceFiles.length} 个文件</span></div>
+            <Segmented
+              block
+              className="inference-mode-switch"
+              value={mode}
+              onChange={(value) => { setMode(value as InferenceMode); setSourceFiles([]) }}
+              options={[{ value: 'image', label: '单张图片', icon: <FileImage size={15} /> }, { value: 'batch', label: '批量图片', icon: <Images size={15} /> }, { value: 'video', label: '视频文件', icon: <Video size={15} /> }]}
+            />
+            <AntUpload.Dragger
+              accept={mode === 'video' ? '.mp4,.avi,.mov,.mkv,.m4v' : 'image/*,.tif,.tiff'}
+              multiple={mode === 'batch'}
+              maxCount={mode === 'batch' ? undefined : 1}
+              beforeUpload={(file) => { setSourceFiles((current) => mode === 'batch' ? [...current, file] : [file]); return false }}
+              onRemove={(file) => { setSourceFiles((current) => current.filter((item) => item.name !== file.name || item.lastModified !== file.lastModified)); return true }}
+              fileList={sourceFiles as any}
+              disabled={running}
+            >
+              <p><Upload size={22} /></p>
+              <p>{mode === 'batch' ? '点击或拖拽多张图片' : mode === 'video' ? '点击或拖拽一个视频' : '点击或拖拽一张图片'}</p>
+            </AntUpload.Dragger>
+            {running && uploadProgress > 0 && uploadProgress < 100 && <Progress percent={uploadProgress} size="small" style={{ marginTop: 12 }} />}
+          </section>
+
+          <div className="inference-submit-bar">
+            <Button block type="primary" icon={<Play size={16} />} loading={running} disabled={sourceKind === 'imported' ? !imported.length : !models.length} onClick={() => void execute()}>开始推理</Button>
+          </div>
         </Form>
       </div>
+
       <div className="platform-panel inference-preview">
-        <div className="platform-panel-heading"><div><h3>结果预览</h3><p>检测明细与标注媒体来自独立推理 Runner</p></div>{run && <span><Tag color={run.status === 'completed' ? 'green' : ['queued','running'].includes(run.status) ? 'blue' : 'red'}>{run.status}</Tag>{['queued','running'].includes(run.status) && <Button danger size="small" icon={<Square size={13}/>} onClick={()=>void cancel(run)}>取消</Button>}</span>}</div>
-        {running || (run && ['queued','running'].includes(run.status)) ? <Spin tip="后台推理中，可离开页面后从历史恢复"><div style={{height:240}} /></Spin> : !run ? <Empty image={<FileImage size={52}/>} description="提交推理后在此查看真实结果" /> : run.status !== 'completed' ? <Alert type="error" showIcon message={`推理${run.status}`} description="请检查输入路径、模型制品和 Runner 日志。" /> : <InferenceResultViewer run={run} showStructuredMasks={showStructuredMasks} onStructuredMasksChange={setShowStructuredMasks} />}
+        <div className="platform-panel-heading">
+          <div><h3>结果预览</h3><p>检测明细与标注媒体来自独立推理 Runner</p></div>
+          {run && <span className="inference-preview-status">
+            <Tag color={statusColors[run.status] ?? 'default'}>{inferenceStatusLabel(run.status)}</Tag>
+            {['queued', 'running'].includes(run.status) && <Button danger size="small" icon={<Square size={13} />} onClick={() => void cancel(run)}>取消</Button>}
+          </span>}
+        </div>
+        {running || (run && ['queued', 'running'].includes(run.status))
+          ? <Spin tip="后台推理中，可离开页面后从历史恢复"><div style={{ height: 240 }} /></Spin>
+          : !run
+            ? <Empty image={<FileImage size={52} />} description="提交推理后在此查看真实结果" />
+            : run.status !== 'completed'
+              ? <Alert type="error" showIcon message={`推理${inferenceStatusLabel(run.status)}`} description="请检查输入路径、模型制品和 Runner 日志。" />
+              : detailLoading
+                ? <Spin tip="正在加载推理结果…"><div style={{ height: 240 }} /></Spin>
+                : detailError
+                  ? <Alert type="error" showIcon message="推理结果加载失败" description={detailError} action={<Button size="small" onClick={() => void openRun(run)}>重试</Button>} />
+                  : <InferenceResultViewer run={run} showStructuredMasks={showStructuredMasks} onStructuredMasksChange={setShowStructuredMasks} />}
       </div>
     </section>
+
+    {historyPanel}
+
     <Modal className="inference-import-modal" title="导入新模型" open={importOpen} okText="上传并纳入测试" cancelText="取消" confirmLoading={importing} okButtonProps={{ disabled: !modelFile }} onOk={() => void importModel()} onCancel={() => { if (!importing) setImportOpen(false) }} destroyOnHidden>
       <p className="inference-import-hint">导入当前 {task.toUpperCase()} 任务使用的 .pt 或 .onnx 模型。导入成功后将自动选中。</p>
       <Form form={importForm} layout="vertical" preserve={false}>
         <Form.Item name="name" label="模型名称" rules={[{ required: true, whitespace: true, message: '请输入模型名称' }]}><Input placeholder="例如：机场设备分割 v2" /></Form.Item>
-        <Form.Item label="模型文件" required><AntUpload accept=".pt,.onnx" maxCount={1} beforeUpload={(file) => { setModelFile(file); return false }} onRemove={() => { setModelFile(undefined); return true }} fileList={modelFile ? [modelFile as any] : []}><Button icon={<Upload size={15}/>}>选择 .pt / .onnx</Button></AntUpload></Form.Item>
+        <Form.Item label="模型文件" required><AntUpload accept=".pt,.onnx" maxCount={1} beforeUpload={(file) => { setModelFile(file); return false }} onRemove={() => { setModelFile(undefined); return true }} fileList={modelFile ? [modelFile as any] : []}><Button icon={<Upload size={15} />}>选择 .pt / .onnx</Button></AntUpload></Form.Item>
       </Form>
     </Modal>
-    <section className="platform-panel"><div className="platform-panel-heading"><div><h3>推理历史</h3><p>已持久化的图片、批量图片和视频推理记录</p></div></div><List dataSource={history} locale={{ emptyText: '暂无推理历史' }} renderItem={(item)=><List.Item actions={[<Button key="open" type="link" onClick={()=>setRun(item)}>查看</Button>,...(['queued','running'].includes(item.status)?[<Button key="cancel" danger type="link" onClick={()=>void cancel(item)}>取消</Button>]:[<Tooltip key="delete-record" title="保留输出文件"><Button danger type="text" icon={<Trash2 size={14}/>} onClick={()=>deleteHistory(item,false)} /></Tooltip>,<Tooltip key="delete-files" title="删除记录与输出"><Button danger type="text" icon={<Trash2 size={14}/>} onClick={()=>deleteHistory(item,true)} /></Tooltip>])]}><List.Item.Meta title={`${item.mode.toUpperCase()} · ${item.runtime.toUpperCase()}`} description={`${item.id} · ${new Date(item.createdAt).toLocaleString('zh-CN')}`} /><Tag color={item.status==='completed'?'green':['queued','running'].includes(item.status)?'blue':'red'}>{item.status}</Tag></List.Item>} /></section>
   </div>
 }

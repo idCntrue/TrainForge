@@ -106,6 +106,115 @@ def _assert_no_training_side_effects(app, storage: Path) -> None:
     assert not (storage / "training-runs").exists()
 
 
+def test_training_runs_page_reports_counts_and_paging(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation")
+    repository = app.state.training_repository
+    spec = TrainingRunSpec(
+        name="page run",
+        task_type="detect",
+        dataset_release_id="dataset-lights-1.0.0",
+        base_model="yolo11n.pt",
+        epochs=1,
+        batch=1,
+        image_size=320,
+        device="cpu",
+    )
+    for index in range(3):
+        repository.create(spec, run_id=f"run-{index}")
+    # These runs were inserted straight into the registry, so no executor process
+    # owns them; a real refresh would (correctly) mark the "running" one
+    # interrupted on the next page read and hide the ordering this test covers.
+    app.state.training_executor.refresh = lambda run_id: repository.get_required(run_id)
+
+    with TestClient(app) as client:
+        # Start-up recovery marks stale runs interrupted, so set live states after it runs.
+        repository.transition("run-0", "running")
+        repository.transition("run-1", "cancelled")
+        body = client.get("/api/training-runs/page?limit=1").json()
+        assert body["total"] == 3
+        assert [item["id"] for item in body["items"]] == ["run-0"]
+        assert body["counts"] == {
+            "all": 3,
+            "active": 2,
+            "done": 0,
+            "problem": 1,
+            "training": 1,
+            "queued": 1,
+        }
+        assert body["latest_completed"] is None
+
+        problem = client.get("/api/training-runs/page?group=problem").json()
+        assert problem["total"] == 1
+        assert [item["id"] for item in problem["items"]] == ["run-1"]
+        assert problem["offset"] == 0
+
+
+def test_note_endpoint_edits_and_clears_a_finished_run_note(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation")
+    repository = app.state.training_repository
+    spec = TrainingRunSpec(
+        name="note run",
+        task_type="detect",
+        dataset_release_id="dataset-lights-1.0.0",
+        base_model="yolo11n.pt",
+        epochs=1,
+        batch=1,
+        image_size=320,
+        device="cpu",
+    )
+    repository.create(spec, run_id="run-note")
+
+    with TestClient(app) as client:
+        # Notes exist for finished runs, so make it terminal before editing.
+        repository.transition("run-note", "running")
+        repository.transition("run-note", "evaluating")
+        repository.transition("run-note", "exporting")
+        repository.transition("run-note", "verifying")
+        repository.transition("run-note", "completed")
+
+        created = client.patch("/api/training-runs/run-note/note", json={"note": " 验证集最好的一版 "})
+        assert created.status_code == 200
+        assert created.json()["note"] == "验证集最好的一版"
+        assert client.get("/api/training-runs/run-note").json()["note"] == "验证集最好的一版"
+        assert [item["id"] for item in client.get("/api/training-runs/page?search=最好的一版").json()["items"]] == ["run-note"]
+
+        assert client.patch("/api/training-runs/run-note/note", json={"note": "  "}).status_code == 200
+        assert client.get("/api/training-runs/run-note").json()["note"] is None
+
+        too_long = client.patch("/api/training-runs/run-note/note", json={"note": "x" * 2001})
+        assert too_long.status_code == 422
+        missing = client.patch("/api/training-runs/nope/note", json={"note": "x"})
+        assert missing.status_code == 404
+
+
+def test_training_run_response_never_exceeds_requested_epochs(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation")
+    repository = app.state.training_repository
+    spec = TrainingRunSpec(
+        name="epoch clamp",
+        task_type="detect",
+        dataset_release_id="dataset-lights-1.0.0",
+        base_model="yolo11n.pt",
+        epochs=5,
+        batch=1,
+        image_size=320,
+        device="cpu",
+    )
+    repository.create(spec, run_id="run-epoch")
+
+    with TestClient(app) as client:
+        repository.transition("run-epoch", "running")
+        repository.update_runtime("run-epoch", epoch=6, total_epochs=5)
+
+        body = client.get("/api/training-runs/run-epoch").json()
+
+        assert body["epochs"] == 5
+        assert body["epoch"] == 5
+
+
 def test_rejects_unsafe_cpu_parameters_before_creating_run(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     _add_segment_release(storage)

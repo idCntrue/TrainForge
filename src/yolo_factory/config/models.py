@@ -20,6 +20,7 @@ class TaskConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task_id: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    display_name: str | None = None
     task_type: Literal["detect", "segment"]
     classes: list[str] = Field(min_length=1)
     class_display_names: dict[str, str] = Field(default_factory=dict)

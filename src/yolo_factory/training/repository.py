@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from collections.abc import Sequence
+
+from sqlalchemy import case, func, or_, select
 
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import ModelVersionRecord, TrainingRunRecord
@@ -64,6 +66,7 @@ class TrainingRunRepository:
                     "close_mosaic": spec.close_mosaic,
                     "augment_profile": spec.augment_profile,
                     "augmentation": spec.augmentation,
+                    "lr0": spec.lr0,
                 },
                 sort_keys=True,
             ),
@@ -107,6 +110,93 @@ class TrainingRunRepository:
             statement = statement.limit(limit)
         with session_scope(self._registry) as session:
             return [_to_domain(record) for record in session.scalars(statement)]
+
+    @staticmethod
+    def _page_filters(
+        *,
+        task_type: str | None,
+        statuses: Sequence[str] | None,
+        search: str | None,
+    ) -> list:
+        conditions = []
+        if task_type is not None:
+            conditions.append(TrainingRunRecord.task_type == task_type)
+        if statuses is not None:
+            conditions.append(TrainingRunRecord.status.in_(tuple(statuses)))
+        if search and search.strip():
+            # Escape LIKE wildcards so a name containing % or _ is matched literally.
+            escaped = (
+                search.strip()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            # The operator's own words are often only in the note ("最终采用这份"),
+            # so search both fields instead of forcing them to remember the run name.
+            conditions.append(or_(
+                TrainingRunRecord.name.ilike(f"%{escaped}%", escape="\\"),
+                TrainingRunRecord.note.ilike(f"%{escaped}%", escape="\\"),
+            ))
+        return conditions
+
+    def count_page(
+        self,
+        *,
+        task_type: str | None = None,
+        statuses: Sequence[str] | None = None,
+        search: str | None = None,
+    ) -> int:
+        """How many runs match the page filters, ignoring pagination."""
+        statement = select(func.count()).select_from(TrainingRunRecord)
+        for condition in self._page_filters(task_type=task_type, statuses=statuses, search=search):
+            statement = statement.where(condition)
+        with session_scope(self._registry) as session:
+            return int(session.execute(statement).scalar_one())
+
+    def list_page(
+        self,
+        *,
+        task_type: str | None = None,
+        statuses: Sequence[str] | None = None,
+        search: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> list[TrainingRun]:
+        """One page of runs, active ones first, then newest first."""
+        statement = select(TrainingRunRecord)
+        for condition in self._page_filters(task_type=task_type, statuses=statuses, search=search):
+            statement = statement.where(condition)
+        status_rank = case(
+            {"running": 0, "evaluating": 1, "exporting": 2, "verifying": 3, "queued": 4},
+            value=TrainingRunRecord.status,
+            else_=9,
+        )
+        statement = statement.order_by(
+            status_rank,
+            TrainingRunRecord.created_at.desc(),
+            TrainingRunRecord.id.desc(),
+        ).offset(offset).limit(limit)
+        with session_scope(self._registry) as session:
+            return [_to_domain(record) for record in session.scalars(statement)]
+
+    def status_counts(self, *, task_type: str | None = None) -> dict[str, int]:
+        statement = select(TrainingRunRecord.status, func.count()).group_by(TrainingRunRecord.status)
+        if task_type is not None:
+            statement = statement.where(TrainingRunRecord.task_type == task_type)
+        with session_scope(self._registry) as session:
+            return {status: int(count) for status, count in session.execute(statement)}
+
+    def latest_completed(self, *, task_type: str | None = None) -> TrainingRun | None:
+        statement = select(TrainingRunRecord).where(TrainingRunRecord.status == "completed")
+        if task_type is not None:
+            statement = statement.where(TrainingRunRecord.task_type == task_type)
+        statement = statement.order_by(
+            TrainingRunRecord.created_at.desc(),
+            TrainingRunRecord.id.desc(),
+        ).limit(1)
+        with session_scope(self._registry) as session:
+            record = session.scalars(statement).first()
+            return _to_domain(record) if record is not None else None
 
     def find_retry(self, source_run_id: str, request_id: str) -> TrainingRun | None:
         return next((
@@ -174,6 +264,20 @@ class TrainingRunRepository:
                 record.config_json = json.dumps(config, sort_keys=True)
         return self.get_required(run_id)
 
+    def update_note(self, run_id: str, note: str | None) -> TrainingRun:
+        """Set or clear the operator's remark, whatever the run status is.
+
+        Notes are written after a run finishes, so unlike ``transition`` this
+        deliberately ignores run state; an empty string clears the note.
+        """
+        with session_scope(self._registry) as session:
+            record = session.get(TrainingRunRecord, run_id)
+            if record is None:
+                raise KeyError(run_id)
+            cleaned = note.strip() if note is not None else None
+            record.note = cleaned or None
+        return self.get_required(run_id)
+
     def transition(
         self,
         run_id: str,
@@ -231,6 +335,12 @@ class TrainingRunRepository:
 def _to_domain(record: TrainingRunRecord) -> TrainingRun:
     config = json.loads(record.config_json)
     runtime = config.get("_runtime", {})
+    # Runs finished before the adapter fix stored one epoch past the requested
+    # count (289/288); clamp on read so every consumer sees a sane value.
+    epoch = runtime.get("epoch")
+    requested_epochs = config.get("epochs")
+    if epoch is not None and requested_epochs and epoch > requested_epochs:
+        epoch = requested_epochs
     return TrainingRun(
         id=record.id,
         spec=TrainingRunSpec(
@@ -254,6 +364,7 @@ def _to_domain(record: TrainingRunRecord) -> TrainingRun:
             close_mosaic=config.get("close_mosaic", 10),
             augment_profile=config.get("augment_profile", "standard"),
             augmentation=config.get("augmentation", {}),
+            lr0=config.get("lr0"),
         ),
         status=record.status,
         progress=record.progress,
@@ -267,8 +378,9 @@ def _to_domain(record: TrainingRunRecord) -> TrainingRun:
         finished_at=record.finished_at,
         exit_code=record.exit_code,
         cancel_requested_at=record.cancel_requested_at,
-        epoch=runtime.get("epoch"),
+        epoch=epoch,
         total_epochs=runtime.get("total_epochs"),
         metrics=runtime.get("metrics", {}),
         artifacts=runtime.get("artifacts", {}),
+        note=record.note,
     )

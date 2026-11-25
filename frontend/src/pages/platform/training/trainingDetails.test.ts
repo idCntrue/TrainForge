@@ -15,6 +15,11 @@ describe('training detail presentation', () => {
     expect(artifactLabel('confusion_matrix')).toBe('混淆矩阵')
   })
 
+  it('never reports more epochs than requested', () => {
+    expect(epochProgressText('completed', 289, 288)).toBe('288 / 288')
+    expect(epochProgressText('failed', 251, 250)).toBe('250 / 250')
+  })
+
   it('does not show completed early-stopped runs as still calculating', () => {
     expect(epochProgressText('completed', 74, 150)).toBe('74 / 150（已提前停止）')
     expect(timingText('completed', null, 'epoch')).toBe('--')

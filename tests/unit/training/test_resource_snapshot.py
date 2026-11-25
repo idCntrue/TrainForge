@@ -67,3 +67,22 @@ def test_training_snapshot_keeps_linux_cgroup_behavior(tmp_path: Path) -> None:
 
     assert snapshot["cgroup_memory_limit_bytes"] == 10737418240
     assert "windows_available_commit_bytes" not in snapshot
+
+
+def test_memory_trend_identifies_training_backend_and_largest_process():
+    from yolo_factory.training.resource_snapshot import build_process_memory_trend
+    result = build_process_memory_trend(
+        [("python.exe", 10, 100), ("python.exe", 20, 200), ("other.exe", 30, 500)],
+        training_pid=10, backend_pid=20,
+    )
+    assert result["training_private_bytes"] == 100
+    assert result["backend_private_bytes"] == 200
+    assert result["largest_process"] == {"name": "other.exe", "pid": 30, "private_bytes": 500}
+
+
+def test_memory_trend_missing_process_is_unknown():
+    from yolo_factory.training.resource_snapshot import build_process_memory_trend
+    result = build_process_memory_trend([], training_pid=10, backend_pid=20)
+    assert result["training_private_bytes"] is None
+    assert result["backend_private_bytes"] is None
+    assert result["largest_process"] is None

@@ -1,0 +1,145 @@
+[
+  {
+    "url": "https://www.nvidia.cn/geforce/graphics-cards/50-series/rtx-5070-family/",
+    "status": 200,
+    "hits": [
+      "FLOPS 加速频率 (GHz) 2.45 2.51 基础频率 (GHz) 2.3 2.33 显存规格： 标准显存配置 16 GB GDDR7 12 GB GDDR7 显存位宽 256 位 192 位 技术支持： NVIDIA 架构 Blackwell Blackwell 支持光线追踪 是 是 支持 NVIDIA DLSS DLSS 4 超分辨率 ",
+      "区的合作伙伴： 华硕、七彩虹、耕升、影驰、技嘉、映众、 微星、索泰、万丽、铭瑄、盈通。 © 2026 NVIDIA Corporation. NVIDIA、NVIDIA 徽标、GeForce、GeForce RTX 和 G-SYNC 均为 NVIDIA Corporation 在美国和其他国家/地区的注册商标和/或商标。其他所有商标和版权均为其",
+      ". NVIDIA、NVIDIA 徽标、GeForce、GeForce RTX 和 G-SYNC 均为 NVIDIA Corporation 在美国和其他国家/地区的注册商标和/或商标。其他所有商标和版权均为其各自所有者的资产。 GeForce RTX 5070 系列 GeForce RTX 5070 Ti GeForce RTX 5070 GP"
+    ]
+  },
+  {
+    "url": "https://www.nvidia.cn/geforce/graphics-cards/50-series/rtx-5090-d-v2/",
+    "status": 200,
+    "hits": [
+      " &nbsp; 加速频率 (GHz) 2.41 &nbsp; 基础频率 (GHz) 2.01 显存规格： 标准显存配置 24 GB GDDR7 &nbsp; 显存位宽 384 位 技术支持： NVIDIA 架构 Blackwell &nbsp; 支持光线追踪 是 &nbsp; 支持 NVIDIA DLSS DLSS 4 超分辨率 DLAA 光线重建",
+      "eForce 显卡 因制造商而异 温度和功率规格： 最高 GPU 温度 (℃) 90 &nbsp; 显卡总功耗 (W) 575 &nbsp; 要求的系统功率 (W) (5) 1000 &nbsp; 辅助电源接口 4 x PCIe 8-pin 转接线 (附赠适配器) 或 1 根支持 600W 及更大额定功率的第 5 代 PCIe 接口电源线。 1",
+      "在中国大陆地区的合作伙伴： 华硕、七彩虹、耕升、影驰、技嘉、映众、 微星、索泰、万丽。 © 2026 NVIDIA Corporation. NVIDIA、NVIDIA 徽标、GeForce、GeForce RTX 和 G-SYNC 均为 NVIDIA Corporation 在美国和其他国家/地区的注册商标和/或商标。其他所有商标和版权均为其",
+      ". NVIDIA、NVIDIA 徽标、GeForce、GeForce RTX 和 G-SYNC 均为 NVIDIA Corporation 在美国和其他国家/地区的注册商标和/或商标。其他所有商标和版权均为其各自所有者的资产。 GeForce RTX 5090 D v2 GPU 引擎规格： NVIDIA CUDA® 核心数量 21760 &nb"
+    ]
+  },
+  {
+    "url": "https://www.nvidia.com/en-us/design-visualization/rtx-pro-6000/",
+    "error": "HTTP Error 404: Not Found"
+  },
+  {
+    "url": "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html",
+    "status": 200,
+    "hits": [
+      "Your Privacy Choices | Terms of Service | Accessibility | Corporate Policies | Product Security | Contact Copyright © 2020-2026, NVIDIA Corporation. ",
+      " Product Security | Contact Copyright © 2020-2026, NVIDIA Corporation. "
+    ]
+  },
+  {
+    "url": "https://help.aliyun.com/zh/oss/product-overview/billing-overview",
+    "status": 200,
+    "hits": [
+      "制 MD 格式 产品详情 我的收藏 对象存储 OSS 按实际使用量付费 。 将数据存储到 OSS 后，会按存储时长产生 存储费用 ；每次上传、下载或访问数据产生 请求费用 ；通过公网分发数据则会产生 外网流出流量费用 。此外，启用 CDN 加速、图片处理、传输加速、DDoS 防护等增值服务，会产生对应的 增值计费项 。 如果业务的访问模式稳定，具",
+      " 计费项 OSS 的计费项包含以下类型： 基础计费项：大多数用户使用 OSS 过程中都会产生的费用，包括存储数据产生的 存储费用 、从 OSS 下载文件或通过 CDN 分发文件产生的 流量费用 、以及对数据的每一次读写请求产生的 请求费用 。 增值计费项：少数用户使用 OSS 过程中，主动开通并使用增值服务产生的费用。增值服务旨在提高数据处理效率",
+      " OSS 后，会按存储时长产生 存储费用 ；每次上传、下载或访问数据产生 请求费用 ；通过公网分发数据则会产生 外网流出流量费用 。此外，启用 CDN 加速、图片处理、传输加速、DDoS 防护等增值服务，会产生对应的 增值计费项 。 如果业务的访问模式稳定，具备可预期的存储量、请求量和外网流出流量，建议根据账单中的具体计费项购买资源包进行抵扣",
+      "速、DDoS 防护等增值服务，会产生对应的 增值计费项 。 如果业务的访问模式稳定，具备可预期的存储量、请求量和外网流出流量，建议根据账单中的具体计费项购买资源包进行抵扣，以降低成本。 资源包必须与计费项精准对应 （如下行流量包仅能抵扣外网流出流量费用），买错将导致无法抵扣。 计费单价 关于 OSS 的定价详情，请参见 OSS 产品定价 。 "
+    ]
+  },
+  {
+    "url": "https://github.com/minio/minio",
+    "status": 200,
+    "hits": [
+      "ormance, S3 compatible object store, open sourced under GNU AGPLv3 license. · GitHub Skip to content Navigation Menu Sign in Appearance settings Platform AI CODE CREATION Git",
+      "ormance, S3 compatible object store, open sourced under GNU AGPLv3 license. Topics amazon-s3 cloud cloudnative cloudstorage go k8s kubernetes multi-cloud multi-cloud-kubernet",
+      "ur session. Dismiss alert {{ message }} This repository was archived by the owner on Apr 25, 2026. It is now read-only. minio minio Repository navigation Code Issues 44 ( 44 ) Pu"
+    ]
+  },
+  {
+    "url": "https://docs.ultralytics.com/modes/train/",
+    "error": "HTTP Error 308: Permanent Redirect"
+  },
+  {
+    "url": "https://www.nvidia.com/en-us/data-center/l40s/",
+    "status": 200,
+    "hits": [
+      "PU Architecture NVIDIA Ada Lovelace architecture GPU Memory 48GB GDDR6 with ECC Memory Bandwidth 864GB/s Interconnect Interface PCIe Gen4 x16: 64GB/s bidirectional NVIDIA Ada",
+      "logies NVLink and NVLink Switch High-speed interconnect for multi-GPU communication and large AI models NVLink Fusion Semi-custom AI infrastructure with industry-proven AI scale-u",
+      "logies NVLink and NVLink Switch High-speed interconnect for multi-GPU communication and large AI models NVLink Fusion Semi-custom AI infrastructure with industry-proven AI scale-u",
+      " LPX Fast inference with full intelligence at scale DGX SuperPOD Full-stack blueprint for gigascale AI infrastructure GB300 NVL72 GB300 NVL72 rack-scale system built for the",
+      " LPX Fast inference with full intelligence at scale DGX SuperPOD Full-stack blueprint for gigascale AI infrastructure GB300 NVL72 GB300 NVL72 rack-scale system built for the",
+      "center platform for enterprise AI and industrial AI RTX PRO 6000 Blackwell RTX PRO 6000 specs for professional AI, graphics, and visual computing tasks DGX BasePOD Reference ",
+      "erprise AI and industrial AI RTX PRO 6000 Blackwell RTX PRO 6000 specs for professional AI, graphics, and visual computing tasks DGX BasePOD Reference architecture for buildi"
+    ]
+  },
+  {
+    "url": "https://help.aliyun.com/zh/oss/user-guide/cross-region-replication-1",
+    "status": 200,
+    "hits": [
+      " 404错误页-阿里云帮助中心 大模型 产品 解决方案 权益 定价 AI 应用市场 伙伴 服务 了解阿里云 查看 &quot;&quot; 全部搜索结果 AI 助理 文档 备案 控制台 为什么选择阿里云 什么是云计算 全球基础设施 技术领先 稳定可靠 安全合规 分析师报告 大模型 大模型服务平台 千问大模型 模型市场 产品和定价 全部产品 免费试用 产品动态 产品定价 配置报价器 云上成本管理 技术内容 技术解决方案 帮助文档 开发者社区 天池大赛 阿里云认证 权益 免费试用"
+    ]
+  },
+  {
+    "url": "https://docs.pytorch.org/audio/stable/pipelines.html",
+    "status": 200,
+    "hits": [
+      "e of performing both streaming and non-streaming inference. wav2vec 2.0 / HuBERT / WavLM - SSL ¶ Interface ¶ Wav2Vec2Bundle instantiates models that generate acoustic features t",
+      "inference. wav2vec 2.0 / HuBERT / WavLM - SSL ¶ Interface ¶ Wav2Vec2Bundle instantiates models that generate acoustic features that can be used for downstream inference and fine"
+    ]
+  },
+  {
+    "url": "https://www.nvidia.com/en-us/products/workstations/rtx-pro/6000-blackwell/",
+    "error": "HTTP Error 404: Not Found"
+  },
+  {
+    "url": "https://www.nvidia.com/en-us/products/workstations/rtx-pro/6000-blackwell-workstation-edition/",
+    "error": "HTTP Error 404: Not Found"
+  },
+  {
+    "url": "https://api.github.com/repos/minio/minio",
+    "error": "HTTP Error 403: rate limit exceeded"
+  },
+  {
+    "url": "https://docs.ultralytics.com/modes/train",
+    "status": 200,
+    "hits": [
+      "official PyTorch wheels for torch&gt;=2.4 . Ultralytics launches DDP through torch.distributed.run , whose rendezvous step builds a TCPStore that has defaulted to the libuv backend since PyTorch 2.4",
+      "bjects cannot be automatically serialized and transferred to the DDP subprocesses. In this case, you must launch your script directly with torch.distributed.run : python -m torch.distributed.run --n",
+      " . See the Datasets overview for supported formats and datasets. Multi-GPU Support: Scale your training efforts seamlessly across multiple GPUs to expedite the process. Hyperparameter Configuration: The o",
+      " model.train(data=&quot;coco8.yaml&quot;, epochs=100, imgsz=640) Multi-GPU Training # Multi-GPU training allows for more efficient utilization of available hardware resources by distributing the training ",
+      "tion of past gradients in the current update. weight_decay float 0.0005 L2 regularization term, penalizing large weights to prevent overfitting. warmup_epochs float 3.0 Number of epochs for learning r",
+      "only on certain classes during training. rect bool False Enables minimum padding strategy—images in a batch are minimally padded to reach a common size, with the longest side equal to imgsz . Can improv",
+      "actor for SGD or beta1 for Adam optimizers , influencing the incorporation of past gradients in the current update. weight_decay float 0.0005 L2 regularization term, penalizing large weights to prev",
+      "ralize better to unseen data. The following table outlines the purpose and effect of each augmentation argument: Argument Type Default Supported Tasks Range Description hsv_h float 0.015 detect , se"
+    ]
+  },
+  {
+    "url": "https://help.aliyun.com/zh/oss/product-overview/storage-fees",
+    "status": 200,
+    "hits": [
+      "×每小时单价 。因此当您需要计算实际存储费用时，需要先将存储费用的单价转换为 元/GB/小时 。例如标准型（本地冗余存储）单价为 0.12 元/GB/月 ，则按小时计费的单价约为 0.000167 元/GB/小时（0.12÷30÷24） 。 计费项 已存储时长容量费用 当文件存储在 OSS Bucket 时，OSS 将结合您的文件存储类型、 存储冗余类型 、存储大小以及存储时长收取存储容量费用。",
+      "B/小时 。例如标准型（本地冗余存储）单价为 0.12 元/GB/月 ，则按小时计费的单价约为 0.000167 元/GB/小时（0.12÷30÷24） 。 计费项 已存储时长容量费用 当文件存储在 OSS Bucket 时，OSS 将结合您的文件存储类型、 存储冗余类型 、存储大小以及存储时长收取存储容量费用。 不足规定时长容量费用 部分存储类型有最低存储时长的要求。其中，低频访问最低存储时长",
+      "要先将存储费用的单价转换为 元/GB/小时 。例如标准型（本地冗余存储）单价为 0.12 元/GB/月 ，则按小时计费的单价约为 0.000167 元/GB/小时（0.12÷30÷24） 。 计费项 已存储时长容量费用 当文件存储在 OSS Bucket 时，OSS 将结合您的文件存储类型、 存储冗余类型 、存储大小以及存储时长收取存储容量费用。 不足规定时长容量费用 部分存储类型有最低存储时长的",
+      "本文仅说明相关计费项及付费方式。有关计费项的定价详情，请参见 OSS 产品定价 。 OSS 产品定价中明确了存储费用的单价为 元/GB/月 ，但账单中的计费项按小时计费，计算方法为 实际资源使用量×每小时单价 。因此当您需要计算实际存储费用时，需要先将存储费用的单价转换为 元/GB/小时 。例如标准型（本地冗余存储）单价为 0.12 元/GB/月 ，则按小时计费的单价约为 0.000167 元",
+      "中的计费项按小时计费，计算方法为 实际资源使用量×每小时单价 。因此当您需要计算实际存储费用时，需要先将存储费用的单价转换为 元/GB/小时 。例如标准型（本地冗余存储）单价为 0.12 元/GB/月 ，则按小时计费的单价约为 0.000167 元/GB/小时（0.12÷30÷24） 。 计费项 已存储时长容量费用 当文件存储在 OSS Bucket 时，OSS 将结合您的文件存储类型、 存储",
+      "本文仅说明相关计费项及付费方式。有关计费项的定价详情，请参见 OSS 产品定价 。 OSS 产品定价中明确了存储费用的单价为 元/GB/月 ，但账单中的计费项按小时计费，计算方法为 实际资源使用量×每小时单价 。因此当您需要计算实际存储费用时，需要先将存储费用的单价转换为 元/GB/小时 。例如标准型（本地冗余存储）单价为 0.12 元/GB/月 ，则按小时计费的单价约为 0.000167 元/",
+      "。因此当您需要计算实际存储费用时，需要先将存储费用的单价转换为 元/GB/小时 。例如标准型（本地冗余存储）单价为 0.12 元/GB/月 ，则按小时计费的单价约为 0.000167 元/GB/小时（0.12÷30÷24） 。 计费项 已存储时长容量费用 当文件存储在 OSS Bucket 时，OSS 将结合您的文件存储类型、 存储冗余类型 、存储大小以及存储时长收取存储容量费用。 不足规定时长",
+      "巴国际交易市场 1688 阿里妈妈 飞猪 阿里云计算 万网 高德 UC 友盟 优酷 钉钉 支付宝 达摩院 淘宝海外 阿里云盘 © 2009-现在 Aliyun.com 版权所有 增值电信业务经营许可证： 浙B2-20080101 域名注册服务机构许可： 浙D3-20210002 浙公网安备 33010602009975号 浙B2-20080101-4 ",
+      " 钉钉 支付宝 达摩院 淘宝海外 阿里云盘 © 2009-现在 Aliyun.com 版权所有 增值电信业务经营许可证： 浙B2-20080101 域名注册服务机构许可： 浙D3-20210002 浙公网安备 33010602009975号 浙B2-20080101-4 "
+    ]
+  },
+  {
+    "url": "https://help.aliyun.com/zh/oss/user-guide/overview-23",
+    "status": 200,
+    "hits": [
+      "巴国际交易市场 1688 阿里妈妈 飞猪 阿里云计算 万网 高德 UC 友盟 优酷 钉钉 支付宝 达摩院 淘宝海外 阿里云盘 © 2009-现在 Aliyun.com 版权所有 增值电信业务经营许可证： 浙B2-20080101 域名注册服务机构许可： 浙D3-20210002 浙公网安备 33010602009975号 浙B2-20080101-4 ",
+      " 钉钉 支付宝 达摩院 淘宝海外 阿里云盘 © 2009-现在 Aliyun.com 版权所有 增值电信业务经营许可证： 浙B2-20080101 域名注册服务机构许可： 浙D3-20210002 浙公网安备 33010602009975号 浙B2-20080101-4 "
+    ]
+  },
+  {
+    "url": "https://github.com/fengzhizi715/YoloWebAgentStarter/raw/refs/heads/main/README.md",
+    "status": 200,
+    "hits": [
+      "- 训练页可选择 CPU、MPS、单张 CUDA GPU 或多张 CUDA GPU；本地多 GPU 使用 Ultralytics DDP。 - 提供本地后端运行日志页，支持尾部行数、级别和内容筛选；语言偏好保存在浏览器本地。 - 训练结果只以受管的 `best.pt`、`last.pt` 和静态 FP32 ONNX 产物形式进入模型库。 - 对受管 PT 后台运行上游同款 Ultralytic",
+      "t COCO ZIP 导入与导出 | | 训练 | 本地 FIFO 队列、CPU/MPS/CUDA 单 GPU 或本地多 GPU DDP、日志、进度、停止控制、恢复中断任务或从受管 `last.pt` 创建继续训练任务、指标摘要/趋势、配置快照和 best/last checkpoint | | 设置与日志 | SAM 设置、Agent LLM 配置与连接测试、语言设置、本地运行日志查看与筛选",
+      "X 产物形式进入模型库。 - 对受管 PT 后台运行上游同款 Ultralytics `val`，保存原生指标、日志、图表和最多 200 个可审阅错误样本。 - 从数据集卡片启动本地自动标注任务：默认跳过已有标注的图片，选择匹配的受管 PT、显式确认类别映射、调整置信度/IoU、可选清理旧标注，实时查看进度并取消；训练与自动标注在本机互斥执行，结果保留为 `auto` 来源，必须人工审核后再训",
+      "选 | | 评估 | 后台原生 YOLO `val`、持久化 split、任务状态与恢复、日志、混淆矩阵、可用 PR 曲线和最多 200 个错误样本；segment 分别保留 box/mask 指标与曲线 | | 模型 | 训练产物的受管 PT 下载、持久化图片快速测试、同数据集模型比较、可审阅预标注、自动标注任务/日志、去重 FP32 ONNX 导出 | | 数据质量 | 标注覆盖率、类别分",
+      "# YoloWebAgentStarter [English README](README.en.md) YoloWebAgent 的社区版，面向本地单用户的 YOLO 数据集工作台：完成图片/视频帧导入、人工标注、数据校验、YOLO/COCO 交换、本地训练、原生 YOLO 评估和受管",
+      "# YoloWebAgentStarter [English README](README.en.md) YoloWebAgent 的社区版，面向本地单用户的 YOLO 数据集工作台：完成图片/视频帧导入、人工标注、数据校验、YOLO/COCO 交换、本地训练、原生 YOLO 评估和受管模型产物的一条轻量闭环，并提供基于工具证据的智能助手。 ```text 图片 → 数据集 → 标注 →"
+    ]
+  }
+]

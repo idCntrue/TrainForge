@@ -1,6 +1,6 @@
-import type { DashboardSummary, InferenceRunApiResponse, ModelVersionApiResponse, TrainingRunApiResponse } from '../api'
+import type { DashboardSummary, InferenceRunApiResponse, ModelVersionApiResponse, TrainingRunApiResponse, WorkspaceOverview } from '../api'
 import { mapTrainingRun } from './apiTrainingRepository'
-import type { CreateInferenceRunInput, InferenceRun, ModelArtifact, ModelFilters, PlatformRepository } from './types'
+import type { CreateInferenceRunInput, DashboardData, InferenceRun, ModelArtifact, ModelFilters, PlatformRepository } from './types'
 import { gateDefinition } from '../pages/platform/modelGateDiagnostics'
 
 export interface PlatformApiClient {
@@ -42,8 +42,21 @@ export function mapModel(model: ModelVersionApiResponse): ModelArtifact {
 export function mapInference(run: InferenceRunApiResponse): InferenceRun {
   const media = run.result?.media ?? []
   const items = run.result?.items ?? []
-  const results = run.mode === 'video' && items.length
-    ? [{ sourceName: run.sources[0], detections: items.reduce((sum, item) => sum + item.detections.length, 0), detectionItems: [], durationMs: items.reduce((sum, item) => sum + (item.speed?.inference ?? 0), 0) / items.length, summary: `${items.length} 帧，${items.reduce((sum, item) => sum + item.detections.length, 0)} 个目标`, mediaPath: media[0] }]
+  // 视频结果的逐帧明细可以不下发，只给汇总：帧数 / 目标数 / 平均单帧耗时
+  const truncated = run.result?.items_truncated ? {
+    itemCount: run.result.item_count ?? 0,
+    detectionCount: run.result.detection_count ?? 0,
+    averageInferenceMs: run.result.average_inference_ms ?? 0,
+  } : undefined
+  const results = run.mode === 'video' && (items.length || truncated)
+    ? [{
+      sourceName: run.sources[0],
+      detections: truncated ? truncated.detectionCount : items.reduce((sum, item) => sum + item.detections.length, 0),
+      detectionItems: [],
+      durationMs: truncated ? truncated.averageInferenceMs : items.reduce((sum, item) => sum + (item.speed?.inference ?? 0), 0) / items.length,
+      summary: `${truncated ? truncated.itemCount : items.length} 帧，${truncated ? truncated.detectionCount : items.reduce((sum, item) => sum + item.detections.length, 0)} 个目标`,
+      mediaPath: media[0],
+    }]
     : items.map((item, index) => ({
       sourceName: run.sources[index] ?? item.source,
       detections: item.detections.length,
@@ -68,6 +81,30 @@ export function mapInference(run: InferenceRunApiResponse): InferenceRun {
     id: run.id, mode: run.mode, task: 'detect', modelId: run.model_version_id ?? run.imported_model_id ?? '', runtime: run.runtime, status: run.status,
     confidence: run.confidence, createdAt: run.created_at,
     results,
+  }
+}
+
+/**
+ * Build the dashboard view model from the aggregate overview the shell already
+ * fetched, so opening the home page does not repeat four round trips.
+ * Counts come from server-side totals rather than the (bounded) list lengths.
+ */
+export function dashboardDataFromOverview(overview: WorkspaceOverview): DashboardData {
+  const runs = overview.training_runs.items.map(mapTrainingRun)
+  const mappedModels = overview.models.items.map(mapModel)
+  return {
+    totals: {
+      tasks: overview.summary.tasks,
+      dataSources: overview.summary.video_collections + overview.summary.frame_batches,
+      datasetReleases: overview.summary.dataset_releases,
+      trainingRuns: overview.training_runs.total,
+      models: overview.models.total,
+      publishedModels: mappedModels.filter((model) => model.status === 'published').length,
+      inferenceRuns: overview.inference_runs.total,
+    },
+    activeRun: runs.find((run) => ['running', 'evaluating', 'exporting', 'verifying'].includes(run.status)),
+    recentRuns: runs.slice(0, 4),
+    recentModels: mappedModels.slice(0, 4),
   }
 }
 

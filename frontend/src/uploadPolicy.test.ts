@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { GATEWAY_UPLOAD_LIMIT_BYTES, IMAGE_UPLOAD_GUIDANCE, IMAGE_UPLOAD_LIMIT_BYTES, uploadLimitError } from './uploadPolicy'
+import {
+  GATEWAY_UPLOAD_LIMIT_BYTES,
+  IMAGE_UPLOAD_GUIDANCE,
+  IMAGE_UPLOAD_LIMIT_BYTES,
+  splitImageUploadBatches,
+  uploadLimitError,
+} from './uploadPolicy'
 
 describe('upload preflight policy', () => {
   it('matches the backend single-image limit', () => {
@@ -20,5 +26,28 @@ describe('upload preflight policy', () => {
   it('states both image and request limits before selection', () => {
     expect(IMAGE_UPLOAD_GUIDANCE).toContain('单张不超过 50 MB')
     expect(IMAGE_UPLOAD_GUIDANCE).toContain('总计不超过 20 GB')
+  })
+
+  it('splits hundreds of images into bounded sequential requests', () => {
+    const files = Array.from({ length: 101 }, (_, index) => ({ name: `${index}.jpg`, size: 1024 }))
+
+    const batches = splitImageUploadBatches(files)
+
+    expect(batches.map((batch) => batch.length)).toEqual([50, 50, 1])
+    expect(batches.flat()).toEqual(files)
+  })
+
+  it('starts a new request before a batch exceeds the byte budget', () => {
+    const mib = 1024 * 1024
+    const files = [
+      { name: 'one.jpg', size: 200 * mib },
+      { name: 'two.jpg', size: 100 * mib },
+      { name: 'three.jpg', size: 1 * mib },
+    ]
+
+    expect(splitImageUploadBatches(files).map((batch) => batch.map((file) => file.name))).toEqual([
+      ['one.jpg'],
+      ['two.jpg', 'three.jpg'],
+    ])
   })
 })

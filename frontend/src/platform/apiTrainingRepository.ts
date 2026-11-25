@@ -10,7 +10,8 @@ function formatDuration(startValue: string, endValue: string): string {
 }
 
 export function mapTrainingRun(run: TrainingRunApiResponse): TrainingRun {
-  const epoch = run.epoch ?? 0
+  // Older runtimes recorded one epoch past the requested count; never show 289/288.
+  const epoch = run.epochs > 0 ? Math.min(run.epoch ?? 0, run.epochs) : (run.epoch ?? 0)
   return {
     id: run.id,
     name: run.name,
@@ -47,6 +48,7 @@ export function mapTrainingRun(run: TrainingRunApiResponse): TrainingRun {
     closeMosaic: run.close_mosaic,
     augmentProfile: run.augment_profile,
     augmentation: run.augmentation,
+    note: run.note?.trim() || undefined,
   }
 }
 

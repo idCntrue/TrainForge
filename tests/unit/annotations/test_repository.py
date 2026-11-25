@@ -59,6 +59,22 @@ def test_rejects_stale_revision_and_locks_reviewed_images(tmp_path: Path) -> Non
     assert deleted.shapes == ()
 
 
+def test_reviewed_negative_sample_returns_to_pending_instead_of_annotated(tmp_path: Path) -> None:
+    repository = _repository(tmp_path, task_type="detect")
+    repository.sync_selected_frames("inspection")
+
+    with pytest.raises(InvalidAnnotationTransition, match="require shapes"):
+        repository.set_status("frame-selected", revision=0, status="annotated")
+
+    reviewed = repository.set_status("frame-selected", revision=0, status="reviewed")
+    assert reviewed.status == "reviewed"
+    assert reviewed.shapes == ()
+
+    returned = repository.set_status("frame-selected", revision=reviewed.revision, status="pending")
+    assert returned.status == "pending"
+    assert returned.revision == reviewed.revision + 1
+
+
 def test_structured_task_metadata_exposes_real_classes_to_annotation_operations(tmp_path: Path) -> None:
     repository = _repository(tmp_path, structured_metadata=True)
 

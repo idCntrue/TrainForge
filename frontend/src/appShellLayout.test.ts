@@ -14,7 +14,9 @@ describe('application shell layout', () => {
   })
 
   it('exposes the AGPL source repository to network users', () => {
-    const source = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8')
+    // The link moved from the inline system view into its own page; AGPL still
+    // requires it to be reachable by network users.
+    const source = fs.readFileSync(path.resolve('src/pages/platform/SystemPage.tsx'), 'utf8')
 
     expect(source).toContain('AGPL-3.0')
     expect(source).toContain('https://github.com/idCntrue/TrainForge')
@@ -42,7 +44,7 @@ describe('application shell layout', () => {
     expect(css).toContain('.mobile-bottom-navigation { position: fixed;')
     expect(css).toContain('padding-bottom: env(safe-area-inset-bottom);')
     expect(css).toContain('min-height: 44px;')
-    expect(css).toContain('.sidebar { display: none; }')
+    expect(css).toContain('.side-dock { display: none; }')
     expect(css).toContain('padding-bottom: calc(var(--mobile-navigation-height) + env(safe-area-inset-bottom) + 18px);')
   })
 
@@ -105,26 +107,29 @@ describe('application shell layout', () => {
     expect(css).toContain('.review-batch-metrics')
   })
 
-  it('uses task contract cards instead of a wide task definition table', () => {
-    const source = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8')
+  it('renders the task console with progress, assets and a detail drawer', () => {
+    const source = fs.readFileSync(path.resolve('src/pages/tasks/TasksPage.tsx'), 'utf8')
     const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8')
 
-    expect(source).toContain('task-contract-list')
-    expect(source).toContain('task-contract-card')
-    expect(source).toContain('task-contract-classes')
-    expect(css).toContain('.task-contract-list')
-    expect(css).toContain('.task-contract-card')
+    expect(source).toContain('task-list-panel')
+    expect(source).toContain('task-progress')
+    expect(source).toContain('task-detail-summary')
+    expect(source).toContain('taskNextStep')
+    expect(css).toContain('.task-list-panel')
+    expect(css).toContain('.task-detail-summary')
   })
 
-  it('uses import batch cards instead of a wide collection table', () => {
-    const source = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8')
+  it('shows the import pipeline with per-batch frame and screening progress', () => {
+    const source = fs.readFileSync(path.resolve('src/pages/videos/VideosPage.tsx'), 'utf8')
     const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8')
 
-    expect(source).toContain('import-batch-list')
-    expect(source).toContain('import-batch-card')
-    expect(source).toContain('import-batch-actions')
-    expect(css).toContain('.import-batch-list')
-    expect(css).toContain('.import-batch-card')
+    expect(source).toContain('video-card')
+    expect(source).toContain('video-rail')
+    expect(source).toContain('collectionNextStep')
+    expect(source).toContain('collectionOverviews')
+    expect(source).toContain('collectionContents')
+    expect(css).toContain('.video-card')
+    expect(css).toContain('.video-rail')
   })
 
   it('provides mobile-native dataset and annotation presentation contracts', () => {
@@ -133,9 +138,9 @@ describe('application shell layout', () => {
     const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8')
 
     expect(source).toContain('mobile-release-list')
-    expect(annotation).toContain('annotation-tool-strip')
-    expect(css).toContain('.annotation-tool-strip { overflow-x: auto;')
-    expect(css).toContain('min-height: calc(100dvh - 250px);')
+    expect(annotation).toContain('annotation-stage-tools')
+    expect(css).toContain('.annotation-stage-tools { width: 100%; overflow-x: auto;')
+    expect(css).toContain('.annotation-canvas-host { height: auto; min-height: 0; }')
     expect(css).toContain('.dataset-image-grid { grid-template-columns: repeat(2, minmax(0, 1fr));')
   })
 

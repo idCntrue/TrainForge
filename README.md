@@ -320,6 +320,15 @@ Windows 发布者可使用受测脚本生成不包含数据库、权重、日志
 
 首次执行可先加 `-DryRun` 检查本地工具和选项，不连接或修改任何数据。SSH 可使用密码交互或现有密钥；仓库不保存服务器地址和凭据。
 
+只训练某一个数据集版本时不必整库同步，用 `scripts/pull-dataset.py` 单版本拉取即可：
+
+```bash
+python -I scripts/pull-dataset.py list                          # 列出云端已发布的数据集
+python -I scripts/pull-dataset.py pull dataset-stop-button-0.1.0
+```
+
+脚本在云端打包该版本，用 scp 下载后按 `checksums.sha256` 逐文件校验，补上缺失的 `configs/tasks/<任务>.yaml`，备份本地 registry 后登记任务、标注导出来源和发布记录；登记完成后本地训练的“数据集版本”下拉里就能直接选到它。给已校验过的版本重复执行时只做校验和登记，不会重复下载。SSH 连接方式与 `sync-cloud-data.ps1` 相同（`OMB_SSH_HOST` / `OMB_SSH_USER` / `OMB_SSH_KEY`）。
+
 历史存储根路径迁移默认只生成预览报告；确认 `external_paths` 和 `missing_paths` 后，才可增加 `--apply` 写入数据库：
 
 ```bash

@@ -47,6 +47,31 @@ def test_builds_epoch_history_split_distribution_and_allowlisted_artifacts(tmp_p
     assert details["completion"] == {"requested_epochs": 10, "completed_epochs": 7, "best_epoch": 4, "stopped_early": True}
 
 
+def test_clamps_historical_completed_epochs_to_requested_count(tmp_path: Path) -> None:
+    storage = tmp_path / "storage"
+    run_dir = storage / "training-runs" / "run-epoch"
+    output = run_dir / "ultralytics"
+    output.mkdir(parents=True)
+    (output / "results.csv").write_text("epoch,time\n1,3.5\n", encoding="utf-8")
+    (run_dir / "progress.jsonl").write_text(
+        json.dumps({"epoch": 11, "total_epochs": 10}) + "\n", encoding="utf-8",
+    )
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(Task(id="task", task_type="detect", annotation_format="yolo-detect", classes_json='["a"]'))
+    with session_scope(registry) as session:
+        session.add(AnnotationExport(id="export", task_id="task", provider_project="native", provider_version="1", zip_path="x.zip", sha256="x"))
+    with session_scope(registry) as session:
+        session.add(DatasetRelease(id="release", task_id="task", annotation_export_id="export", version="1.0.0", release_path="dataset-releases/task/dataset-v1.0.0", status="published"))
+    now = datetime.now(timezone.utc)
+    run = TrainingRun(id="run-epoch", spec=TrainingRunSpec(name="run", task_type="detect", dataset_release_id="release", base_model="yolo11n.pt", epochs=10, batch=2, image_size=640, device="cuda:0"), status="completed", progress=100, phase="completed", message="done", pid=None, run_directory=str(run_dir), heartbeat_at=None, created_at=now, updated_at=now, finished_at=now, exit_code=0, cancel_requested_at=None, epoch=11, total_epochs=10)
+
+    details = build_training_details(run, storage, registry)
+
+    assert details["completion"]["completed_epochs"] == 10
+    assert details["completion"]["stopped_early"] is False
+
+
 def test_returns_persisted_failure_diagnostic_and_recovery_options(tmp_path: Path) -> None:
     storage = tmp_path / "storage"
     run_dir = storage / "training-runs" / "run-failed"

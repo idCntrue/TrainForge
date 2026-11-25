@@ -12,6 +12,9 @@ class AnnotationShape:
     source: str
     created_at: datetime
     updated_at: datetime
+    status: str = "confirmed"
+    confidence: float | None = None
+    model_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -28,3 +31,6 @@ class AnnotationImage:
     shapes: tuple[AnnotationShape, ...]
     created_at: datetime
     updated_at: datetime
+    source_name: str | None = None
+    frame_index: int | None = None
+    timestamp_ms: int | None = None

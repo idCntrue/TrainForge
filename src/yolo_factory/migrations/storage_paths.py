@@ -52,6 +52,7 @@ _PATH_COLUMNS = (
     ("training_runs", "run_directory", False),
     ("model_versions", "config_json", True),
     ("model_versions", "gate_report_path", False),
+    ("imported_models", "artifact_path", False),
     ("inference_runs", "config_json", True),
     ("inference_runs", "output_directory", False),
     ("inference_runs", "result_path", False),

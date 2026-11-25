@@ -4,7 +4,13 @@ import {
   canNavigateInferenceResults,
   canInspectInferenceRawOutput,
   clampInferenceResultIndex,
+  formatRunDuration,
   getInferencePreviewKind,
+  historyStatusParam,
+  inferenceModeLabel,
+  inferenceModelStatusLabel,
+  inferenceStatusLabel,
+  pageAfterDelete,
   selectInitialInferenceModel,
   selectModelForTask,
 } from './inferencePresentation'
@@ -76,5 +82,55 @@ describe('inference result navigation', () => {
     expect(canNavigateInferenceResults('batch', 1)).toBe(false)
     expect(canNavigateInferenceResults('image', 3)).toBe(false)
     expect(canNavigateInferenceResults('video', 3)).toBe(false)
+  })
+})
+
+describe('inference history presentation', () => {
+  it('labels run statuses without borrowing training wording', () => {
+    expect(inferenceStatusLabel('running')).toBe('推理中')
+    expect(inferenceStatusLabel('completed')).toBe('已完成')
+    expect(inferenceStatusLabel('interrupted')).toBe('已中断')
+    expect(inferenceStatusLabel('weird')).toBe('weird')
+  })
+
+  it('labels model statuses in Chinese for the picker', () => {
+    expect(inferenceModelStatusLabel('published')).toBe('已发布')
+    expect(inferenceModelStatusLabel('candidate')).toBe('候选')
+    expect(inferenceModelStatusLabel('blocked')).toBe('已阻断')
+    expect(inferenceModelStatusLabel('archived')).toBe('已归档')
+  })
+
+  it('labels run modes', () => {
+    expect(inferenceModeLabel('image')).toBe('单张图片')
+    expect(inferenceModeLabel('batch')).toBe('批量图片')
+    expect(inferenceModeLabel('video')).toBe('视频')
+  })
+
+  it('maps history filters onto server-side status params', () => {
+    expect(historyStatusParam('all')).toBeUndefined()
+    expect(historyStatusParam('completed')).toBe('completed')
+    expect(historyStatusParam('active')).toBe('queued,running')
+    expect(historyStatusParam('finished')).toBe('failed,cancelled,interrupted')
+  })
+
+  it('steps back a page when the last row of a page is deleted', () => {
+    // 21 条、每页 10 条：第 3 页只有 1 条，删掉后应回到第 2 页
+    expect(pageAfterDelete(3, 21, 10)).toBe(2)
+    // 页面仍有剩余记录时留在原页
+    expect(pageAfterDelete(2, 21, 10)).toBe(2)
+    // 删掉最后一条记录仍停在第 1 页
+    expect(pageAfterDelete(1, 1, 10)).toBe(1)
+    expect(pageAfterDelete(1, 0, 10)).toBe(1)
+  })
+
+  it('formats run durations from created/finished timestamps', () => {
+    expect(formatRunDuration('2026-11-20T10:00:00Z', '2026-11-20T10:00:04.5Z')).toBe('4.5 秒')
+    expect(formatRunDuration('2026-11-20T10:00:00Z', '2026-11-20T10:00:42Z')).toBe('42 秒')
+    expect(formatRunDuration('2026-11-20T10:00:00Z', '2026-11-20T10:02:05Z')).toBe('2 分 5 秒')
+    // 未结束或时间非法时不编造耗时
+    expect(formatRunDuration('2026-11-20T10:00:00Z', null)).toBe('—')
+    expect(formatRunDuration(undefined, '2026-11-20T10:00:00Z')).toBe('—')
+    expect(formatRunDuration('oops', '2026-11-20T10:00:00Z')).toBe('—')
+    expect(formatRunDuration('2026-11-20T10:00:00Z', '2026-11-20T09:00:00Z')).toBe('—')
   })
 })

@@ -7,6 +7,7 @@ import yaml
 from PIL import Image
 
 from yolo_factory.annotations.import_service import ZipExtractionPolicy, _extract_safely, import_roboflow_export
+from yolo_factory.common.path_safety import UnsafePathError
 from yolo_factory.config.models import TaskConfig
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import Task
@@ -187,3 +188,42 @@ def test_rejects_archive_that_exceeds_file_count_quota(tmp_path: Path) -> None:
         )
 
     assert not (tmp_path / "extracted" / "one.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("project", "provider_version"),
+    [
+        ("../../victim", "1"),
+        ("signal-light", "../../victim"),
+        ("..", "1"),
+        ("signal-light", str(Path("..") / ".." / "victim")),
+    ],
+)
+def test_rejects_project_or_version_that_escapes_storage_root(
+    tmp_path: Path, project: str, provider_version: str
+) -> None:
+    task = TaskConfig(
+        task_id="signal-light-detection",
+        task_type="detect",
+        classes=["red"],
+        annotation_format="yolo-detect",
+    )
+    archive = _build_export(tmp_path, "detect", ["red"], "0 0.5 0.5 0.25 0.25")
+    registry = create_registry(tmp_path / "registry.db")
+    _seed_task(registry, task)
+    victim = tmp_path / "victim.tmp"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("untouched", encoding="utf-8")
+
+    with pytest.raises(UnsafePathError):
+        import_roboflow_export(
+            archive,
+            task,
+            project,
+            provider_version,
+            tmp_path / "storage",
+            registry,
+        )
+
+    assert (victim / "keep.txt").read_text(encoding="utf-8") == "untouched"
+    assert not (tmp_path / "storage").exists()

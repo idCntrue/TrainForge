@@ -6,10 +6,12 @@ from pathlib import Path
 import yaml
 from fastapi.testclient import TestClient
 from PIL import Image
+from starlette.datastructures import UploadFile
 
 from yolo_factory.api.app import create_app
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import AnnotationExport, DatasetRelease, FrameAsset, FrameBatch, Task, VideoAsset, VideoCollection
+from yolo_factory.storage.objects import LocalObjectStorage
 
 
 def _image_bytes(image_format: str = "JPEG") -> bytes:
@@ -132,17 +134,87 @@ def test_appends_images_and_manages_seven_day_recycle_bin(tmp_path: Path) -> Non
 
     assert created.status_code == 201
     assert appended.status_code == 201
-    assert appended.json()["imported_count"] == 1
-    assert appended.json()["skipped_count"] == 1
-    assert len(manifest["frames"]) == 2
+    assert appended.json()["imported_count"] == 2
+    assert {frame["status"] for frame in appended.json()["frames"]} == {"candidate"}
+    assert all("/candidates/" in frame["stored_path"] for frame in appended.json()["frames"])
+    assert page["status_counts"]["candidate"] == 2
+    assert page["status_counts"]["selected"] == 1
+    assert len(manifest["frames"]) == 3
     assert any("two.jpg" in item["filename"] for item in manifest["frames"])
     assert trashed.status_code == 200
-    assert active["total"] == 1
+    assert active["total"] == 2
     assert recycle["total"] == 1
     assert recycle["items"][0]["batch_id"] == "append-images"
     assert restored.json()["affected_count"] == 1
     assert purged.status_code == 200
     assert purged.json()["deleted_count"] == 1
+
+
+def test_trashes_selection_by_filename_across_pages(tmp_path: Path) -> None:
+    storage = tmp_path / "storage"
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(Task(id="inspection", task_type="detect", annotation_format="yolo-detect", classes_json='["defect"]'))
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        uploaded = client.post(
+            "/api/image-imports",
+            data={"task_id": "inspection", "batch_id": "paged-trash"},
+            files=[("files", (f"image-{index}.jpg", f"image-{index}".encode(), "image/jpeg")) for index in range(3)],
+        ).json()
+
+        # The browser only ever holds the current page, but the selection carries
+        # filenames from earlier pages; the server must resolve all of them.
+        trashed = client.post(
+            "/api/frame-batches/paged-trash/frames/trash",
+            json={
+                "mode": "explicit",
+                "ids": [uploaded["frames"][0]["id"]],
+                "names": [
+                    uploaded["frames"][1]["filename"],
+                    uploaded["frames"][2]["filename"],
+                ],
+                "request_id": "trash-request-paged",
+            },
+        )
+        remaining = client.get("/api/frame-batches/paged-trash/frames").json()
+
+    assert trashed.status_code == 200, trashed.text
+    assert trashed.json()["affected_count"] == 3
+    assert remaining["total"] == 0
+
+
+def test_selection_save_moves_png_and_webp_frames(tmp_path: Path) -> None:
+    storage = tmp_path / "storage"
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(Task(id="inspection", task_type="detect", annotation_format="yolo-detect", classes_json='["defect"]'))
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        uploaded = client.post(
+            "/api/image-imports",
+            data={"task_id": "inspection", "batch_id": "mixed-formats"},
+            files=[
+                ("files", ("one.png", b"png-image", "image/png")),
+                ("files", ("two.webp", b"webp-image", "image/webp")),
+                ("files", ("three.jpg", b"jpg-image", "image/jpeg")),
+            ],
+        ).json()
+        names = [frame["filename"] for frame in uploaded["frames"]]
+
+        saved = client.post(
+            "/api/frame-batches/mixed-formats/selection",
+            json={"selections": {names[0]: "rejected/other", names[1]: "rejected/duplicate"}},
+        )
+
+    assert saved.status_code == 200, saved.text
+    counts = saved.json()
+    assert counts["selected"] == 1
+    assert counts["rejected"] == 2
+    batch_dir = storage / "frame-batches" / "inspection" / "mixed-formats"
+    assert (batch_dir / "rejected" / "other" / names[0]).is_file()
+    assert (batch_dir / "rejected" / "duplicate" / names[1]).is_file()
+    assert (batch_dir / "selected" / names[2]).is_file()
 
 
 def test_appends_images_to_video_batch_without_rewriting_video_manifest(tmp_path: Path) -> None:
@@ -186,6 +258,58 @@ def test_appends_images_to_video_batch_without_rewriting_video_manifest(tmp_path
         assert original.video_id == "source-video"
         assert appended.video_id.startswith("image-source-")
         assert appended.video_id != original.video_id
+        assert appended.status == "candidate"
+        assert "/candidates/" in appended.stored_path
+
+
+def test_appended_images_are_persisted_before_the_next_file_is_read(tmp_path: Path, monkeypatch) -> None:
+    storage = tmp_path / "storage"
+    registry = create_registry(storage / "registry" / "factory.db")
+    manifest_path = storage / "frame-batches" / "inspection" / "append-streaming" / "manifest.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(json.dumps({
+        "task_id": "inspection",
+        "batch_id": "append-streaming",
+        "source": "image-upload",
+        "frames": [],
+    }), encoding="utf-8")
+    with session_scope(registry) as session:
+        session.add(Task(id="inspection", task_type="detect", annotation_format="yolo-detect", classes_json='["defect"]'))
+        session.add(VideoCollection(id="image-import-append-streaming", task_id="inspection"))
+    with session_scope(registry) as session:
+        session.add(FrameBatch(
+            id="append-streaming",
+            collection_id="image-import-append-streaming",
+            manifest_path=manifest_path.relative_to(storage).as_posix(),
+        ))
+
+    events: list[tuple[str, str]] = []
+    original_read = UploadFile.read
+    original_put_bytes = LocalObjectStorage.put_bytes
+
+    async def tracked_read(upload: UploadFile, *args, **kwargs):
+        events.append(("read", upload.filename or ""))
+        return await original_read(upload, *args, **kwargs)
+
+    def tracked_put_bytes(object_storage: LocalObjectStorage, key: str, content: bytes):
+        events.append(("write", Path(key).name))
+        return original_put_bytes(object_storage, key, content)
+
+    monkeypatch.setattr(UploadFile, "read", tracked_read)
+    monkeypatch.setattr(LocalObjectStorage, "put_bytes", tracked_put_bytes)
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        response = client.post(
+            "/api/frame-batches/append-streaming/images",
+            files=[
+                ("files", ("one.jpg", b"one", "image/jpeg")),
+                ("files", ("two.jpg", b"two", "image/jpeg")),
+                ("files", ("three.jpg", b"three", "image/jpeg")),
+            ],
+        )
+
+    assert response.status_code == 201, response.text
+    assert [event[0] for event in events] == ["read", "write", "read", "write", "read", "write"]
 
 
 def test_syncs_appended_storage_key_images_into_annotation_queue(tmp_path: Path) -> None:
@@ -215,12 +339,33 @@ def test_syncs_appended_storage_key_images_into_annotation_queue(tmp_path: Path)
             "/api/frame-batches/video-batch/images",
             files=[("files", ("追加图片.jpg", _image_bytes(), "image/jpeg"))],
         )
+        initial_sync = client.post("/api/annotation-images/sync", json={"task_id": "inspection"})
+        candidates = client.get(
+            "/api/frame-batches/video-batch/frames",
+            params={"status": "candidate"},
+        ).json()
+        selection = client.post(
+            "/api/frame-batches/video-batch/bulk-selection",
+            json={
+                "selection": {"mode": "explicit", "ids": [candidates["items"][0]["id"]]},
+                "target_status": "selected",
+            },
+        )
+        for _ in range(100):
+            job = client.get(f"/api/jobs/{selection.json()['job_id']}").json()
+            if job["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.01)
         synced = client.post("/api/annotation-images/sync", json={"task_id": "inspection"})
         queue = client.get("/api/annotation-images", params={"task_id": "inspection"})
 
         assert appended.status_code == 201, appended.text
+        assert initial_sync.json() == {"synced_count": 1, "total_count": 1}
+        assert candidates["total"] == 1
+        assert selection.status_code == 202, selection.text
+        assert job["status"] == "completed", job
         assert synced.status_code == 200, synced.text
-        assert synced.json() == {"synced_count": 2, "total_count": 2}
+        assert synced.json() == {"synced_count": 1, "total_count": 2}
         assert queue.json()["total"] == 2
         for item in queue.json()["items"]:
             content = client.get(f"/api/annotation-images/{item['frame_id']}/content")

@@ -183,6 +183,9 @@ def build_training_details(run: TrainingRun, storage_root: Path, registry: Regis
     quality_report = load_report("quality-report.json")
     completed_epochs = latest_event.get("completed_epochs", latest_event.get("epoch", run.epoch))
     requested_epochs = run.spec.epochs
+    if completed_epochs is not None and requested_epochs and int(completed_epochs) > int(requested_epochs):
+        # Older runtimes recorded one extra epoch after training finished.
+        completed_epochs = requested_epochs
     best_epoch = latest_event.get("best_epoch")
     if best_epoch is None and quality_report:
         best_epoch = quality_report.get("best_epoch")

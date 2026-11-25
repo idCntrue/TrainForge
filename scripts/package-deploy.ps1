@@ -112,12 +112,17 @@ try {
         }
     }
 
-    tar -czf $OutputPath -C $stagingRoot $ProjectName
+    # Resolve the Windows bsdtar explicitly: a Git-for-Windows tar earlier on
+    # PATH reads "C:\..." as a remote host and fails with a broken pipe.
+    $tarExe = Join-Path $env:SystemRoot "System32/tar.exe"
+    if (-not (Test-Path -LiteralPath $tarExe)) { $tarExe = "tar" }
+
+    & $tarExe -czf $OutputPath -C $stagingRoot $ProjectName
     if ($LASTEXITCODE -ne 0) {
         throw "tar failed with exit code $LASTEXITCODE"
     }
 
-    $archiveEntries = @(tar -tzf $OutputPath)
+    $archiveEntries = @(& $tarExe -tzf $OutputPath)
     $forbiddenPattern = '(^|/)(\.git|\.codex|\.superpowers|\.worktrees|node_modules|dist|artifacts|logs|runs)(/|$)|(^|/)\.env$|\.(db|sqlite|sqlite3|pt|pth|ckpt|onnx|engine|safetensors|log|zip|tar|tgz)$'
     foreach ($entry in $archiveEntries) {
         if ($entry -match $forbiddenPattern) {

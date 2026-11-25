@@ -99,6 +99,18 @@ def _normalize(result) -> list[dict]:
     return normalized
 
 
+def _predict(model, source: str, *, image_size: int, device: str):
+    return model.predict(
+        source=source,
+        imgsz=image_size,
+        conf=0.25,
+        max_det=100,
+        device=device,
+        rect=False,
+        verbose=False,
+    )[0]
+
+
 def _mask_iou(left: np.ndarray | None, right: np.ndarray | None) -> float | None:
     if left is None and right is None:
         return None
@@ -201,8 +213,8 @@ def run(manifest_path: Path) -> int:
     onnx_model = YOLO(str(onnx_path), task=manifest["task_type"])
     sample_reports = []
     for sample_index, source in enumerate(_samples(data_yaml), start=1):
-        pt_result = pt_model.predict(source=source, imgsz=manifest["image_size"], conf=0.25, max_det=100, device=manifest["device"], verbose=False)[0]
-        onnx_result = onnx_model.predict(source=source, imgsz=manifest["image_size"], conf=0.25, max_det=100, device="cpu", verbose=False)[0]
+        pt_result = _predict(pt_model, source, image_size=manifest["image_size"], device=manifest["device"])
+        onnx_result = _predict(onnx_model, source, image_size=manifest["image_size"], device="cpu")
         pt_items = _normalize(pt_result)
         onnx_items = _normalize(onnx_result)
         sample_report = {"source": source, **_compare(pt_items, onnx_items, manifest["task_type"])}

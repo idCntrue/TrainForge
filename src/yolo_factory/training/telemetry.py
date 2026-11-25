@@ -45,8 +45,23 @@ def parse_epoch_history(path: Path) -> list[dict[str, float | int]]:
 
 
 def select_best_epoch(history: list[dict[str, float | int]], task_type: str) -> int | None:
-    metric = "map50_95_mask" if task_type == "segment" else "map50_95_box"
-    candidates = [row for row in history if row.get(metric) is not None]
+    # Ultralytics keeps best.pt by fitness, which for segmentation is
+    # mask mAP50-95 + box mAP50-95 (SegmentMetrics.fitness). Selecting on the
+    # mask metric alone can point at a different epoch than the saved weights.
+    if task_type == "segment":
+        def fitness(row: dict[str, float | int]) -> float | None:
+            mask = row.get("map50_95_mask")
+            box = row.get("map50_95_box")
+            if mask is None:
+                return None
+            return float(mask) + float(box or 0.0)
+    else:
+        def fitness(row: dict[str, float | int]) -> float | None:
+            box = row.get("map50_95_box")
+            return None if box is None else float(box)
+
+    candidates = [(row, fitness(row)) for row in history]
+    candidates = [(row, value) for row, value in candidates if value is not None]
     if not candidates:
         return None
-    return int(max(candidates, key=lambda row: float(row[metric]))["epoch"])
+    return int(max(candidates, key=lambda item: item[1])[0]["epoch"])

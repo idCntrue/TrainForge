@@ -97,7 +97,12 @@ class LocalTrainingExecutor:
             execution=execution,
         )
         log_stream = (run_directory / "runner.log").open("ab")
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        # A training run must outlive whatever started it: the API restarting,
+        # the launching shell exiting, or a console CTRL_BREAK. On Windows that
+        # means no console at all (DETACHED_PROCESS) and, when the parent sits
+        # in a job object, breaking away from it; otherwise the runner dies
+        # mid-epoch with no traceback in runner.log.
+        creationflags = _detached_creationflags()
         process_environment = os.environ.copy()
         if execution.cpu_threads is not None:
             thread_count = str(execution.cpu_threads)
@@ -108,22 +113,34 @@ class LocalTrainingExecutor:
                 "NUMEXPR_NUM_THREADS": thread_count,
             })
         process_token = uuid.uuid4().hex
-        process = subprocess.Popen(
-            [
-                self._python,
-                "-m",
-                "yolo_factory.training.runner",
-                "--manifest",
-                str(manifest_path),
-                "--process-token",
-                process_token,
-            ],
-            stdout=log_stream,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-            start_new_session=os.name != "nt",
-            env=process_environment,
-        )
+        command = [
+            self._python,
+            "-m",
+            "yolo_factory.training.runner",
+            "--manifest",
+            str(manifest_path),
+            "--process-token",
+            process_token,
+        ]
+
+        def _spawn(flags: int) -> subprocess.Popen:
+            return subprocess.Popen(
+                command,
+                stdout=log_stream,
+                stderr=subprocess.STDOUT,
+                creationflags=flags,
+                start_new_session=os.name != "nt",
+                env=process_environment,
+            )
+
+        try:
+            process = _spawn(creationflags)
+        except OSError:
+            # Breakaway needs a job object that allows it; without one the
+            # process starts normally and keeps the remaining detach flags.
+            if not creationflags & subprocess.CREATE_BREAKAWAY_FROM_JOB:
+                raise
+            process = _spawn(creationflags & ~subprocess.CREATE_BREAKAWAY_FROM_JOB)
         log_stream.close()
         (run_directory / "process.json").write_text(
             json.dumps(
@@ -187,6 +204,10 @@ class LocalTrainingExecutor:
                                     exit_code=1,
                                     event=event,
                                 )
+                            # A completed event reports the authoritative count from
+                            # results.csv in completed_epochs; the last running event
+                            # may carry an extra epoch number.
+                            completed_epochs = event.get("completed_epochs")
                             self._repository.transition(
                                 run_id,
                                 event_status,
@@ -194,7 +215,7 @@ class LocalTrainingExecutor:
                                 phase=event["phase"],
                                 message=event["message"],
                                 heartbeat_at=heartbeat,
-                                epoch=event.get("epoch"),
+                                epoch=completed_epochs if completed_epochs is not None else event.get("epoch"),
                                 total_epochs=event.get("total_epochs"),
                                 metrics=event.get("metrics"),
                                 artifacts=event.get("artifacts"),
@@ -341,6 +362,16 @@ class LocalTrainingExecutor:
         if run.status == "queued":
             return self._repository.transition(run_id, "cancelled", message="Cancelled before start")
         return self._repository.transition(run_id, "cancelled", progress=run.progress, message="Cancellation requested")
+
+
+def _detached_creationflags() -> int:
+    if os.name != "nt":
+        return 0
+    return (
+        subprocess.DETACHED_PROCESS
+        | subprocess.CREATE_NEW_PROCESS_GROUP
+        | subprocess.CREATE_BREAKAWAY_FROM_JOB
+    )
 
 
 def _process_exists(pid: int) -> bool:

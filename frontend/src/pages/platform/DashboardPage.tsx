@@ -15,8 +15,8 @@ import { releaseFunnel, workflowStages } from './dashboardPresentation'
 
 const metricText = (run: TrainingRun) => run.metrics.primary == null ? '待生成' : run.metrics.primary.toFixed(3)
 
-export default function DashboardPage({ onNavigate }: { onNavigate: (view: ViewKey) => void }) {
-  const [data, setData] = useState<DashboardData>()
+export default function DashboardPage({ onNavigate, initialData }: { onNavigate: (view: ViewKey) => void; initialData?: DashboardData }) {
+  const [data, setData] = useState<DashboardData | undefined>(initialData)
   const [error, setError] = useState('')
   const load = () => {
     setError('')
@@ -24,7 +24,15 @@ export default function DashboardPage({ onNavigate }: { onNavigate: (view: ViewK
       setError(reason instanceof Error ? reason.message : '无法加载工作台数据')
     })
   }
-  useEffect(load, [])
+  // The shell already fetched this in its single overview request; only fall
+  // back to the platform endpoints when the page is opened without one.
+  useEffect(() => {
+    if (initialData) {
+      setData(initialData)
+      return
+    }
+    load()
+  }, [initialData])
   const action = useMemo(() => data ? recommendNextAction(data.totals) : undefined, [data])
   if (error) return <Alert type="error" showIcon message="工作台数据加载失败" description={error} action={<Button onClick={load}>重新加载</Button>} />
   if (!data || !action) return <Skeleton active paragraph={{ rows: 10 }} />

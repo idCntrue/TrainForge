@@ -8,6 +8,7 @@ import yaml
 from yolo_factory.models.gate_runner import (
     _compare,
     _export_onnx_isolated,
+    _predict,
     _samples,
     _write_comparison_overlay,
 )
@@ -17,6 +18,23 @@ def _write_data_yaml(tmp_path: Path, payload: object) -> Path:
     path = tmp_path / "data.yaml"
     path.write_text(yaml.safe_dump(payload), encoding="utf-8")
     return path
+
+
+def test_predict_uses_the_same_fixed_square_preprocessing_for_pt_and_onnx() -> None:
+    calls = []
+
+    class FakeModel:
+        def predict(self, **kwargs):
+            calls.append(kwargs)
+            return ["prediction"]
+
+    model = FakeModel()
+
+    assert _predict(model, "sample.jpg", image_size=640, device="cuda:0") == "prediction"
+    assert _predict(model, "sample.jpg", image_size=640, device="cpu") == "prediction"
+    assert [call["rect"] for call in calls] == [False, False]
+    assert [call["device"] for call in calls] == ["cuda:0", "cpu"]
+    assert all(call["imgsz"] == 640 and call["conf"] == 0.25 and call["max_det"] == 100 for call in calls)
 
 
 def test_samples_requires_mapping_payload(tmp_path: Path) -> None:

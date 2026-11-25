@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Descriptions, Drawer, Dropdown, message, Modal, Select, Space, Table, Tooltip } from 'antd'
+import { Button, Descriptions, Drawer, Dropdown, message, Modal, Select, Space, Spin, Table, Tooltip } from 'antd'
 import { Archive, Box, CheckCircle2, Copy, Download, FileCode2, MoreHorizontal, Play, Send, ShieldCheck } from 'lucide-react'
 
 import { api } from '../../api'
@@ -22,11 +22,19 @@ import { formatGateBytes, ModelGateHistoryPanel } from './ModelGateHistoryPanel'
 export default function ModelsPage() {
   const isMobile = useMobileViewport()
   const [models, setModels] = useState<ModelArtifact[]>([]), [selected, setSelected] = useState<ModelArtifact>(), [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [gateReport, setGateReport] = useState<ModelGateReportApiResponse>(), [gateReportLoading, setGateReportLoading] = useState(false)
   const [gateRuns, setGateRuns] = useState<ModelGateRunApiResponse[]>([]), [gateRunsLoading, setGateRunsLoading] = useState(false)
   const operationGate = useRef(createOperationGate())
   const [task, setTask] = useState<TaskType>(), [status, setStatus] = useState<ModelStatus>()
-  const load = useCallback(async () => { const next = await platformRepository.listModels({ task, status }); setModels(next); setSelected((current)=>current ? next.find((item)=>item.id===current.id) ?? current : undefined) }, [task, status])
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const next = await platformRepository.listModels({ task, status })
+      setModels(next)
+      setSelected((current) => current ? next.find((item)=>item.id===current.id) ?? current : undefined)
+    } finally { setLoading(false) }
+  }, [task, status])
   useEffect(() => { void load().catch((error)=>message.error(error.message)) }, [load])
   useEffect(() => {
     if (!selected) { setGateReport(undefined); setGateRuns([]); return }
@@ -136,10 +144,11 @@ export default function ModelsPage() {
   })) : []
   return <div className="platform-stack">
     <PageHeader title="模型中心" description="管理训练产物、独立测试证据、PT/ONNX 一致性门禁和发布状态。" />
-    <MetricStrip items={[{ label:'当前模型',value:models.length,icon:Box,tone:'blue' },{ label:'已发布',value:published,icon:ShieldCheck,tone:'green' },{ label:'ONNX 就绪',value:models.filter((model) => model.formats.includes('ONNX')).length,icon:FileCode2,tone:'teal' },{ label:'硬门禁通过',value:models.filter((model) => model.gates.every((gate) => gate.advisory || gate.status === 'passed')).length,icon:CheckCircle2,tone:'amber' }]} />
+    <MetricStrip items={[{ label:'当前模型',value:loading ? '—' : models.length,icon:Box,tone:'blue' },{ label:'已发布',value:loading ? '—' : published,icon:ShieldCheck,tone:'green' },{ label:'ONNX 就绪',value:loading ? '—' : models.filter((model) => model.formats.includes('ONNX')).length,icon:FileCode2,tone:'teal' },{ label:'硬门禁通过',value:loading ? '—' : models.filter((model) => model.gates.every((gate) => gate.advisory || gate.status === 'passed')).length,icon:CheckCircle2,tone:'amber' }]} />
     <div className="platform-filterbar"><Select allowClear placeholder="全部任务" value={task} onChange={setTask} options={['detect','segment'].map((value) => ({ value, label:value.toUpperCase() }))} /><Select allowClear placeholder="全部发布状态" value={status} onChange={setStatus} options={['candidate','published','blocked','archived'].map((value) => ({ value, label:value }))} /></div>
     <section className="platform-panel">{isMobile ? <div className="mobile-record-list">
-      {models.map((model) => <MobileRecordCard
+      {loading && <div className="mobile-empty-state"><Spin /> <span>正在读取模型清单…</span></div>}
+      {!loading && models.map((model) => <MobileRecordCard
         key={model.id}
         title={`${model.name} v${model.version}`}
         subtitle={model.datasetName}
@@ -148,8 +157,8 @@ export default function ModelsPage() {
         metric={`${model.sizeMb} MB`}
         onClick={() => setSelected(model)}
       />)}
-      {models.length === 0 && <div className="mobile-empty-state">暂无真实模型制品</div>}
-    </div> : <Table locale={{ emptyText: '暂无真实模型制品' }} rowKey="id" dataSource={models} onRow={(model) => ({ onClick: () => setSelected(model) })} columns={[
+      {!loading && models.length === 0 && <div className="mobile-empty-state">暂无真实模型制品</div>}
+    </div> : <Table loading={loading} locale={{ emptyText: loading ? ' ' : '暂无真实模型制品' }} rowKey="id" dataSource={models} onRow={(model) => ({ onClick: () => setSelected(model) })} columns={[
       { title:'模型',render:(_,model)=><div className="table-primary"><strong>{model.name} <small>v{model.version}</small></strong><span>{model.datasetName}</span></div> },
       { title:'任务',dataIndex:'task',render:(value)=><TaskTag task={value} /> },{ title:'状态',dataIndex:'status',render:(value)=><StatusTag status={value} /> },
       { title:'核心指标',render:(_,model)=>`${model.primaryMetricLabel} ${model.primaryMetric.toFixed(3)}` },{ title:'格式',render:(_,model)=>model.formats.join(' / ') || '-' },{ title:'大小',dataIndex:'sizeMb',render:(value)=>`${value} MB` },

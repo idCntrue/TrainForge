@@ -1,6 +1,7 @@
 import os
 import json
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -15,7 +16,7 @@ from yolo_factory.training.resource_policy import (
     InsufficientTrainingMemory,
     TrainingResourcePolicy,
 )
-from yolo_factory.training.resource_snapshot import read_training_memory_snapshot
+from yolo_factory.training.resource_snapshot import read_training_memory_snapshot, read_process_memory_trend
 
 
 EventEmitter = Callable[[dict], None]
@@ -213,22 +214,42 @@ def run_ultralytics(
         return {"metrics": report["overall"], "test_metrics": report, "quality_report": quality_report, "artifacts": artifacts, "data_yaml": str(data_yaml)}
 
     previous_elapsed = 0.0
+    last_reported_epoch = 0
     resource_policy = TrainingResourcePolicy.from_environment(os.environ)
 
     def on_train_epoch_start(trainer) -> None:
-        del trainer
-        ensure_training_memory_available(resource_policy, read_training_memory_snapshot())
+        snapshot = read_training_memory_snapshot()
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "epoch": int(trainer.epoch) + 1,
+            "runtime_min_available_commit_gib": resource_policy.runtime_min_available_commit_gb,
+            "system": snapshot,
+            "processes": read_process_memory_trend(),
+        }
+        try:
+            with (run_directory / "memory-trend.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=True) + "\n")
+        except OSError:
+            pass  # Optional diagnostics must not interrupt training.
+        ensure_training_memory_available(resource_policy, snapshot)
 
     def on_fit_epoch_end(trainer) -> None:
-        nonlocal previous_elapsed
-        epoch = int(trainer.epoch) + 1
+        nonlocal previous_elapsed, last_reported_epoch
         epochs = int(trainer.epochs)
         history = parse_epoch_history(run_directory / "ultralytics" / "results.csv")
+        # Ultralytics fires this callback once more after the last epoch, when
+        # trainer.epoch already equals epochs. results.csv is the authority, and
+        # clamping keeps a finished run from reporting "289 / 288".
+        epoch = int(history[-1]["epoch"]) if history else int(trainer.epoch) + 1
+        epoch = min(epoch, epochs)
+        if epoch <= last_reported_epoch:
+            return
+        last_reported_epoch = epoch
         latest = history[-1] if history else {"epoch": epoch}
         elapsed = float(latest.get("time", previous_elapsed))
         epoch_seconds = max(0.0, elapsed - previous_elapsed) if elapsed else None
         previous_elapsed = elapsed
-        eta_seconds = (elapsed / epoch * (epochs - epoch)) if elapsed and epoch else None
+        eta_seconds = max(0.0, elapsed / epoch * (epochs - epoch)) if elapsed and epoch else None
         emit({
             "status": "running",
             "phase": "training",
@@ -258,6 +279,9 @@ def run_ultralytics(
         "optimizer": spec.get("optimizer", "auto"),
         "close_mosaic": spec.get("close_mosaic", 10),
     }
+    if spec.get("lr0") is not None:
+        # Explicit optimizers keep lr0; optimizer="auto" would override it.
+        train_options["lr0"] = float(spec["lr0"])
     if spec.get("augment_profile") == "conservative":
         train_options.update({
             "fliplr": 0.0,
@@ -323,12 +347,23 @@ def run_ultralytics(
         "dataset_quality": str((run_directory / "dataset-quality.json").resolve()),
         "quality_report": str((run_directory / "quality-report.json").resolve()),
     })
+    requested_epochs = int(spec["epochs"])
+    stopped_early = completed_epochs < requested_epochs
+    # Say why the run is shorter than requested; "completed" alone reads like a
+    # full run and leaves people wondering where the missing epochs went.
+    completion_message = "Training and validation completed"
+    if stopped_early and best_epoch:
+        completion_message = (
+            f"训练完成：第 {completed_epochs}/{requested_epochs} 轮提前停止，"
+            f"最佳轮次第 {best_epoch} 轮（候选模型用 best.pt）"
+        )
     emit({
         "status": "completed", "phase": "completed", "progress": 100.0,
-        "message": "Training and validation completed", "metrics": metrics,
+        "message": completion_message, "metrics": metrics,
         "artifacts": artifacts,
         "best_epoch": best_epoch,
         "completed_epochs": completed_epochs,
-        "stopped_early": completed_epochs < int(spec["epochs"]),
+        "total_epochs": requested_epochs,
+        "stopped_early": stopped_early,
     })
     return {"metrics": metrics, "test_metrics": test_report, "quality_report": quality_report, "artifacts": artifacts, "data_yaml": str(data_yaml)}

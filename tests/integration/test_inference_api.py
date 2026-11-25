@@ -1,12 +1,19 @@
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tests.integration.test_model_api import PassingGates, _storage
-from yolo_factory.api.app import create_app
+from yolo_factory.api.app import _cuda_available, create_app
 from yolo_factory.registry.database import create_registry
 from yolo_factory.common.process_identity import ProcessOwnershipError
+
+
+@pytest.fixture(autouse=True)
+def _assume_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这些用例假设有可用 GPU；无 GPU 的机器上 PT 请求会被 _pt_inference_device 拒绝。"""
+    monkeypatch.setenv("YOLO_FACTORY_INFERENCE_DEVICE", "cuda:0")
 
 
 class PassingInference:
@@ -74,6 +81,44 @@ def test_runs_inference_with_published_model_and_serves_artifact(tmp_path: Path)
         artifact = client.get("/api/artifacts", params={"path": payload["result"]["media"][0]})
         assert artifact.status_code == 200
         assert artifact.content == b"image"
+
+
+def test_pt_inference_without_gpu_is_rejected_and_creates_no_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if _cuda_available():
+        pytest.skip("这台机器有 GPU，不会触发无 CUDA 的拒绝分支")
+    monkeypatch.delenv("YOLO_FACTORY_INFERENCE_DEVICE", raising=False)
+    storage = _storage(tmp_path)
+    source = storage / "imports" / "inputs" / "sample.jpg"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"source")
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        response = client.post("/api/inference-runs", json={"model_version_id": model_id, "mode": "image", "runtime": "pt", "sources": [str(source)], "confidence": 0.25})
+
+        assert response.status_code == 409
+        assert "CUDA" in response.json()["detail"]
+        assert client.get("/api/inference-runs").json() == []
+
+
+def test_history_list_can_skip_inlined_results(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    source = storage / "imports" / "inputs" / "sample.jpg"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"source")
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        run_id = client.post("/api/inference-runs", json={"model_version_id": model_id, "mode": "image", "runtime": "pt", "sources": [str(source)], "confidence": 0.25}).json()["id"]
+
+        full = client.get("/api/inference-runs").json()
+        assert full[0]["result"]["runtime"] == "pt"
+
+        summary = client.get("/api/inference-runs", params={"include_results": "false"}).json()
+        assert [item["id"] for item in summary] == [run_id]
+        assert summary[0]["result"] is None
+
+        assert client.get(f"/api/inference-runs/{run_id}").json()["result"]["runtime"] == "pt"
 
 
 def test_rejects_unpublished_model_missing_sources_and_path_traversal(tmp_path: Path) -> None:
@@ -220,3 +265,59 @@ def test_rejects_invalid_imported_model_extension(tmp_path: Path) -> None:
         )
 
     assert response.status_code == 422
+
+
+def test_video_detail_can_skip_per_frame_items(tmp_path: Path) -> None:
+    """视频结果可以只返回汇总：60 MB 的逐帧明细不该在每次打开时下载。"""
+    storage = _storage(tmp_path)
+    source = storage / "imports" / "inputs" / "clip.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"video")
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        run_id = client.post("/api/inference-runs", json={"model_version_id": model_id, "mode": "video", "runtime": "pt", "sources": [str(source)], "confidence": 0.25}).json()["id"]
+
+        full = client.get(f"/api/inference-runs/{run_id}").json()
+        assert len(full["result"]["items"]) == 1
+
+        summary = client.get(f"/api/inference-runs/{run_id}", params={"include_items": "false"}).json()
+        result = summary["result"]
+        assert result["items_truncated"] is True
+        assert result["items"] == []
+        assert result["item_count"] == 1
+        assert result["detection_count"] == 0
+        assert result["average_inference_ms"] == pytest.approx(1.5)
+
+
+def test_history_page_paginates_filters_and_skips_results(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    inputs = storage / "imports" / "inputs"
+    inputs.mkdir(parents=True)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        created = []
+        for index in range(3):
+            source = inputs / f"sample-{index}.jpg"
+            source.write_bytes(b"source")
+            response = client.post("/api/inference-runs", json={"model_version_id": model_id, "mode": "image", "runtime": "pt", "sources": [str(source)], "confidence": 0.25})
+            assert response.status_code == 201
+            created.append(response.json()["id"])
+
+        first = client.get("/api/inference-runs/page", params={"page": 1, "page_size": 2})
+        assert first.status_code == 200
+        payload = first.json()
+        assert payload["total"] == 3
+        assert payload["page"] == 1 and payload["page_size"] == 2
+        assert len(payload["items"]) == 2
+        # 最新一条排在最前，且列表不内联结果
+        assert payload["items"][0]["id"] == created[-1]
+        assert payload["items"][0]["result"] is None
+
+        second = client.get("/api/inference-runs/page", params={"page": 2, "page_size": 2}).json()
+        assert [item["id"] for item in second["items"]] == [created[0]]
+        assert second["total"] == 3
+
+        assert client.get("/api/inference-runs/page", params={"status": "failed"}).json()["total"] == 0
+        assert client.get("/api/inference-runs/page", params={"mode": "video"}).json()["total"] == 0
+        assert client.get("/api/inference-runs/page", params={"mode": "image"}).json()["total"] == 3
+        assert client.get("/api/inference-runs/page", params={"page_size": 0}).status_code == 422

@@ -101,6 +101,8 @@ credentials.json
 secrets.*
 
 # Runtime storage and application-generated data
+/.deploy-staging/
+/.tmp-token.txt
 /.local-data/
 /storage/
 /docker-data/

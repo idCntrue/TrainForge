@@ -67,6 +67,93 @@ def test_lists_runs_with_limit_and_offset(tmp_path: Path) -> None:
     assert [run.id for run in repository.list(limit=2, offset=1)] == ["run-2", "run-1"]
 
 
+def test_pages_runs_active_first_and_reports_status_counts(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    for index in range(5):
+        repository.create(_spec(), run_id=f"run-{index}")
+    repository.transition("run-1", "running")
+    repository.transition("run-2", "cancelled")
+    for status in ("running", "evaluating", "exporting", "verifying", "completed"):
+        repository.transition("run-3", status)
+
+    assert [run.id for run in repository.list_page(limit=2)] == ["run-1", "run-4"]
+    # Queued runs share a rank, so they fall back to newest-first within the group.
+    assert [run.id for run in repository.list_page(limit=2, offset=2)] == ["run-0", "run-3"]
+    assert [run.id for run in repository.list_page(statuses=("cancelled",))] == ["run-2"]
+    assert repository.status_counts() == {
+        "running": 1,
+        "cancelled": 1,
+        "completed": 1,
+        "queued": 2,
+    }
+    assert repository.latest_completed().id == "run-3"
+
+    segmented = repository.create(
+        TrainingRunSpec(
+            name="mask run",
+            task_type="segment",
+            dataset_release_id="dataset-lights-1.0.0",
+            base_model="yolo11n-seg.pt",
+            epochs=5,
+            batch=1,
+            image_size=320,
+            device="cpu",
+        ),
+        run_id="run-segment",
+    )
+    assert segmented.spec.task_type == "segment"
+    assert [run.id for run in repository.list_page(task_type="segment")] == ["run-segment"]
+    assert repository.status_counts(task_type="detect")["queued"] == 2
+
+
+def test_search_narrows_pages_and_counts(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(replace(_spec(), name="楼板缺板 A"), run_id="run-a")
+    repository.create(replace(_spec(), name="门板缺陷 B"), run_id="run-b")
+    repository.create(replace(_spec(), name="100%_literal"), run_id="run-c")
+
+    assert [run.id for run in repository.list_page(search="缺板")] == ["run-a"]
+    assert repository.count_page(search="缺板") == 1
+    assert repository.count_page() == 3
+    # LIKE wildcards in the query are matched literally, not as patterns.
+    assert [run.id for run in repository.list_page(search="%_")] == ["run-c"]
+    assert repository.count_page(statuses=("queued",), search="板") == 2
+    assert repository.count_page(statuses=("running",), search="板") == 0
+
+
+def test_note_is_editable_after_completion_and_searchable(tmp_path: Path) -> None:
+    database = tmp_path / "factory.db"
+    repository = _repository(database)
+    repository.create(replace(_spec(), name="楼板缺板 第5轮"), run_id="run-note")
+    repository.transition("run-note", "running")
+    repository.transition("run-note", "evaluating")
+    repository.transition("run-note", "exporting")
+    repository.transition("run-note", "verifying")
+    repository.transition("run-note", "completed")
+
+    updated = repository.update_note("run-note", "  最终采用这份权重  ")
+
+    assert updated.note == "最终采用这份权重"
+    # A terminal run keeps its note across a registry reopen.
+    assert _repository(database).get_required("run-note").note == "最终采用这份权重"
+    # Notes are searchable so the reason is enough to find the run again.
+    assert [run.id for run in repository.list_page(search="采用这份")] == ["run-note"]
+    assert repository.count_page(search="采用这份") == 1
+    # Blank input clears the note instead of storing whitespace.
+    assert repository.update_note("run-note", "   ").note is None
+    assert repository.count_page(search="采用这份") == 0
+
+
+def test_clamps_stored_epoch_to_requested_count(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-epoch")
+    repository.transition("run-epoch", "running")
+
+    repository.update_runtime("run-epoch", epoch=21, total_epochs=20)
+
+    assert repository.get_required("run-epoch").epoch == 20
+
+
 def test_advances_through_release_gate_states(tmp_path: Path) -> None:
     repository = _repository(tmp_path / "factory.db")
     repository.create(_spec(), run_id="run-001")
@@ -135,3 +222,21 @@ def test_persists_recovery_lineage_without_schema_migration(tmp_path: Path) -> N
     assert loaded.spec.preset_id == "cpu-balanced"
     assert loaded.spec.patience == 25
     assert loaded.spec.augment_profile == "conservative"
+
+
+def test_persists_explicit_learning_rate_for_finetuning(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    spec = replace(_spec(), optimizer="AdamW", lr0=0.0001)
+
+    repository.create(spec, run_id="run-finetune")
+    loaded = repository.get_required("run-finetune")
+
+    assert loaded.spec.optimizer == "AdamW"
+    assert loaded.spec.lr0 == 0.0001
+
+
+def test_learning_rate_defaults_to_none_for_from_scratch_runs(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-scratch")
+
+    assert repository.get_required("run-scratch").spec.lr0 is None

@@ -1,4 +1,4 @@
-import { Alert, Button, Descriptions, Popconfirm, Space, Typography } from 'antd'
+import { Alert, Button, Descriptions, Popconfirm, Space } from 'antd'
 import { Trash2 } from 'lucide-react'
 
 import type { TrainingResourceCleanupResult } from '../../../api'
@@ -63,20 +63,18 @@ export function TrainingResourceCleanup({
   ] : []
 
   return <section className="training-resource-cleanup" aria-label="训练资源清理">
-    <Space direction="vertical" size={6}>
+    <Space direction="vertical" size={8} align="end">
       <Popconfirm
         title="释放平台可安全清理的训练资源？"
-        description="仅清理可再生成缓存和过期临时内容，活动训练期间不可执行。"
+        description="仅清理可再生成缓存和过期临时内容，活动训练期间不可执行；数据库、数据集、标注、权重和正式训练结果不受影响。"
         okText="确认释放"
         cancelText="取消"
         onConfirm={onCleanup}
         disabled={pending}
       >
-        <Button icon={<Trash2 size={16} />} loading={pending}>释放训练资源</Button>
+        <Button type="text" icon={<Trash2 size={15} />} loading={pending}>释放训练资源</Button>
       </Popconfirm>
-      <Typography.Text type="secondary">
-        数据库、数据集、标注、权重和正式训练结果不会被删除；不会结束系统进程。
-      </Typography.Text>
+      <span className="training-resource-hint">数据库、数据集、标注、权重和正式训练结果不会被删除；不会结束系统进程。</span>
       {result && <Descriptions size="small" column={3} items={resultItems} />}
       {result && result.warnings.length > 0 && <Alert type="warning" showIcon message="部分资源未能清理" description={result.warnings.join('；')} />}
     </Space>

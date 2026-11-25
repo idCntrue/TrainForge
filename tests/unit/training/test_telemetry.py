@@ -29,12 +29,26 @@ def test_omits_missing_or_blank_metrics(tmp_path: Path) -> None:
     assert parse_epoch_history(tmp_path / "missing.csv") == []
 
 
-def test_selects_best_epoch_using_task_specific_strict_map() -> None:
+def test_selects_best_epoch_using_ultralytics_fitness() -> None:
+    # Ultralytics keeps best.pt by fitness: box mAP50-95 for detect, and
+    # mask + box mAP50-95 for segment. The reported epoch must match best.pt.
     history = [
         {"epoch": 1, "map50_95_box": 0.4, "map50_95_mask": 0.6},
         {"epoch": 2, "map50_95_box": 0.7, "map50_95_mask": 0.5},
     ]
 
     assert select_best_epoch(history, "detect") == 2
-    assert select_best_epoch(history, "segment") == 1
+    assert select_best_epoch(history, "segment") == 2
     assert select_best_epoch([], "segment") is None
+
+
+def test_segment_best_epoch_matches_checkpoint_saved_on_box_plus_mask() -> None:
+    # Regression: a fine-tune whose mask metric peaked at epoch 32 while the
+    # combined fitness peaked at epoch 1 was reported as best_epoch=32, yet
+    # best.pt held the epoch-1 weights.
+    history = [
+        {"epoch": 1, "map50_95_box": 0.62505, "map50_95_mask": 0.60652},
+        {"epoch": 32, "map50_95_box": 0.59753, "map50_95_mask": 0.62406},
+    ]
+
+    assert select_best_epoch(history, "segment") == 1

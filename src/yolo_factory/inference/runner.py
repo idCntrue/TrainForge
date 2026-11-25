@@ -153,11 +153,132 @@ def ensure_browser_compatible_video(
     return [str(destination.resolve())]
 
 
-def run(manifest_path: Path) -> int:
-    from ultralytics import YOLO
+def _read_image(path: str) -> np.ndarray:
+    import cv2
 
+    data = np.fromfile(path, dtype=np.uint8)
+    image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    if image is None:
+        raise RuntimeError(f"Could not read image: {path}")
+    return image
+
+
+def _onnx_raw_diagnostic(engine, outputs) -> dict:
+    return {
+        "input": {
+            "name": engine.input.name,
+            "shape": [1, 3, engine.height, engine.width],
+            "dtype": "tensor(float)",
+        },
+        "outputs": [
+            _onnx_tensor_summary(node.name, value)
+            for node, value in zip(engine.session.get_outputs(), outputs, strict=True)
+        ],
+        "preview_limit": ONNX_RAW_PREVIEW_LIMIT,
+    }
+
+
+def _run_onnx(manifest: dict, progress_path: Path, output_directory: Path) -> int:
+    """Torch-free path: keeps the process under ~500 MB so CPU hosts can finish."""
+    import cv2
+
+    from yolo_factory.inference.onnx_engine import OnnxDetector
+
+    _emit(progress_path, "running", 5, "Loading ONNX model (onnxruntime only)")
+    engine = OnnxDetector(manifest["artifact_path"], conf=manifest["confidence"])
+    _emit(progress_path, "running", 10, "Model loaded; inference started")
+    annotated_directory = output_directory / "annotated"
+    annotated_directory.mkdir(parents=True, exist_ok=True)
+    source = prediction_source(manifest)
+    mode = manifest["mode"]
+
+    if mode == "video":
+        capture = cv2.VideoCapture(source)
+        if not capture.isOpened():
+            raise RuntimeError(f"Could not open video: {source}")
+        total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = capture.get(cv2.CAP_PROP_FPS) or 25.0
+        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        video_path = annotated_directory / f"{Path(source).stem}.avi"
+        writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (width, height))
+        if not writer.isOpened():
+            raise RuntimeError("Could not open a video writer for annotated output")
+        items: list[dict] = []
+        index = 0
+        try:
+            while True:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                detections, timing, outputs = engine.detect(frame, with_timing=True)
+                writer.write(engine.annotate(frame, detections))
+                item = {
+                    "index": index,
+                    "source": source,
+                    "detections": detections,
+                    "speed": timing,
+                    **({"raw_onnx_output": _onnx_raw_diagnostic(engine, outputs)} if index == 0 else {}),
+                }
+                items.append(item)
+                index += 1
+                if index == 1:
+                    per_frame = timing["inference"] + timing["preprocess"] + timing["postprocess"]
+                    remaining = max(total_frames - 1, 0) * per_frame / 1000
+                    if remaining > 3600:
+                        raise RuntimeError(
+                            f"CPU inference would need about {remaining / 60:.0f} minutes for {total_frames} frames "
+                            f"({per_frame / 1000:.1f} s/frame). Use image or batch mode, or run video inference on a GPU host."
+                        )
+                    _emit(progress_path, "running", 12, f"Frame 1/{total_frames or '?'} at {per_frame / 1000:.1f} s/frame")
+                if total_frames and index % 10 == 0:
+                    _emit(progress_path, "running", min(95, 10 + 85 * index / total_frames), f"Processed {index}/{total_frames} frames")
+        finally:
+            capture.release()
+            writer.release()
+        if index == 0:
+            raise RuntimeError(f"No frames could be read from {source}")
+        media = ensure_browser_compatible_video([str(video_path.resolve())])
+        payload = {"run_id": manifest["run_id"], "runtime": manifest["runtime"], "mode": mode, "items": items, "media": media}
+        (progress_path.parent / "result.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _emit(progress_path, "completed", 100, f"Completed {len(items)} item(s)")
+        return 0
+
+    items = []
+    normalized = prediction_inputs(manifest)
+    for index, path in enumerate(normalized):
+        image = _read_image(path)
+        detections, timing, outputs = engine.detect(image, with_timing=True)
+        annotated = engine.annotate(image, detections)
+        destination = annotated_directory / f"{Path(path).stem}.jpg"
+        cv2.imwrite(str(destination), annotated)
+        items.append({
+            "index": index,
+            "source": path,
+            "detections": detections,
+            "speed": timing,
+            "media_path": str(destination.resolve()),
+            "raw_onnx_output": _onnx_raw_diagnostic(engine, outputs),
+        })
+        progress = min(95, 10 + 85 * (index + 1) / max(1, len(normalized)))
+        _emit(progress_path, "running", progress, f"Processed {index + 1} item(s)")
+    media = sorted(str(path.resolve()) for path in annotated_directory.rglob("*") if path.is_file())
+    payload = {"run_id": manifest["run_id"], "runtime": manifest["runtime"], "mode": mode, "items": items, "media": media}
+    (progress_path.parent / "result.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _emit(progress_path, "completed", 100, f"Completed {len(items)} item(s)")
+    return 0
+
+
+def run(manifest_path: Path) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     progress_path = manifest_path.parent / "progress.jsonl"
+    if manifest["runtime"] == "onnx":
+        output_directory = manifest_path.parent / "outputs"
+        output_directory.mkdir()
+        return _run_onnx(manifest, progress_path, output_directory)
+
+    from ultralytics import YOLO
+
     _emit(progress_path, "running", 5, "Loading model")
     output_directory = manifest_path.parent / "outputs"
     output_directory.mkdir()

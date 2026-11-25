@@ -5,6 +5,7 @@ import pytest
 import yaml
 from PIL import Image
 
+from yolo_factory.common.hashing import sha256_file
 from yolo_factory.config.models import TaskConfig
 from yolo_factory.datasets.release import release_dataset
 from yolo_factory.registry.database import create_registry, session_scope
@@ -144,3 +145,116 @@ def test_releases_native_source_index_with_requested_split_ratios(tmp_path: Path
     assert manifest["split_counts"] == {"train": 7, "val": 2, "test": 1}
     assert manifest["requested_ratios"] == {"train": 70, "val": 20, "test": 10}
     assert sum(len(list((result.release_path / split / "images").glob("*"))) for split in ("train", "val", "test")) == 10
+    split_index = json.loads((result.release_path / "split-index.json").read_text(encoding="utf-8"))
+    assert split_index["strategy"] == "grouped-stratified"
+    assert manifest["split_positive_counts"] == {"train": 7, "val": 2, "test": 1}
+    assert len(split_index["samples"]) == 10
+
+
+def test_incremental_release_freezes_eval_splits_and_adds_new_samples_to_train(tmp_path: Path) -> None:
+    task, registry, storage = _arrange(tmp_path)
+    extracted = storage / "annotation-exports" / "lights" / "rf" / "1" / "extracted"
+    import shutil
+    shutil.rmtree(extracted)
+    entries = []
+    for index in range(6):
+        image = extracted / "train" / "images" / f"sample-{index}.jpg"
+        label = extracted / "train" / "labels" / f"sample-{index}.txt"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        label.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (16, 16), (index * 30, 1, 1)).save(image)
+        label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+        entries.append({"frame_id": f"frame-{index}", "image_name": image.name, "source_group": f"video-{index}"})
+    (extracted / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
+    baseline = release_dataset(
+        task, "annotation-lights-rf-1", "1.0.0", storage, registry, RecordingDvc(),
+        display_name="基准", split_ratios={"train": 50, "val": 25, "test": 25},
+    )
+    baseline_index = json.loads((baseline.release_path / "split-index.json").read_text(encoding="utf-8"))
+    eval_hashes = {
+        split: {
+            path.name: sha256_file(path)
+            for path in (baseline.release_path / split).rglob("*")
+            if path.is_file()
+        }
+        for split in ("val", "test")
+    }
+
+    second_root = storage / "annotation-exports" / "lights" / "native" / "2" / "extracted"
+    shutil.copytree(extracted, second_root)
+    new_image = second_root / "train" / "images" / "hard-negative.jpg"
+    Image.new("RGB", (16, 16), (250, 250, 250)).save(new_image)
+    (second_root / "train" / "labels" / "hard-negative.txt").write_text("", encoding="utf-8")
+    entries.append({"frame_id": "hard-negative", "image_name": new_image.name, "source_group": "feedback-batch-1"})
+    (second_root / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
+    with session_scope(registry) as session:
+        session.add(AnnotationExport(
+            id="annotation-lights-native-2", task_id="lights", provider_project="native",
+            provider_version="2", zip_path="annotation-exports/lights/native/2/original.zip", sha256="b" * 64,
+        ))
+
+    result = release_dataset(
+        task, "annotation-lights-native-2", "1.0.1", storage, registry, RecordingDvc(),
+        display_name="增量", split_mode="incremental_train_only",
+        base_release_id=baseline.release_id,
+    )
+
+    assert (result.release_path / "train" / "images" / "hard-negative.jpg").is_file()
+    assert (result.release_path / "train" / "labels" / "hard-negative.txt").read_bytes() == b""
+    for split in ("val", "test"):
+        assert {
+            path.name: sha256_file(path)
+            for path in (result.release_path / split).rglob("*")
+            if path.is_file()
+        } == eval_hashes[split]
+    incremental_index = json.loads((result.release_path / "split-index.json").read_text(encoding="utf-8"))
+    assert incremental_index["strategy"] == "incremental-train-only"
+    assert incremental_index["base_release_id"] == baseline.release_id
+    assignments = {sample["frame_id"]: sample for sample in incremental_index["samples"]}
+    assert assignments["hard-negative"]["split"] == "train"
+    assert assignments["hard-negative"]["assignment_reason"] == "new-training-sample"
+    for sample in baseline_index["samples"]:
+        assert assignments[sample["frame_id"]]["split"] == sample["split"]
+
+
+def test_incremental_release_rejects_new_sample_from_frozen_eval_source_group(tmp_path: Path) -> None:
+    task, registry, storage = _arrange(tmp_path)
+    extracted = storage / "annotation-exports" / "lights" / "rf" / "1" / "extracted"
+    import shutil
+    shutil.rmtree(extracted)
+    entries = []
+    for index in range(6):
+        image = extracted / "train" / "images" / f"sample-{index}.jpg"
+        label = extracted / "train" / "labels" / f"sample-{index}.txt"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        label.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (16, 16), (index * 30, 2, 2)).save(image)
+        label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+        entries.append({"frame_id": f"frame-{index}", "image_name": image.name, "source_group": f"video-{index}"})
+    (extracted / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
+    baseline = release_dataset(
+        task, "annotation-lights-rf-1", "1.0.0", storage, registry, RecordingDvc(),
+        display_name="基准", split_ratios={"train": 50, "val": 25, "test": 25},
+    )
+    baseline_index = json.loads((baseline.release_path / "split-index.json").read_text(encoding="utf-8"))
+    eval_group = next(sample["source_group"] for sample in baseline_index["samples"] if sample["split"] != "train")
+
+    second_root = storage / "annotation-exports" / "lights" / "native" / "2" / "extracted"
+    shutil.copytree(extracted, second_root)
+    new_image = second_root / "train" / "images" / "leaking.jpg"
+    Image.new("RGB", (16, 16), "white").save(new_image)
+    (second_root / "train" / "labels" / "leaking.txt").write_text("", encoding="utf-8")
+    entries.append({"frame_id": "leaking", "image_name": new_image.name, "source_group": eval_group})
+    (second_root / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
+    with session_scope(registry) as session:
+        session.add(AnnotationExport(
+            id="annotation-lights-native-2", task_id="lights", provider_project="native",
+            provider_version="2", zip_path="annotation-exports/lights/native/2/original.zip", sha256="b" * 64,
+        ))
+
+    with pytest.raises(ValueError, match="frozen val/test source group"):
+        release_dataset(
+            task, "annotation-lights-native-2", "1.0.1", storage, registry, RecordingDvc(),
+            display_name="增量", split_mode="incremental_train_only",
+            base_release_id=baseline.release_id,
+        )

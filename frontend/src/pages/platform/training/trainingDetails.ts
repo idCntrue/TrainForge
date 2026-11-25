@@ -8,9 +8,58 @@ export function formatDuration(seconds: number | null | undefined) {
 
 type RunStatus = 'queued' | 'running' | 'evaluating' | 'exporting' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 
+export interface RunVerdict {
+  tone: 'success' | 'info' | 'warning' | 'error'
+  title: string
+  detail: string
+}
+
+/** The one sentence a user should read first when opening a run. */
+export function runVerdict(run: { status: RunStatus; epoch: number; epochs: number }): RunVerdict {
+  switch (run.status) {
+    case 'completed':
+      return {
+        tone: 'success',
+        title: '训练完成，可以注册为候选模型',
+        detail: '训练流程已正常结束，候选模型使用 best.pt；注册后需要经过模型门禁才能发布。',
+      }
+    case 'failed':
+      return {
+        tone: 'error',
+        title: '训练失败，需要处理',
+        detail: '在「概览」里查看失败原因和建议的恢复方式，历史产物仍然保留。',
+      }
+    case 'interrupted':
+      return {
+        tone: 'warning',
+        title: '训练被中断',
+        detail: `已完成的轮次和产物仍然保留，停在第 ${run.epochs > 0 ? Math.min(run.epoch, run.epochs) : run.epoch}/${run.epochs} 轮；可检查环境后重新发起。`,
+      }
+    case 'cancelled':
+      return {
+        tone: 'warning',
+        title: '训练已取消',
+        detail: '运行记录和已有产物保留，可参考本次配置重新发起。',
+      }
+    case 'queued':
+      return {
+        tone: 'info',
+        title: '排队等待开始',
+        detail: '前面的任务结束后会自动开始，不需要留在这个页面等待。',
+      }
+    default:
+      return {
+        tone: 'info',
+        title: '训练进行中',
+        detail: '进度会自动刷新；可以离开页面，训练会在后台继续。',
+      }
+  }
+}
+
 export function epochProgressText(status: RunStatus, epoch: number, totalEpochs: number): string {
-  const progress = `${epoch} / ${totalEpochs}`
-  return status === 'completed' && epoch < totalEpochs ? `${progress}（已提前停止）` : progress
+  const current = totalEpochs > 0 ? Math.min(epoch, totalEpochs) : epoch
+  const progress = `${current} / ${totalEpochs}`
+  return status === 'completed' && current < totalEpochs ? `${progress}（已提前停止）` : progress
 }
 
 export function timingText(

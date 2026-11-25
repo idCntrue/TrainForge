@@ -69,7 +69,8 @@ def _validate_label(
     task: TaskConfig,
     counts: list[int],
     issues: list[ValidationIssue],
-) -> None:
+) -> int:
+    annotated = 0
     for line_number, line in enumerate(
         path.read_text(encoding="utf-8").splitlines(), start=1
     ):
@@ -135,6 +136,8 @@ def _validate_label(
             )
         if class_id is not None:
             counts[class_id] += 1
+            annotated += 1
+    return annotated
 
 
 def _write_outputs(
@@ -195,6 +198,8 @@ def validate_dataset(root: Path, task: TaskConfig) -> ValidationReport:
     counts = [0] * len(task.classes)
     hashes: dict[str, tuple[str, Path]] = {}
     sample_count = 0
+    split_samples = {split: 0 for split in SPLITS}
+    split_positives = {split: 0 for split in SPLITS}
     previous_cache = _read_cache(root)
     current_cache: dict[str, dict] = {}
 
@@ -206,6 +211,7 @@ def validate_dataset(root: Path, task: TaskConfig) -> ValidationReport:
             if not image_path.is_file() or image_path.suffix.lower() not in IMAGE_EXTENSIONS:
                 continue
             sample_count += 1
+            split_samples[split] += 1
             relative_key = image_path.relative_to(root).as_posix()
             stat = image_path.stat()
             cached = previous_cache.get(relative_key)
@@ -257,7 +263,22 @@ def validate_dataset(root: Path, task: TaskConfig) -> ValidationReport:
                     _issue("missing_label", image_path, root, "matching label is missing")
                 )
                 continue
-            _validate_label(label_path, root, task, counts, issues)
+            split_positives[split] += _validate_label(label_path, root, task, counts, issues)
+
+    # A split whose frames are all unannotated cannot score a model: val mAP is
+    # undefined and best.pt is chosen by nothing. Refuse to publish such a split.
+    if sum(split_positives.values()):
+        for split in SPLITS:
+            if split_samples[split] and not split_positives[split]:
+                issues.append(
+                    _issue(
+                        "empty_split_annotations",
+                        root / split,
+                        root,
+                        f"{split} holds {split_samples[split]} images but no annotations; "
+                        "move annotated frames into it before publishing",
+                    )
+                )
 
     ordered_issues = tuple(sorted(issues, key=lambda item: (item.path, item.code)))
     _write_cache(root, current_cache)

@@ -1,4 +1,285 @@
+import { apiRequest, refreshSession } from './api/client'
 import { createRequestId } from './requestId'
+import { splitImageUploadBatches } from './uploadPolicy'
+
+/** One bounded page of a list that also reports how many rows exist in total. */
+export interface WorkspaceList<T> {
+  items: T[]
+  total: number
+  limit: number
+}
+
+/**
+ * Everything the workbench shell and home page render, fetched in one request.
+ * Lists are capped by the server; `total` says how many rows exist so a view
+ * that needs the full set can ask for it only when the user opens that view.
+ */
+export interface WorkspaceOverview {
+  summary: DashboardSummary
+  tasks: TaskSummary[]
+  collections: WorkspaceList<VideoCollectionSummary>
+  releases: WorkspaceList<DatasetReleaseSummary>
+  training_runs: WorkspaceList<TrainingRunApiResponse>
+  models: WorkspaceList<ModelVersionApiResponse>
+  inference_runs: WorkspaceList<InferenceRunApiResponse>
+  feedback: FeedbackOverview
+  health: HealthStatus
+}
+
+/** SAM2 checkpoints offered for Smart Select; must match the API whitelist. */
+export type SamModel = 'sam2_t.pt' | 'sam2_s.pt' | 'sam2_b.pt'
+
+/** Wire protocols the server can actually call. */
+export type AiApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic_messages'
+
+export interface AiModelReasoning {
+  mode: 'none' | 'effort' | 'budget' | string
+  levels: string[]
+  default: string | null
+}
+
+export interface AiModelEntry {
+  id: string
+  vision: boolean
+  reasoning?: AiModelReasoning | null
+}
+
+export interface AiCapabilityInfo {
+  status: string
+  message: string
+  at: string | null
+  latency_ms: number | null
+  sample: string | null
+  model: string | null
+  level: string | null
+}
+
+export interface AiTestInfo {
+  status: string
+  message: string
+  at: string | null
+  latency_ms: number | null
+}
+
+export interface AiConnection {
+  id: string
+  name: string
+  base_url: string
+  api_key_last4: string
+  api_style: AiApiStyle
+  auth_header: string | null
+  auth_prefix: string | null
+  default_model: string | null
+  models: AiModelEntry[]
+  capabilities: Record<string, AiCapabilityInfo>
+  enabled: boolean
+  daily_call_limit: number
+  currency: string
+  input_price_per_million: number | null
+  output_price_per_million: number | null
+  last_test: AiTestInfo | null
+  last_used_at: string | null
+  created_at: string
+  updated_at: string
+  today_calls: number
+  today_tokens: number
+  today_cost: number | null
+}
+
+export interface AiConnectionInput {
+  name: string
+  base_url: string
+  api_key: string
+  api_style?: AiApiStyle
+  auth_header?: string | null
+  auth_prefix?: string | null
+  daily_call_limit?: number
+  currency?: string
+  input_price_per_million?: number | null
+  output_price_per_million?: number | null
+}
+
+export interface AiConnectionPatch {
+  name?: string
+  base_url?: string
+  api_key?: string
+  api_style?: AiApiStyle
+  auth_header?: string | null
+  auth_prefix?: string | null
+  default_model?: string | null
+  daily_call_limit?: number
+  currency?: string
+  input_price_per_million?: number | null
+  output_price_per_million?: number | null
+  enabled?: boolean
+}
+
+export interface AiCapabilityProbeRequest {
+  model?: string | null
+  checks?: Array<'text' | 'vision'>
+  level?: string | null
+}
+
+export interface AiCapabilityProbeResult {
+  model: string
+  level: string | null
+  results: Record<string, AiCapabilityInfo>
+  connection: AiConnection
+}
+
+export interface AiConnectionTest {
+  ok: boolean
+  base_url: string
+  message: string
+  latency_ms: number | null
+  models: AiModelEntry[]
+  tested_at: string
+}
+
+export interface AiUsageTotals {
+  calls: number
+  success_calls: number
+  error_calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  cost_by_currency: Record<string, number>
+}
+
+export interface AiUsageBucket {
+  key: string
+  label: string
+  calls: number
+  total_tokens: number
+  currency: string | null
+  estimated_cost: number | null
+  cost_by_currency: Record<string, number>
+}
+
+export interface AiUsageDaily {
+  date: string
+  calls: number
+  total_tokens: number
+  cost_by_currency: Record<string, number>
+}
+
+export interface AiUsageSummary {
+  days: number
+  since: string
+  until: string
+  utc_offset_minutes: number
+  totals: AiUsageTotals
+  today: AiUsageTotals
+  by_connection: AiUsageBucket[]
+  by_model: AiUsageBucket[]
+  daily: AiUsageDaily[]
+}
+
+export interface AiUsageEvent {
+  id: string
+  connection_id: string
+  connection_name: string
+  model: string
+  purpose: string
+  status: string
+  error_code: string | null
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost: number | null
+  currency: string
+  latency_ms: number | null
+  created_at: string
+}
+
+export interface AiUsageEventPage {
+  items: AiUsageEvent[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export type FeedbackCategory = 'feedback' | 'bug' | 'feature'
+export type FeedbackStatus = 'open' | 'planned' | 'doing' | 'done' | 'declined'
+
+export interface FeedbackOverview {
+  current_release: { id: string; version: string; title: string } | null
+  unread: number
+  releases: number
+}
+
+export interface FeedbackAuthor {
+  id: string
+  display_name: string
+  is_admin: boolean
+  is_deleted: boolean
+}
+
+export interface AppReleaseSummary {
+  id: string
+  version: string
+  title: string
+  notes: string
+  published_at: string
+  is_current: boolean
+  post_count: number
+  unread_count: number
+}
+
+export interface FeedbackPost {
+  id: string
+  seq: number
+  release_id: string
+  category: FeedbackCategory
+  body: string
+  status: FeedbackStatus
+  edited_at: string | null
+  created_at: string
+  updated_at: string
+  author: FeedbackAuthor
+  like_count: number
+  reply_count: number
+  liked_by_me: boolean
+}
+
+export interface FeedbackReply {
+  id: string
+  post_id: string
+  body: string
+  created_at: string
+  author: FeedbackAuthor
+}
+
+export interface FeedbackEvent {
+  kind: 'created' | 'edited' | 'status'
+  at: string
+  actor_name: string | null
+  from_status: FeedbackStatus | null
+  to_status: FeedbackStatus | null
+}
+
+export interface FeedbackPostDetail {
+  post: FeedbackPost
+  replies: FeedbackReply[]
+  events: FeedbackEvent[]
+}
+
+export interface FeedbackBoard {
+  release: AppReleaseSummary
+  pinned: FeedbackPost[]
+  items: FeedbackPost[]
+  total: number
+  counts: {
+    category: Record<FeedbackCategory, number>
+    status: Record<FeedbackStatus, number>
+  }
+}
+
+export interface FeedbackVoteResult {
+  post_id: string
+  like_count: number
+  liked: boolean
+}
 
 export interface DashboardSummary {
   tasks: number
@@ -11,6 +292,7 @@ export interface DashboardSummary {
 
 export interface TaskSummary {
   id: string
+  display_name?: string | null
   task_type: 'detect' | 'segment'
   annotation_format: string
   classes: string[]
@@ -20,9 +302,46 @@ export interface TaskSummary {
 
 export interface CreateTaskRequest {
   id: string
+  display_name?: string
   task_type: 'detect' | 'segment'
   classes: string[]
   class_display_names?: Record<string, string>
+}
+
+export interface TaskReleaseBrief {
+  id: string
+  version: string
+  display_name?: string | null
+  status: string
+  created_at: string
+}
+
+/** `GET /api/tasks/overview`：任务契约 + 下游数据聚合，全部来自数据库统计。 */
+export interface TaskUsage {
+  image_total: number
+  image_pending: number
+  image_annotated: number
+  image_reviewed: number
+  class_shape_counts: Record<string, number>
+  collections: number
+  video_assets: number
+  video_bytes: number
+  dataset_releases: number
+  latest_release_at: string | null
+  recent_releases: TaskReleaseBrief[]
+  training_runs: number
+  active_training_runs: number
+  latest_training_at: string | null
+  models: number
+  published_models: number
+  latest_model_at: string | null
+  inference_runs: number
+  latest_inference_at: string | null
+  last_activity_at: string | null
+}
+
+export interface TaskOverview extends TaskSummary {
+  usage: TaskUsage
 }
 
 export interface VideoCollectionSummary {
@@ -31,6 +350,64 @@ export interface VideoCollectionSummary {
   asset_count: number
   total_size_bytes: number
   created_at: string
+}
+
+export interface VideoCollectionOverview extends VideoCollectionSummary {
+  video_count: number
+  image_count: number
+  frame_batches: number
+  latest_batch_id: string | null
+  latest_batch_at: string | null
+  frame_total: number
+  frame_selected: number
+  frame_rejected: number
+  frame_candidate: number
+  preview_frame_id: string | null
+  asset_names: string[]
+  annotation_total: number
+  annotation_pending: number
+  annotation_annotated: number
+  annotation_reviewed: number
+}
+
+export interface VideoCollectionAssetSummary {
+  id: string
+  original_name: string
+  size_bytes: number
+  kind: 'video' | 'image'
+  preview_frame_id: string | null
+}
+
+export interface FrameBatchBrief {
+  id: string
+  created_at: string
+  frame_total: number
+  frame_selected: number
+  frame_rejected: number
+  frame_candidate: number
+  interval_seconds: number | null
+  jpeg_quality: number | null
+  start_seconds: number | null
+  end_seconds: number | null
+  max_frames: number | null
+}
+
+export interface FrameExtractParams {
+  interval: number
+  quality: number
+  startSeconds?: number | null
+  endSeconds?: number | null
+  maxFrames?: number | null
+}
+
+export interface VideoCollectionContents {
+  collection: VideoCollectionOverview
+  assets: VideoCollectionAssetSummary[]
+  asset_total: number
+  asset_page: number
+  asset_page_size: number
+  batches: FrameBatchBrief[]
+  preview_frame_ids: string[]
 }
 
 export interface DatasetReleaseSummary {
@@ -45,6 +422,7 @@ export interface DatasetReleaseSummary {
   requested_ratios: { train: number; val: number; test: number } | null
   actual_ratios: Record<string, number>
   split_counts: Record<string, number>
+  sample_count?: number | null
   split_seed: number | null
   grouping_strategy: string | null
 }
@@ -102,6 +480,46 @@ export interface HealthStatus {
   versions: VersionInfo
   active_jobs: ActiveJobs
   database: DatabaseInfo
+}
+
+/** `GET /api/health/details`：比 /health 多出内存水位、GPU 利用率和数据库完整性。 */
+export interface HealthDetails {
+  sampled_at: string
+  api_process_rss_bytes: number | null
+  memory: Record<string, number | null>
+  storage: {
+    total_bytes: number
+    used_bytes: number
+    free_bytes: number
+    free_percent: number
+  }
+  gpu: {
+    name: string
+    memory_total_bytes: number
+    memory_used_bytes: number
+    utilization_percent: number
+  } | null
+  sqlite: {
+    quick_check: string
+    database_bytes: number
+    wal_bytes: number
+  }
+  active_work: {
+    training: number
+    inference: number
+    background_jobs: number
+    heavy_operation: string | null
+  }
+  warnings: string[]
+}
+
+export interface DatabaseBackupInfo {
+  id: string
+  relative_path: string
+  size_bytes: number
+  sha256: string
+  integrity_check: string
+  created_at: string
 }
 
 export interface JobStatus {
@@ -210,6 +628,33 @@ export interface TrainingRunApiResponse {
   close_mosaic: number
   augment_profile: 'conservative' | 'standard'
   augmentation: TrainingAugmentationOptions
+  note?: string | null
+}
+
+export interface TrainingRunCountsApiResponse {
+  all: number
+  active: number
+  done: number
+  problem: number
+  training: number
+  queued: number
+}
+
+export interface TrainingRunPageApiResponse {
+  items: TrainingRunApiResponse[]
+  total: number
+  limit: number
+  offset: number
+  counts: TrainingRunCountsApiResponse
+  latest_completed: TrainingRunApiResponse | null
+}
+
+export interface TrainingRunPageQuery {
+  group: 'all' | 'active' | 'done' | 'problem'
+  taskType?: 'detect' | 'segment'
+  search?: string
+  limit: number
+  offset: number
 }
 
 export interface TrainingRecoveryOptions {
@@ -334,6 +779,7 @@ export interface CreateTrainingRunApiRequest {
 
 export interface TrainingApiClient {
   listTrainingRuns(): Promise<TrainingRunApiResponse[]>
+  listTrainingRunPage(query: TrainingRunPageQuery): Promise<TrainingRunPageApiResponse>
   getTrainingRun(id: string): Promise<TrainingRunApiResponse>
   createTrainingRun(input: CreateTrainingRunApiRequest): Promise<TrainingRunApiResponse>
   refreshTrainingRun(id: string, signal?: AbortSignal): Promise<TrainingRunApiResponse>
@@ -415,6 +861,14 @@ export interface ModelGateRunDeleteApiResponse {
   model: ModelVersionApiResponse
 }
 
+/** `GET /api/inference-runs/page` 的一页历史（不含内联结果）。 */
+export interface InferenceRunPage {
+  items: InferenceRunApiResponse[]
+  total: number
+  page: number
+  page_size: number
+}
+
 export interface InferenceRunApiResponse {
   id: string
   model_version_id: string | null
@@ -428,7 +882,15 @@ export interface InferenceRunApiResponse {
   message: string
   output_directory: string | null
   result_path: string | null
-  result: { items?: Array<{ source: string; detections: InferenceDetectionApiResponse[]; speed?: { inference?: number }; media_path?: string | null; raw_onnx_output?: RawOnnxOutputApiResponse; raw_onnx_output_error?: string }>; media?: string[] } | null
+  result: {
+    items?: Array<{ source: string; detections: InferenceDetectionApiResponse[]; speed?: { inference?: number }; media_path?: string | null; raw_onnx_output?: RawOnnxOutputApiResponse; raw_onnx_output_error?: string }>
+    media?: string[]
+    // 视频结果可以只返回汇总（include_items=false），不返回逐帧明细
+    items_truncated?: boolean
+    item_count?: number
+    detection_count?: number
+    average_inference_ms?: number | null
+  } | null
   created_at: string
   updated_at: string
   finished_at: string | null
@@ -489,9 +951,96 @@ export interface AnnotationShapeApiResponse {
   class_name: string
   shape_type: 'box' | 'polygon'
   coordinates: number[]
-  source: 'manual' | 'sam2'
+  source: 'manual' | 'sam2' | 'model'
+  status: 'draft' | 'confirmed'
+  confidence?: number | null
+  model_source?: string | null
   created_at: string
   updated_at: string
+}
+
+export interface LabelModelApiResponse {
+  model_source: string
+  name: string
+  task_type: 'detect' | 'segment'
+  published_at?: string | null
+  mapped_classes: number
+  unmapped_classes: string[]
+  classes: string[]
+}
+
+export interface AnnotationDetectApiResponse {
+  image: AnnotationImageApiResponse
+  created: number
+  unmapped_classes: string[]
+  model_was_loaded: boolean
+}
+
+export type AiReviewFindingKind = 'missing' | 'wrong_class' | 'duplicate' | 'loose_box'
+
+export interface AiReviewFindingApiResponse {
+  kind: AiReviewFindingKind | string
+  /** Null when the model described a problem it could not tie to a real box. */
+  shape_id: string | null
+  ref: string | null
+  expected_class: string | null
+  message: string
+  confidence: number | null
+}
+
+export interface AiFrameReviewApiResponse {
+  id: string
+  frame_id: string
+  task_id: string
+  connection_id: string
+  connection_name: string
+  model: string
+  level: string | null
+  verdict: 'ok' | 'suspect'
+  summary: string
+  findings: AiReviewFindingApiResponse[]
+  /** Findings dropped because they referenced boxes that do not exist. */
+  dropped: number
+  shape_count: number
+  prompt_tokens: number
+  completion_tokens: number
+  estimated_cost: number | null
+  currency: string
+  latency_ms: number | null
+  created_at: string
+}
+
+export interface AiFrameReviewRequest {
+  connection_id?: string | null
+  model?: string | null
+  level?: string | null
+}
+
+export interface PrelabelRunApiResponse {
+  id: string
+  job_id?: string | null
+  batch_id?: string | null
+  task_id: string
+  model_source: string
+  model_name: string
+  confidence: number
+  iou: number
+  status: string
+  frames_total: number
+  frames_processed: number
+  frames_skipped: number
+  shapes_created: number
+  unmapped_classes: string[]
+  error?: string | null
+  started_at: string
+  finished_at?: string | null
+}
+
+export interface PrelabelStatsApiResponse {
+  model_source: string | null
+  totals: { created: number; draft: number; confirmed: number; rejected: number }
+  adoption_rate: number | null
+  by_class: Array<{ class_name: string; status: string; count: number }>
 }
 
 export interface AnnotationImageApiResponse {
@@ -507,6 +1056,9 @@ export interface AnnotationImageApiResponse {
   shapes: AnnotationShapeApiResponse[]
   created_at: string
   updated_at: string
+  source_name?: string | null
+  frame_index?: number | null
+  timestamp_ms?: number | null
 }
 
 export interface AnnotationImageSummaryApiResponse {
@@ -518,6 +1070,9 @@ export interface AnnotationImageSummaryApiResponse {
   shape_count: number
   created_at: string
   updated_at: string
+  source_name?: string | null
+  frame_index?: number | null
+  timestamp_ms?: number | null
 }
 
 export interface AnnotationImagePageResponse {
@@ -533,13 +1088,39 @@ export interface AnnotationSyncApiResponse {
   total_count: number
 }
 
+export interface AnnotationQualityIssueApiResponse {
+  code: string
+  severity: 'error' | 'warning'
+  frame_id: string
+  message: string
+  shape_id?: string | null
+  related_shape_id?: string | null
+  class_name?: string | null
+  object_number?: number | null
+  related_object_number?: number | null
+  source_name?: string | null
+  frame_index?: number | null
+}
+
+export interface AnnotationQualityReportApiResponse {
+  task_id: string
+  scanned_images: number
+  scanned_shapes: number
+  images_with_issues: number
+  error_count: number
+  warning_count: number
+  code_counts: Record<string, number>
+  issues: AnnotationQualityIssueApiResponse[]
+  truncated: boolean
+}
+
 export interface AnnotationShapeMutation {
   revision: number
   class_id: number
   class_name: string
   shape_type: 'box' | 'polygon'
   coordinates: number[]
-  source?: 'manual' | 'sam2'
+  source?: 'manual' | 'sam2' | 'model'
 }
 
 export interface TrainingStorageErrorDetail {
@@ -565,8 +1146,8 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   let response: Response
   try {
     response = signal
-      ? await fetch(`${API_BASE_URL}${path}`, { signal })
-      : await fetch(`${API_BASE_URL}${path}`)
+      ? await apiRequest(path, { signal })
+      : await apiRequest(path)
   } catch {
     throw new Error('API 服务未启动，请运行 scripts/start-ui.ps1')
   }
@@ -579,7 +1160,7 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 async function downloadBlob(path: string): Promise<{ blob: Blob; filename?: string }> {
-  const response = await fetch(`${API_BASE_URL}${path}`)
+  const response = await apiRequest(path)
   if (!response.ok) throw new Error(errorDetail(await response.text().catch(() => '')) || `API request failed: HTTP ${response.status}`)
   const filename = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1]
   return { blob: await response.blob(), filename }
@@ -588,7 +1169,7 @@ async function downloadBlob(path: string): Promise<{ blob: Blob; filename?: stri
 async function postJson<T>(path: string, body: any, signal?: AbortSignal): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
+    response = await apiRequest(path, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -640,7 +1221,7 @@ function errorDetail(errorText: string): string {
 }
 
 async function mutateJson<T>(method: 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await apiRequest(path, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -654,7 +1235,21 @@ async function mutateJson<T>(method: 'PATCH' | 'PUT' | 'DELETE', path: string, b
 }
 
 async function deleteResource(path: string): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}${path}`, { method: 'DELETE' })
+  const response = await apiRequest(path, { method: 'DELETE' })
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => '')
+    const detail = errorDetail(errorText)
+    throw new Error(detail || `API request failed: HTTP ${response.status}`)
+  }
+}
+
+/** POST that answers 204 No Content (mark-as-read and similar). */
+async function postVoid(path: string, body: unknown): Promise<void> {
+  const response = await apiRequest(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
   if (!response.ok) {
     const errorText = await response.text().catch(() => '')
     const detail = errorDetail(errorText)
@@ -663,7 +1258,7 @@ async function deleteResource(path: string): Promise<void> {
 }
 
 async function postForm<T>(path: string, form: FormData): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, { method: 'POST', body: form })
+  const response = await apiRequest(path, { method: 'POST', body: form })
   if (!response.ok) {
     const errorText = await response.text().catch(() => '')
     throw new Error(errorText || `API request failed: HTTP ${response.status}`)
@@ -672,6 +1267,28 @@ async function postForm<T>(path: string, form: FormData): Promise<T> {
 }
 
 async function postFormWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void): Promise<T> {
+  try {
+    return await uploadWithProgress<T>(path, form, onProgress)
+  } catch (error) {
+    // A long upload can outlive a short-lived access token; refresh once and retry.
+    if ((error as { status?: number }).status === 401 && (await refreshSession())) {
+      return uploadWithProgress<T>(path, form, onProgress)
+    }
+    throw error
+  }
+}
+
+/** Only append settings the user actually set; an empty field must stay unset server-side. */
+function appendFrameExtractParams(form: FormData, params: FrameExtractParams | undefined): void {
+  if (!params) return
+  form.append('interval', String(params.interval))
+  form.append('quality', String(params.quality))
+  if (params.startSeconds != null) form.append('start_seconds', String(params.startSeconds))
+  if (params.endSeconds != null) form.append('end_seconds', String(params.endSeconds))
+  if (params.maxFrames != null) form.append('max_frames', String(params.maxFrames))
+}
+
+function uploadWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest()
     request.open('POST', `${API_BASE_URL}${path}`)
@@ -689,7 +1306,9 @@ async function postFormWithProgress<T>(path: string, form: FormData, onProgress?
         }
         return
       }
-      reject(new Error(errorDetail(request.responseText) || `API request failed: HTTP ${request.status}`))
+      const failure = new Error(errorDetail(request.responseText) || `API request failed: HTTP ${request.status}`) as Error & { status?: number }
+      failure.status = request.status
+      reject(failure)
     }
     request.onerror = () => reject(new Error('文件上传失败，请检查网络后重试'))
     request.send(form)
@@ -698,17 +1317,73 @@ async function postFormWithProgress<T>(path: string, form: FormData, onProgress?
 
 export const api = {
   dashboard: () => getJson<DashboardSummary>('/dashboard'),
+  workspaceOverview: () => getJson<WorkspaceOverview>('/workspace-overview'),
+  appReleases: () => getJson<AppReleaseSummary[]>('/releases'),
+  feedbackBoard: (
+    releaseId: string,
+    params: {
+      sort?: 'new' | 'top'
+      category?: FeedbackCategory
+      status?: FeedbackStatus | 'open' | 'closed' | 'all'
+      limit?: number
+      offset?: number
+    } = {},
+  ) => {
+    const query = new URLSearchParams()
+    if (params.sort) query.set('sort', params.sort)
+    if (params.category) query.set('category', params.category)
+    if (params.status) query.set('status', params.status)
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    if (params.offset !== undefined) query.set('offset', String(params.offset))
+    const suffix = query.toString()
+    return getJson<FeedbackBoard>(
+      `/releases/${encodeURIComponent(releaseId)}/feedback${suffix ? `?${suffix}` : ''}`,
+    )
+  },
+  createFeedbackPost: (releaseId: string, input: { category: FeedbackCategory; body: string }) =>
+    postJson<FeedbackPost>(`/releases/${encodeURIComponent(releaseId)}/feedback`, input),
+  feedbackDetail: (postId: string) =>
+    getJson<FeedbackPostDetail>(`/feedback/${encodeURIComponent(postId)}`),
+  updateFeedbackPost: (postId: string, input: { body?: string; status?: FeedbackStatus }) =>
+    mutateJson<FeedbackPost>('PATCH', `/feedback/${encodeURIComponent(postId)}`, input),
+  deleteFeedbackPost: (postId: string) =>
+    deleteResource(`/feedback/${encodeURIComponent(postId)}`),
+  createFeedbackReply: (postId: string, body: string) =>
+    postJson<FeedbackReply>(`/feedback/${encodeURIComponent(postId)}/replies`, { body }),
+  deleteFeedbackReply: (replyId: string) =>
+    deleteResource(`/feedback/replies/${encodeURIComponent(replyId)}`),
+  voteFeedbackPost: (postId: string) =>
+    postJson<FeedbackVoteResult>(`/feedback/${encodeURIComponent(postId)}/vote`, {}),
+  unvoteFeedbackPost: (postId: string) =>
+    mutateJson<FeedbackVoteResult>('DELETE', `/feedback/${encodeURIComponent(postId)}/vote`),
+  markFeedbackSeen: (releaseId: string) => postVoid('/feedback/seen', { release_id: releaseId }),
+  updateAppRelease: (releaseId: string, input: { title?: string; notes?: string }) =>
+    mutateJson<AppReleaseSummary>('PATCH', `/releases/${encodeURIComponent(releaseId)}`, input),
   tasks: () => getJson<TaskSummary[]>('/tasks'),
+  taskOverviews: () => getJson<TaskOverview[]>('/tasks/overview'),
   createTask: (input: CreateTaskRequest) => postJson<TaskSummary>('/tasks', input),
-  updateTask: (id: string, classDisplayNames: Record<string, string>) => mutateJson<TaskSummary>('PATCH', `/tasks/${id}`, { class_display_names: classDisplayNames }),
+  updateTask: (id: string, classDisplayNames: Record<string, string>, displayName?: string) => mutateJson<TaskSummary>('PATCH', `/tasks/${id}`, displayName === undefined ? { class_display_names: classDisplayNames } : { class_display_names: classDisplayNames, display_name: displayName }),
   deleteTask: (id: string, deleteArtifacts = true, cascade = false) => deleteResource(`/tasks/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
   collections: () => getJson<VideoCollectionSummary[]>('/video-collections'),
+  collectionOverviews: () => getJson<VideoCollectionOverview[]>('/video-collections/overview'),
+  collectionContents: (id: string, page = 1, pageSize = 24) =>
+    getJson<VideoCollectionContents>(`/video-collections/${encodeURIComponent(id)}/contents?asset_page=${page}&asset_page_size=${pageSize}`),
+  getFrameThumbnailUrl: (frameId: string) => `${API_BASE_URL}/frame-assets/${encodeURIComponent(frameId)}/thumbnail`,
   releases: () => getJson<DatasetReleaseSummary[]>('/dataset-releases'),
   reconcileDatasetReleases: () => getJson<DatasetReconciliationFinding[]>('/dataset-releases/reconciliation'),
   registerReconciledDatasetRelease: (releasePath: string) => postJson<DatasetReleaseSummary>('/dataset-releases/reconciliation/register', { release_path: releasePath }),
   health: () => getJson<HealthStatus>('/health'),
+  healthDetails: () => getJson<HealthDetails>('/health/details'),
+  listDatabaseBackups: () => getJson<DatabaseBackupInfo[]>('/operations/database-backups'),
+  createDatabaseBackup: () => postJson<DatabaseBackupInfo>('/operations/database-backups', {}),
   cleanupTrainingResources: () => postJson<TrainingResourceCleanupResult>('/training-resources/cleanup', {}),
   listTrainingRuns: () => getJson<TrainingRunApiResponse[]>('/training-runs'),
+  listTrainingRunPage: ({ group, taskType, search, limit, offset }: TrainingRunPageQuery) => {
+    const params = new URLSearchParams({ group, limit: String(limit), offset: String(offset) })
+    if (taskType) params.set('task_type', taskType)
+    if (search && search.trim()) params.set('search', search.trim())
+    return getJson<TrainingRunPageApiResponse>(`/training-runs/page?${params.toString()}`)
+  },
   getTrainingRun: (id: string) => getJson<TrainingRunApiResponse>(`/training-runs/${id}`),
   getTrainingRunDetails: (id: string) => getJson<TrainingRunDetailsApiResponse>(`/training-runs/${id}/details`),
   createTrainingRun: (input: CreateTrainingRunApiRequest) => postJson<TrainingRunApiResponse>('/training-runs', input),
@@ -736,6 +1411,7 @@ export const api = {
   cancelTrainingRun: (id: string) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/cancel`, {}),
   retryTrainingRun: (id: string, input: { strategy: 'safe'; request_id: string }) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/retry`, input),
   recoverTrainingEvaluation: (id: string) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/recover-evaluation`, {}),
+  updateTrainingRunNote: (id: string, note: string | null) => mutateJson<TrainingRunApiResponse>('PATCH', `/training-runs/${id}/note`, { note }),
   deleteTrainingRun: (id: string, deleteArtifacts = false, cascade = false) => deleteResource(`/training-runs/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
   listModelVersions: () => getJson<ModelVersionApiResponse[]>('/model-versions'),
   createModelVersion: (input: { training_run_id: string; name: string; version: string }) => postJson<ModelVersionApiResponse>('/model-versions', input),
@@ -747,8 +1423,22 @@ export const api = {
   archiveModel: (id: string) => postJson<ModelVersionApiResponse>(`/model-versions/${id}/archive`, {}),
   downloadModelRelease: (id: string) => downloadBlob(`/model-versions/${id}/export`),
   deleteModel: (id: string, deleteArtifacts = false, cascade = false) => deleteResource(`/model-versions/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
-  listInferenceRuns: (signal?: AbortSignal) => getJson<InferenceRunApiResponse[]>('/inference-runs', signal),
-  getInferenceRun: (id: string) => getJson<InferenceRunApiResponse>(`/inference-runs/${id}`),
+  // 历史列表不内联结果：一次带全部结果的响应可达上百 MB（实测 46 条 = 76 MB / 34 秒）。
+  // 单条详情走 getInferenceRun。
+  listInferenceRuns: (signal?: AbortSignal) => getJson<InferenceRunApiResponse[]>('/inference-runs?include_results=false&limit=200', signal),
+  listInferenceRunsPage: (
+    params: { page?: number; page_size?: number; status?: string; mode?: string } = {},
+    signal?: AbortSignal,
+  ) => {
+    const query = new URLSearchParams()
+    if (params.page) query.set('page', String(params.page))
+    if (params.page_size) query.set('page_size', String(params.page_size))
+    if (params.status) query.set('status', params.status)
+    if (params.mode) query.set('mode', params.mode)
+    const suffix = query.toString()
+    return getJson<InferenceRunPage>(`/inference-runs/page${suffix ? `?${suffix}` : ''}`, signal)
+  },
+  getInferenceRun: (id: string, includeItems = true) => getJson<InferenceRunApiResponse>(`/inference-runs/${id}?include_items=${includeItems}`),
   createInferenceRun: (input: CreateInferenceRunApiRequest) => postJson<InferenceRunApiResponse>('/inference-runs', input),
   uploadInferenceRun: (input: Omit<CreateInferenceRunApiRequest, 'sources'>, files: File[], onProgress?: (percent: number) => void) => {
     const form = new FormData()
@@ -784,6 +1474,7 @@ export const api = {
     return getJson<AnnotationImagePageResponse>(`/annotation-images${query ? `?${query}` : ''}`)
   },
   getAnnotationImage: (frameId: string) => getJson<AnnotationImageApiResponse>(`/annotation-images/${encodeURIComponent(frameId)}`),
+  getAnnotationQuality: (taskId: string) => getJson<AnnotationQualityReportApiResponse>(`/annotation-quality?task_id=${encodeURIComponent(taskId)}`),
   getAnnotationImageUrl: (frameId: string) => `${API_BASE_URL}/annotation-images/${encodeURIComponent(frameId)}/content`,
   getAnnotationThumbnailUrl: (frameId: string) => `${API_BASE_URL}/annotation-images/${encodeURIComponent(frameId)}/thumbnail`,
   createAnnotationShape: (frameId: string, input: AnnotationShapeMutation) =>
@@ -794,31 +1485,71 @@ export const api = {
     mutateJson<AnnotationImageApiResponse>('DELETE', `/annotation-images/${frameId}/shapes/${shapeId}?revision=${revision}`),
   setAnnotationStatus: (frameId: string, revision: number, status: AnnotationStatus) =>
     postJson<AnnotationImageApiResponse>(`/annotation-images/${frameId}/status`, { revision, status }),
-  suggestAnnotationWithSam: (frameId: string, input: { revision: number; class_id: number; class_name: string; model: 'sam2_t.pt' | 'sam2_s.pt'; point: [number, number] }) =>
+  suggestAnnotationWithSam: (frameId: string, input: { revision: number; class_id: number; class_name: string; model: SamModel; point: [number, number] }) =>
     postJson<AnnotationImageApiResponse>(`/annotation-images/${frameId}/sam`, input),
-  previewAnnotationWithSam: (frameId: string, input: { model: 'sam2_t.pt' | 'sam2_s.pt'; positive_points: [number, number][]; negative_points: [number, number][]; simplify: number }) =>
+  previewAnnotationWithSam: (frameId: string, input: { model: SamModel; positive_points: [number, number][]; negative_points: [number, number][]; simplify: number }) =>
     postJson<{ polygon: number[]; model: string; model_was_loaded: boolean }>(`/annotation-images/${frameId}/sam/preview`, input),
+  detectAnnotationObjects: (frameId: string, input: { revision: number; model_source: string; confidence?: number; iou?: number }) =>
+    postJson<AnnotationDetectApiResponse>(`/annotation-images/${frameId}/detect`, input),
+  reviewAnnotationFrame: (frameId: string, input: AiFrameReviewRequest = {}) =>
+    postJson<AiFrameReviewApiResponse>(`/annotation-images/${frameId}/ai-review?utc_offset_minutes=${-new Date().getTimezoneOffset()}`, input),
+  getLatestFrameReview: (frameId: string) =>
+    getJson<AiFrameReviewApiResponse | null>(`/annotation-images/${frameId}/ai-review`),
+  setAnnotationShapeStatus: (frameId: string, shapeId: string, revision: number, status: 'confirmed' | 'rejected') =>
+    postJson<AnnotationImageApiResponse>(`/annotation-images/${frameId}/shapes/${shapeId}/status`, { revision, status }),
+  confirmAllAnnotationDrafts: (frameId: string, revision: number) =>
+    postJson<AnnotationImageApiResponse>(`/annotation-images/${frameId}/drafts/confirm`, { revision }),
+  listLabelModels: (taskId: string) => getJson<LabelModelApiResponse[]>(`/label-models?task_id=${encodeURIComponent(taskId)}`),
+  startBatchPrelabel: (batchId: string, input: { model_source: string; confidence?: number; iou?: number; overwrite?: boolean }) =>
+    postJson<{ run_id: string; job_id: string; frames_total: number; frames_skipped: number }>(`/frame-batches/${encodeURIComponent(batchId)}/prelabel`, input),
+  listPrelabelRuns: (taskId?: string) => getJson<PrelabelRunApiResponse[]>(`/prelabel-runs${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''}`),
+  getPrelabelStats: (modelSource?: string, taskId?: string) => {
+    const params = new URLSearchParams()
+    if (modelSource) params.set('model_source', modelSource)
+    if (taskId) params.set('task_id', taskId)
+    const query = params.toString()
+    return getJson<PrelabelStatsApiResponse>(`/prelabel-stats${query ? `?${query}` : ''}`)
+  },
   exportNativeAnnotations: (taskId: string, exportName: string) =>
-    postJson<{ export_id: string; extracted_root: string; sample_count: number }>('/annotation-exports/native', { task_id: taskId, export_name: exportName }),
+    postJson<{ export_id: string; extracted_root: string; sample_count: number; duplicate_samples_skipped?: number }>('/annotation-exports/native', { task_id: taskId, export_name: exportName }),
   getArtifactUrl: (path: string) => `${API_BASE_URL}/artifacts?path=${encodeURIComponent(path)}`,
   getAnnotationPackageUrl: (batchId: string) => `${API_BASE_URL}/annotation-packages/${encodeURIComponent(batchId)}/download`,
 
   // UI-2 new methods
   importVideos: (taskId: string, collectionId: string, sourceDir: string) =>
     postJson<{ job_id: string }>('/video-collections', { task_id: taskId, collection_id: collectionId, source_dir: sourceDir }),
-  uploadVideos: (taskId: string, collectionId: string, files: File[], onProgress?: (percent: number) => void) => {
+  uploadVideos: (
+    taskId: string,
+    collectionId: string,
+    files: File[],
+    options?: { batchId?: string; extract?: boolean; params?: FrameExtractParams },
+    onProgress?: (percent: number) => void,
+  ) => {
     const form = new FormData()
     form.append('task_id', taskId)
     form.append('collection_id', collectionId)
+    if (options?.extract) {
+      form.append('extract', 'true')
+      if (options.batchId) form.append('batch_id', options.batchId)
+      appendFrameExtractParams(form, options.params)
+    }
     files.forEach((file) => form.append('files', file))
-    return postFormWithProgress<{ job_id: string; uploaded_count: number; filenames: string[] }>('/video-collections/upload', form, onProgress)
+    return postFormWithProgress<{ job_id: string; uploaded_count: number; filenames: string[]; batch_id: string | null }>('/video-collections/upload', form, onProgress)
   },
 
   getJobStatus: (jobId: string) =>
     getJson<JobStatus>(`/jobs/${jobId}`),
 
-  extractFrames: (collectionId: string, batchId: string, interval: number, quality: number) =>
-    postJson<{ job_id: string }>('/frame-batches', { collection_id: collectionId, batch_id: batchId, interval, quality }),
+  extractFrames: (collectionId: string, batchId: string, params: FrameExtractParams) =>
+    postJson<{ job_id: string }>('/frame-batches', {
+      collection_id: collectionId,
+      batch_id: batchId,
+      interval: params.interval,
+      quality: params.quality,
+      start_seconds: params.startSeconds ?? null,
+      end_seconds: params.endSeconds ?? null,
+      max_frames: params.maxFrames ?? null,
+    }),
 
 
   listBatches: () =>
@@ -833,21 +1564,36 @@ export const api = {
     files.forEach((file) => form.append('files', file))
     return postForm<{ collection_id: string; batch_id: string; imported_count: number; frames: FrameAssetSummary[] }>('/image-imports', form)
   },
-  appendBatchImages: (batchId: string, files: File[]) => {
-    const form = new FormData()
-    files.forEach((file) => form.append('files', file))
-    return postForm<{ batch_id: string; imported_count: number; skipped_count: number }>(`/frame-batches/${batchId}/images`, form)
+  appendBatchImages: async (batchId: string, files: File[], onProgress?: (completedFiles: number, totalFiles: number) => void) => {
+    const batches = splitImageUploadBatches(files)
+    const frames: FrameAssetSummary[] = []
+    let importedCount = 0
+    let completedFiles = 0
+
+    for (const batch of batches) {
+      const form = new FormData()
+      batch.forEach((file) => form.append('files', file))
+      const result = await postForm<{ batch_id: string; imported_count: number; frames?: FrameAssetSummary[] }>(
+        `/frame-batches/${encodeURIComponent(batchId)}/images`,
+        form,
+      )
+      importedCount += result.imported_count
+      frames.push(...(result.frames ?? []))
+      completedFiles += batch.length
+      onProgress?.(completedFiles, files.length)
+    }
+
+    return { batch_id: batchId, imported_count: importedCount, frames }
   },
-  appendBatchVideos: (batchId: string, files: File[], interval: number, quality: number, onProgress?: (percent: number) => void) => {
+  appendBatchVideos: (batchId: string, files: File[], params: FrameExtractParams, onProgress?: (percent: number) => void) => {
     const form = new FormData()
     files.forEach((file) => form.append('files', file))
-    form.append('interval', String(interval))
-    form.append('quality', String(quality))
+    appendFrameExtractParams(form, params)
     return postFormWithProgress<{ job_id: string; uploaded_count: number; filenames: string[] }>(
       `/frame-batches/${encodeURIComponent(batchId)}/videos`, form, onProgress,
     )
   },
-  trashBatchFrames: (batchId: string, input: { mode: 'explicit' | 'all_matching'; ids?: string[]; status?: string; search?: string; excluded_ids?: string[]; request_id: string }) =>
+  trashBatchFrames: (batchId: string, input: { mode: 'explicit' | 'all_matching'; ids?: string[]; names?: string[]; status?: string; search?: string; excluded_ids?: string[]; request_id: string }) =>
     postJson<{ affected_count: number; retention_days: number }>(`/frame-batches/${batchId}/frames/trash`, input),
   listRecycledFrames: (page = 1, pageSize = 30) => getJson<RecycledFramePage>(`/recycle-bin/frames?page=${page}&page_size=${pageSize}`),
   getRecycleBinSummary: () => getJson<RecycleBinSummary>('/recycle-bin/summary'),
@@ -891,7 +1637,16 @@ export const api = {
     return postFormWithProgress<{ import_id: string; extracted_root: string; sample_count: number }>('/annotation-imports/upload', form, onProgress)
   },
 
-  releaseDataset: (taskId: string, annotationImportId: string, displayName: string, version: string, splitRatios = { train: 70, val: 20, test: 10 }, splitSeed = 42) =>
+  releaseDataset: (
+    taskId: string,
+    annotationImportId: string,
+    displayName: string,
+    version: string,
+    splitRatios = { train: 70, val: 20, test: 10 },
+    splitSeed = 42,
+    splitMode: 'baseline' | 'incremental_train_only' = 'baseline',
+    baseReleaseId: string | null = null,
+  ) =>
     postJson<{ release_id: string; release_path: string }>('/dataset-releases', {
       task_id: taskId,
       annotation_import_id: annotationImportId,
@@ -899,8 +1654,29 @@ export const api = {
       version,
       split_ratios: splitRatios,
       split_seed: splitSeed,
+      split_mode: splitMode,
+      base_release_id: baseReleaseId,
     }),
 
   getFrameAssetUrl: (path: string) =>
     `${API_BASE_URL}/frame-assets/content?path=${encodeURIComponent(path)}`,
+
+  aiTimezoneOffset: () => -new Date().getTimezoneOffset(),
+  listAiConnections: () =>
+    getJson<AiConnection[]>(`/ai/connections?utc_offset_minutes=${-new Date().getTimezoneOffset()}`),
+  createAiConnection: (input: AiConnectionInput) =>
+    postJson<AiConnection>('/ai/connections', input),
+  updateAiConnection: (id: string, patch: AiConnectionPatch) =>
+    mutateJson<AiConnection>('PATCH', `/ai/connections/${id}`, patch),
+  deleteAiConnection: (id: string) => deleteResource(`/ai/connections/${id}`),
+  testAiConnection: (id: string) => postJson<AiConnectionTest>(`/ai/connections/${id}/test`, {}),
+  probeAiConnection: (id: string, input: AiCapabilityProbeRequest = {}) =>
+    postJson<AiCapabilityProbeResult>(`/ai/connections/${id}/probe`, input),
+  refreshAiModels: (id: string) => postJson<AiConnectionTest>(`/ai/connections/${id}/models/refresh`, {}),
+  setAiModels: (id: string, models: AiModelEntry[]) =>
+    mutateJson<AiConnection>('PUT', `/ai/connections/${id}/models`, { models }),
+  getAiUsageSummary: (days: number) =>
+    getJson<AiUsageSummary>(`/ai/usage/summary?days=${days}&utc_offset_minutes=${-new Date().getTimezoneOffset()}`),
+  listAiUsageEvents: (limit = 50, offset = 0) =>
+    getJson<AiUsageEventPage>(`/ai/usage/events?limit=${limit}&offset=${offset}`),
 }

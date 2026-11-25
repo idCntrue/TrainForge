@@ -145,6 +145,15 @@ def _read_windows_processes() -> list[WindowsProcessReading]:
 
     kernel32 = ctypes.windll.kernel32
     psapi = ctypes.windll.psapi
+    # Declare pointer-sized handles explicitly on 64-bit Windows.
+    kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_ulong, ctypes.c_ulong]
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessEntry32W)]
+    kernel32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessEntry32W)]
+    psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessMemoryCountersEx), ctypes.c_ulong]
     snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
     invalid_handle = ctypes.c_void_p(-1).value
     if snapshot == invalid_handle:
@@ -168,3 +177,28 @@ def _read_windows_processes() -> list[WindowsProcessReading]:
     finally:
         kernel32.CloseHandle(snapshot)
     return rows
+
+
+def build_process_memory_trend(processes, *, training_pid: int, backend_pid: int) -> dict:
+    rows = list(processes)
+    by_pid = {pid: private for _, pid, private in rows}
+    largest = max(rows, key=lambda row: row[2], default=None)
+    return {
+        "training_pid": training_pid,
+        "training_private_bytes": by_pid.get(training_pid),
+        "backend_pid": backend_pid,
+        "backend_private_bytes": by_pid.get(backend_pid),
+        "largest_process": None if largest is None else {
+            "name": largest[0], "pid": largest[1], "private_bytes": largest[2],
+        },
+    }
+
+
+def read_process_memory_trend() -> dict:
+    rows = []
+    if os.name == "nt":
+        try:
+            rows = _read_windows_processes()
+        except (AttributeError, OSError, ValueError):
+            pass
+    return build_process_memory_trend(rows, training_pid=os.getpid(), backend_pid=os.getppid())

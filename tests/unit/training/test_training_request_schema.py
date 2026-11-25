@@ -33,3 +33,31 @@ def test_training_request_rejects_image_size_that_is_not_stride_aligned() -> Non
                 "image_size": 650,
             }
         )
+
+
+def test_finetune_request_accepts_explicit_learning_rate() -> None:
+    request = TrainingRunCreateRequest.model_validate(
+        {
+            "name": "finetune",
+            "task_type": "segment",
+            "dataset_release_id": "dataset-1",
+            "base_model": "yolo26s-seg.pt",
+            "optimizer": "AdamW",
+            "lr0": 0.0001,
+        }
+    )
+
+    assert request.lr0 == 0.0001
+
+
+def test_learning_rate_requires_an_explicit_optimizer() -> None:
+    with pytest.raises(ValidationError, match="auto overrides lr0"):
+        TrainingRunCreateRequest.model_validate(
+            {
+                "name": "finetune",
+                "task_type": "segment",
+                "dataset_release_id": "dataset-1",
+                "base_model": "yolo26s-seg.pt",
+                "lr0": 0.0001,
+            }
+        )
