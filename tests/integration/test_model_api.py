@@ -21,10 +21,17 @@ class PassingGates:
         onnx.write_bytes(b"onnx")
         return ({
             "passed": True,
-            "gates": {"training": True, "pt": True, "onnx": True, "consistency": True, "mask_consistency": False},
+            "gates": {"training": True, "pt": True, "onnx": True, "consistency": True, "mask_consistency": True},
             "artifacts": {"pt": {"path": payload["pt_path"], "sha256": "a" * 64, "size_bytes": 4}, "onnx": {"path": str(onnx), "sha256": "b" * 64, "size_bytes": 4}},
             "environment": {"ultralytics": "test"},
         }, report)
+
+
+class MaskMismatchGates(PassingGates):
+    def run(self, model_id: str, payload: dict):
+        result, report = super().run(model_id, payload)
+        result["gates"]["mask_consistency"] = False
+        return result, report
 
 
 def _storage(tmp_path: Path) -> Path:
@@ -70,7 +77,7 @@ def test_registers_gates_publishes_and_archives_model(tmp_path: Path) -> None:
         gated = client.post(f"/api/model-versions/{model_id}/gates")
         assert gated.status_code == 200
         assert gated.json()["gates"]["consistency"] is True
-        assert gated.json()["gates"]["mask_consistency"] is False
+        assert gated.json()["gates"]["mask_consistency"] is True
         assert gated.json()["status"] == "candidate"
         assert "gate-runs" in gated.json()["artifacts"]["onnx"]["path"]
 
@@ -80,6 +87,24 @@ def test_registers_gates_publishes_and_archives_model(tmp_path: Path) -> None:
 
         archived = client.post(f"/api/model-versions/{model_id}/archive")
         assert archived.json()["status"] == "archived"
+
+
+def test_mask_mismatch_blocks_publication(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates())) as client:
+        model_id = client.post(
+            "/api/model-versions",
+            json={"training_run_id": "training-001", "name": "lights", "version": "1.0.0"},
+        ).json()["id"]
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=MaskMismatchGates())) as client:
+        gated = client.post(f"/api/model-versions/{model_id}/gates")
+        published = client.post(f"/api/model-versions/{model_id}/publish")
+
+    assert gated.status_code == 200
+    assert gated.json()["gates"]["mask_consistency"] is False
+    assert gated.json()["status"] == "blocked"
+    assert published.status_code == 409
 
 
 def test_exports_published_model_release_bundle(tmp_path: Path) -> None:

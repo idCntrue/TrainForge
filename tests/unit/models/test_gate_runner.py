@@ -15,6 +15,7 @@ from yolo_factory.models.gate_runner import (
     _predict,
     _rasterize_polygon,
     _samples,
+    _verdict,
     _write_comparison_overlay,
 )
 
@@ -314,6 +315,16 @@ def test_coverage_fails_when_any_sample_disagrees() -> None:
     ]
 
     assert _coverage(reports, "detect")[0] is False
+
+
+def test_segment_gate_cannot_pass_when_masks_do_not_match() -> None:
+    # Boxes matching is not enough for a segmentation export: the 2026-11-25
+    # incident was exactly boxes fine, every mask shifted.
+    assert _verdict("segment", True, False) is False
+    assert _verdict("segment", True, True) is True
+    assert _verdict("segment", False, True) is False
+    # Detect models have no masks; the mask signal must not block them.
+    assert _verdict("detect", True, False) is True
 
 
 def test_coverage_judges_mask_consistency_only_on_effective_samples() -> None:

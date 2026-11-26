@@ -87,7 +87,7 @@ def test_requires_all_release_gates_before_publish(tmp_path: Path) -> None:
     assert archived.status == "archived"
 
 
-def test_mask_consistency_is_retained_as_non_blocking_advisory(tmp_path: Path) -> None:
+def test_mask_consistency_blocks_publication(tmp_path: Path) -> None:
     repository = _repository(tmp_path / "factory.db")
     repository.create(_spec(), model_id="model-001")
 
@@ -98,11 +98,11 @@ def test_mask_consistency_is_retained_as_non_blocking_advisory(tmp_path: Path) -
         "consistency": True,
         "mask_consistency": False,
     })
-    published = repository.publish("model-001")
 
     assert updated.gates["mask_consistency"] is False
-    assert updated.status == "candidate"
-    assert published.status == "published"
+    assert updated.status == "blocked"
+    with pytest.raises(InvalidModelTransition):
+        repository.publish("model-001")
 
 
 def test_activates_an_older_gate_snapshot(tmp_path: Path) -> None:
@@ -111,7 +111,7 @@ def test_activates_an_older_gate_snapshot(tmp_path: Path) -> None:
 
     activated = repository.activate_gate_run(
         "model-001",
-        gates={"training": True, "pt": True, "onnx": True, "consistency": True, "mask_consistency": False},
+        gates={"training": True, "pt": True, "onnx": True, "consistency": True, "mask_consistency": True},
         artifacts={"pt": {"path": "best.pt"}, "onnx": {"path": "older/source.onnx"}},
         environment={"ultralytics": "8.4.95"},
         gate_report_path="older/result.json",
@@ -120,7 +120,7 @@ def test_activates_an_older_gate_snapshot(tmp_path: Path) -> None:
     assert activated.status == "candidate"
     assert activated.gate_report_path == "older/result.json"
     assert activated.artifacts["onnx"]["path"] == "older/source.onnx"
-    assert activated.gates["mask_consistency"] is False
+    assert activated.gates["mask_consistency"] is True
 
 
 def test_clears_last_gate_run_but_preserves_training_and_quality_evidence(tmp_path: Path) -> None:

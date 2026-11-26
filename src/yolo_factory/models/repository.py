@@ -7,7 +7,11 @@ from yolo_factory.models.domain import ModelVersion, ModelVersionSpec
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import InferenceRunRecord, ModelVersionRecord
 
-ADVISORY_GATES = {"quality_recommended", "mask_consistency"}
+# Advisory gates are recorded and shown, but do not block publication.  The
+# mask gate is deliberately NOT advisory: the 2026-11-25 incident shipped a
+# model whose boxes matched while every mask was misaligned, and a gate that
+# cannot stop that is not gating anything.  Detect runs always report it True.
+ADVISORY_GATES = {"quality_recommended"}
 
 
 class InvalidModelTransition(ValueError):

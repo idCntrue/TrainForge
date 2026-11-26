@@ -293,6 +293,15 @@ def _write_comparison_overlay(
         raise ValueError(f"unable to write gate comparison image: {output}")
 
 
+def _verdict(task_type: str, consistency_passed: bool, mask_consistency_passed: bool) -> bool:
+    """Overall gate result; segment must reproduce masks, not just boxes.
+
+    Box IoU alone cannot catch a mask that collapsed towards the image centre,
+    which is exactly the production incident this gate exists for.
+    """
+    return consistency_passed and (task_type != "segment" or mask_consistency_passed)
+
+
 def _coverage(sample_reports: list[dict], task_type: str) -> tuple[bool, bool, int]:
     """Aggregate per-sample reports; a gate that compared nothing cannot pass."""
     effective_reports = [report for report in sample_reports if report["effective"]]
@@ -349,8 +358,9 @@ def run(manifest_path: Path) -> int:
     consistency_passed, mask_consistency_passed, effective_count = _coverage(
         sample_reports, task_type
     )
+    passed = _verdict(task_type, consistency_passed, mask_consistency_passed)
     result = {
-        "passed": consistency_passed,
+        "passed": passed,
         "gates": {
             "training": True,
             "pt": True,
@@ -364,7 +374,7 @@ def run(manifest_path: Path) -> int:
         "samples": sample_reports,
     }
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0 if result["passed"] else 2
+    return 0 if passed else 2
 
 
 def main() -> int:
