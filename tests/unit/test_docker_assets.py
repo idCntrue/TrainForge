@@ -116,6 +116,19 @@ def test_one_command_deploy_builds_tagged_images_backs_up_and_checks_health() ->
     assert "docker compose ps -q api" in script
 
 
+def test_deploy_bakes_the_commit_sha_into_the_api_image() -> None:
+    # Deployment tars exclude .git, so a manifest can only know its commit when
+    # the build arg carries it into the image environment.
+    for dockerfile in ("docker/api.Dockerfile", "docker/api.gpu.Dockerfile"):
+        text = _text(dockerfile)
+        assert 'ARG YOLO_FACTORY_GIT_SHA=""' in text
+        assert "ENV YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA}" in text
+    for overlay in ("compose.yaml", "compose.gpu.yaml"):
+        api = yaml.safe_load(_text(overlay))["services"]["api"]
+        assert api["build"]["args"]["YOLO_FACTORY_GIT_SHA"] == "${YOLO_FACTORY_GIT_SHA:-}"
+    assert "export YOLO_FACTORY_GIT_SHA=$NEW_TAG" in _text("docker/deploy.sh")
+
+
 def test_docker_environment_documents_training_resource_limits() -> None:
     environment = _text(".env.docker.example")
     for setting in [

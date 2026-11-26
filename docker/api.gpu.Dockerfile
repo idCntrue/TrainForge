@@ -1,5 +1,10 @@
 FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu22.04
 
+# The build context excludes .git, so the commit has to be baked in here or
+# every production manifest records an empty git_sha.
+ARG YOLO_FACTORY_GIT_SHA=""
+ENV YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA}
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

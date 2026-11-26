@@ -57,6 +57,10 @@ if grep -q '^TRAINING_MIN_FREE_DISK_GB=10$' .env; then
   sed -i 's/^TRAINING_MIN_FREE_DISK_GB=10$/TRAINING_MIN_FREE_DISK_GB=8/' .env
 fi
 export IMAGE_TAG=$NEW_TAG
+# CI passes the commit SHA as the tag; a manual deploy passes its own tag.
+# Either way this is the only trace of the build inside the image, because the
+# deployment tar excludes .git.
+export YOLO_FACTORY_GIT_SHA=$NEW_TAG
 docker compose config --quiet
 
 cleanup_docker_storage

@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: docker/api.gpu.Dockerfile
+      args:
+        YOLO_FACTORY_GIT_SHA: ${YOLO_FACTORY_GIT_SHA:-}
     image: yolo-model-factory-api-gpu:${IMAGE_TAG:-latest}
     environment:
       NVIDIA_VISIBLE_DEVICES: all

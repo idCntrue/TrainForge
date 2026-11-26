@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: docker/api.Dockerfile
+      args:
+        YOLO_FACTORY_GIT_SHA: ${YOLO_FACTORY_GIT_SHA:-}
     image: yolo-model-factory-api:${IMAGE_TAG:-latest}
     init: true
     mem_limit: ${API_MEMORY_LIMIT:-10g}
