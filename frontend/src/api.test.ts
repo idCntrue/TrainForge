@@ -35,6 +35,37 @@ describe('cascade delete requests', () => {
   })
 })
 
+describe('cancelling running operations', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('addresses the gate status, gate cancel and prelabel cancel routes', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: () => Promise.resolve({ model_id: 'model-1', running: true }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: () => Promise.resolve({ model_id: 'model-1', status: 'cancellation_requested' }),
+      })
+      .mockResolvedValueOnce({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const status = await api.getModelGateStatus('model-1')
+    await api.cancelModelGates('model-1')
+    await api.cancelPrelabelRun('prelabel-abc')
+
+    expect(status.running).toBe(true)
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+      ['/api/model-versions/model-1/gates/status', 'GET'],
+      ['/api/model-versions/model-1/gates/cancel', 'POST'],
+      ['/api/prelabel-runs/prelabel-abc/cancel', 'POST'],
+    ])
+  })
+})
+
 describe('training run pagination', () => {
   afterEach(() => vi.unstubAllGlobals())
 

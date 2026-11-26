@@ -117,7 +117,7 @@ from yolo_factory.training.presets import resolve_training_preset
 from yolo_factory.datasets.quality import analyze_dataset_quality
 from yolo_factory.datasets.reconciliation import DatasetReconciliationError, register_orphan_release, scan_dataset_releases
 from yolo_factory.models.domain import ModelVersionSpec
-from yolo_factory.models.executor import LocalModelGateExecutor, ModelGateError
+from yolo_factory.models.executor import LocalModelGateExecutor, ModelGateCancelled, ModelGateError
 from yolo_factory.models.repository import DuplicateModelRegistration, InvalidModelTransition, ModelVersionRepository, PublishedModelDeletion, ReferencedModelDeletion
 from yolo_factory.models.release_bundle import ReleaseBundleError, build_release_bundle
 from yolo_factory.models.gates import file_metadata
@@ -2239,6 +2239,11 @@ def create_app(
                 "image_size": run.spec.image_size,
                 "device": run.spec.device,
             })
+        except ModelGateCancelled as exc:
+            # Cancellation is a user decision, not a gate failure: the model
+            # keeps its previous gate record and the client gets a 409 it can
+            # show as "cancelled" instead of an error.
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ModelGateError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         updated = model_repository.update_gates(
@@ -2249,6 +2254,15 @@ def create_app(
             gate_report_path=str(report_path),
         )
         return _model_response(updated)
+
+    @app.get("/api/model-versions/{model_id}/gates/status")
+    def model_gate_status(model_id: str) -> dict:
+        try:
+            model_repository.get_required(model_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="model version not found") from exc
+        is_running = getattr(gate_executor, "is_running", None)
+        return {"model_id": model_id, "running": bool(callable(is_running) and is_running(model_id))}
 
     @app.post("/api/model-versions/{model_id}/gates/cancel", status_code=202)
     def cancel_model_gates(model_id: str) -> dict:

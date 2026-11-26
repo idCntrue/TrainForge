@@ -524,7 +524,7 @@ export interface DatabaseBackupInfo {
 
 export interface JobStatus {
   id: string
-  status: 'pending' | 'running' | 'completed' | 'failed'
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
   progress: number
   message: string
   payload: any
@@ -845,7 +845,7 @@ export interface ModelGateReportApiResponse {
 export interface ModelGateRunApiResponse {
   id: string
   created_at: string
-  status: 'completed' | 'completed_with_warnings' | 'blocked' | 'incomplete'
+  status: 'completed' | 'completed_with_warnings' | 'blocked' | 'incomplete' | 'cancelled'
   active: boolean
   gates: Record<string, boolean>
   onnx: { path: string; size_bytes: number; sha256?: string | null; exists: boolean } | null
@@ -1416,6 +1416,8 @@ export const api = {
   listModelVersions: () => getJson<ModelVersionApiResponse[]>('/model-versions'),
   createModelVersion: (input: { training_run_id: string; name: string; version: string }) => postJson<ModelVersionApiResponse>('/model-versions', input),
   runModelGates: (id: string) => postJson<ModelVersionApiResponse>(`/model-versions/${id}/gates`, {}),
+  getModelGateStatus: (id: string) => getJson<{ model_id: string; running: boolean }>(`/model-versions/${id}/gates/status`),
+  cancelModelGates: (id: string) => postJson<{ model_id: string; status: string }>(`/model-versions/${id}/gates/cancel`, {}),
   getModelGateReport: (id: string) => getJson<ModelGateReportApiResponse>(`/model-versions/${id}/gate-report`),
   listModelGateRuns: (id: string) => getJson<ModelGateRunApiResponse[]>(`/model-versions/${id}/gate-runs`),
   deleteModelGateRun: (id: string, runId: string) => mutateJson<ModelGateRunDeleteApiResponse>('DELETE', `/model-versions/${id}/gate-runs/${encodeURIComponent(runId)}`),
@@ -1503,6 +1505,7 @@ export const api = {
   startBatchPrelabel: (batchId: string, input: { model_source: string; confidence?: number; iou?: number; overwrite?: boolean }) =>
     postJson<{ run_id: string; job_id: string; frames_total: number; frames_skipped: number }>(`/frame-batches/${encodeURIComponent(batchId)}/prelabel`, input),
   listPrelabelRuns: (taskId?: string) => getJson<PrelabelRunApiResponse[]>(`/prelabel-runs${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''}`),
+  cancelPrelabelRun: (runId: string) => postVoid(`/prelabel-runs/${encodeURIComponent(runId)}/cancel`, {}),
   getPrelabelStats: (modelSource?: string, taskId?: string) => {
     const params = new URLSearchParams()
     if (modelSource) params.set('model_source', modelSource)

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Descriptions, Drawer, Dropdown, message, Modal, Select, Space, Spin, Table, Tooltip } from 'antd'
-import { Archive, Box, CheckCircle2, Copy, Download, FileCode2, MoreHorizontal, Play, Send, ShieldCheck } from 'lucide-react'
+import { Archive, Box, CheckCircle2, Copy, Download, FileCode2, MoreHorizontal, Play, Send, ShieldCheck, Square } from 'lucide-react'
 
 import { api } from '../../api'
 import type { ModelGateReportApiResponse, ModelGateRunApiResponse } from '../../api'
@@ -25,6 +25,11 @@ export default function ModelsPage() {
   const [loading, setLoading] = useState(true)
   const [gateReport, setGateReport] = useState<ModelGateReportApiResponse>(), [gateReportLoading, setGateReportLoading] = useState(false)
   const [gateRuns, setGateRuns] = useState<ModelGateRunApiResponse[]>([]), [gateRunsLoading, setGateRunsLoading] = useState(false)
+  // Gates run in the API process for up to 20 minutes behind one long request.
+  // The state is server-side, so it has to be polled instead of inferred from
+  // this browser's own button state: another member may have started or
+  // cancelled the run, or the page may have been reloaded mid-run.
+  const [gateRunning, setGateRunning] = useState(false), [gateCancelling, setGateCancelling] = useState(false)
   const operationGate = useRef(createOperationGate())
   const [task, setTask] = useState<TaskType>(), [status, setStatus] = useState<ModelStatus>()
   const load = useCallback(async () => {
@@ -53,15 +58,68 @@ export default function ModelsPage() {
       .finally(() => { if (active) setGateRunsLoading(false) })
     return () => { active = false }
   }, [selected?.id])
+  useEffect(() => {
+    if (!selected) { setGateRunning(false); return }
+    let active = true
+    setGateRunning(false)
+    void api.getModelGateStatus(selected.id)
+      .then((state) => { if (active) setGateRunning(state.running) })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [selected?.id])
+  useEffect(() => {
+    if (!selected || !gateRunning) return
+    let active = true
+    let timer: number | undefined
+    const tick = async () => {
+      try {
+        const state = await api.getModelGateStatus(selected.id)
+        if (!active) return
+        if (state.running) {
+          timer = window.setTimeout(tick, 4000)
+          return
+        }
+        setGateRunning(false)
+        // A finished or cancelled run must refresh both the model card and the
+        // history, otherwise the cancelled attempt stays invisible.
+        await load().catch(() => undefined)
+        const [report, runs] = await Promise.all([
+          api.getModelGateReport(selected.id).catch(() => undefined),
+          api.listModelGateRuns(selected.id).catch(() => undefined),
+        ])
+        if (!active) return
+        if (report) setGateReport(report)
+        if (runs) setGateRuns(runs)
+      } catch {
+        if (active) timer = window.setTimeout(tick, 4000)
+      }
+    }
+    timer = window.setTimeout(tick, 4000)
+    return () => { active = false; if (timer !== undefined) window.clearTimeout(timer) }
+  }, [selected?.id, gateRunning, load])
+  const cancelGates = async () => {
+    if (!selected) return
+    try {
+      setGateCancelling(true)
+      await api.cancelModelGates(selected.id)
+      message.info('已请求取消门禁，正在等待子进程退出')
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '取消门禁失败')
+    } finally {
+      setGateCancelling(false)
+    }
+  }
   const performAction = async (kind:'gates'|'publish'|'archive') => {
     if (!selected) return
     await operationGate.current.run(async () => {
       try {
         setBusy(true)
+        if (kind === 'gates') setGateRunning(true)
         const response = kind === 'gates' ? await api.runModelGates(selected.id) : kind === 'publish' ? await api.publishModel(selected.id) : await api.archiveModel(selected.id)
         const mapped = mapModel(response)
         setSelected(mapped)
         if (kind === 'gates') {
+          setGateRunning(false)
           const [report, runs] = await Promise.all([api.getModelGateReport(mapped.id), api.listModelGateRuns(mapped.id)])
           setGateReport(report)
           setGateRuns(runs)
@@ -72,7 +130,17 @@ export default function ModelsPage() {
         }
         await load()
       }
-      catch (error) { message.error(error instanceof Error ? error.message : '模型操作失败'); await load().catch(() => undefined) } finally { setBusy(false) }
+      catch (error) {
+        const text = error instanceof Error ? error.message : '模型操作失败'
+        if (kind === 'gates' && /cancel/i.test(text)) {
+          // Deliberate stop, not a failure: the poll keeps running until the
+          // subprocess is gone and the history shows the cancelled attempt.
+          message.info('门禁已取消，本次运行未写入门禁结果')
+        } else {
+          message.error(text)
+        }
+        await load().catch(() => undefined)
+      } finally { setBusy(false) }
     })
   }
   const action = (kind:'gates'|'publish'|'archive') => {
@@ -163,7 +231,7 @@ export default function ModelsPage() {
       { title:'任务',dataIndex:'task',render:(value)=><TaskTag task={value} /> },{ title:'状态',dataIndex:'status',render:(value)=><StatusTag status={value} /> },
       { title:'核心指标',render:(_,model)=>`${model.primaryMetricLabel} ${model.primaryMetric.toFixed(3)}` },{ title:'格式',render:(_,model)=>model.formats.join(' / ') || '-' },{ title:'大小',dataIndex:'sizeMb',render:(value)=>`${value} MB` },
     ]} />}</section>
-    <Drawer className="mobile-fullscreen-drawer model-detail-drawer" width={isMobile ? '100%' : 'min(920px, calc(100vw - 32px))'} title={selected ? `${selected.name} v${selected.version}` : ''} open={Boolean(selected)} onClose={() => setSelected(undefined)} extra={selected && <Space>{['candidate','blocked'].includes(selected.status) && <Button loading={busy} disabled={busy} icon={<Play size={15}/>} onClick={()=>void action('gates')}>运行门禁</Button>}{selected.status === 'candidate' && selected.gates.every((gate)=>gate.advisory || gate.status==='passed') && <Button loading={busy} disabled={busy} type="primary" icon={<Send size={15}/>} onClick={()=>void action('publish')}>发布</Button>}{selected.status === 'published' && <Button loading={busy} disabled={busy} icon={<Archive size={15}/>} onClick={()=>void action('archive')}>归档</Button>}<Dropdown trigger={['click']} menu={{ items: [...(selected.status !== 'published' ? [{ key:'record',label:'仅删除模型记录' },{ key:'artifacts',label:'删除记录并清理制品',danger:true }] : []),{ key:'cascade',label:'级联删除模型与推理历史',danger:true }], onClick:({key})=>deleteModel(key!=='record',key==='cascade') }}><Button disabled={busy} icon={<MoreHorizontal size={15}/>}>删除与清理</Button></Dropdown></Space>}>
+    <Drawer className="mobile-fullscreen-drawer model-detail-drawer" width={isMobile ? '100%' : 'min(920px, calc(100vw - 32px))'} title={selected ? `${selected.name} v${selected.version}` : ''} open={Boolean(selected)} onClose={() => setSelected(undefined)} extra={selected && <Space>{gateRunning && <Button danger loading={gateCancelling} icon={<Square size={15}/>} onClick={()=>void cancelGates()}>取消门禁</Button>}{!gateRunning && ['candidate','blocked'].includes(selected.status) && <Button loading={busy} disabled={busy} icon={<Play size={15}/>} onClick={()=>void action('gates')}>运行门禁</Button>}{selected.status === 'candidate' && selected.gates.every((gate)=>gate.advisory || gate.status==='passed') && <Button loading={busy} disabled={busy} type="primary" icon={<Send size={15}/>} onClick={()=>void action('publish')}>发布</Button>}{selected.status === 'published' && <Button loading={busy} disabled={busy} icon={<Archive size={15}/>} onClick={()=>void action('archive')}>归档</Button>}<Dropdown trigger={['click']} menu={{ items: [...(selected.status !== 'published' ? [{ key:'record',label:'仅删除模型记录' },{ key:'artifacts',label:'删除记录并清理制品',danger:true }] : []),{ key:'cascade',label:'级联删除模型与推理历史',danger:true }], onClick:({key})=>deleteModel(key!=='record',key==='cascade') }}><Button disabled={busy} icon={<MoreHorizontal size={15}/>}>删除与清理</Button></Dropdown></Space>}>
       {selected && <div className="model-detail-shell"><div className="detail-status"><TaskTag task={selected.task} /><StatusTag status={selected.status} /><strong>{selected.primaryMetricLabel} {selected.primaryMetric.toFixed(3)}</strong>{['published','archived'].includes(selected.status) && <Button size="small" loading={busy} icon={<Download size={14}/>} onClick={()=>void exportModel()}>导出发布包</Button>}</div>
         <Descriptions size="small" column={1} bordered items={[{key:'dataset',label:'数据集版本',children:selected.datasetName},{key:'run',label:'训练运行',children:selected.trainingRunId},{key:'env',label:'运行环境',children:selected.environment},...artifactRows]} />
         <ModelGateDiagnosticsPanel model={selected} report={gateReport} loading={gateReportLoading} />

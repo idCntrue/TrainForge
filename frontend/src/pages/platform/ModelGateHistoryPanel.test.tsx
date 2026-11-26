@@ -14,6 +14,10 @@ const historical: ModelGateRunApiResponse = {
   ...current, id: 'run-old', created_at: '2026-07-22T03:00:00Z', status: 'completed', active: false,
   gates: { consistency: true, mask_consistency: true },
 }
+const cancelled: ModelGateRunApiResponse = {
+  ...current, id: 'run-cancelled', created_at: '2026-07-21T03:00:00Z', status: 'cancelled', active: false,
+  gates: {}, report_path: null, diagnostics_available: false,
+}
 
 describe('ModelGateHistoryPanel', () => {
   it('renders desktop history with active state, warning and file sizes', () => {
@@ -31,6 +35,15 @@ describe('ModelGateHistoryPanel', () => {
 
     expect(html).toContain('gate-history-mobile')
     expect(html).toContain('run-current')
+  })
+
+  it('labels a cancelled attempt and never falls back to it', () => {
+    const html = renderToStaticMarkup(<ModelGateHistoryPanel runs={[cancelled, historical]} loading={false} mobile={false} modelStatus="candidate" busy={false} onDelete={() => undefined} />)
+
+    expect(html).toContain('已取消')
+    // A cancelled attempt never produced a result, so deleting the active run
+    // must not offer to switch to it.
+    expect(gateRunDeletionCopy(current, [current, cancelled], 'candidate').content).toContain('恢复为“待运行门禁”')
   })
 
   it('explains every deletion consequence in beginner-friendly language', () => {

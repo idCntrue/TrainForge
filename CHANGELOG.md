@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Make model gates and batch prelabel cancellable from the UI. `POST /api/model-versions/{model_id}/gates/cancel` and `POST /api/prelabel-runs/{run_id}/cancel` existed without any frontend entry, so a wrong gate run held the global operation slot for up to 1200 seconds with no way to stop it. The model drawer now polls `GET /api/model-versions/{model_id}/gates/status` (4 s) and shows 取消门禁 while a run is active — including one started by another member or before a page reload — and the job banner offers 取消预标注 for the running prelabel job. A cancelled gate now stops with HTTP 409 "cancelled" instead of a 500 "runner failed with exit code -15", leaves the previous gate record untouched, and writes `cancelled.json` so the history shows 已取消 rather than 未完成. The prelabel job reports `cancelled`, which the job poll treats as a terminal state instead of polling it forever.
+
 ## 0.3.0 - 2026-11-25
 
 - This release collects all platform work since 0.2.6-rc.1: AI connections and annotation review, annotation quality checks, the data pipeline and dataset management, the task console, the version-bound feedback board, plus the ONNX segmentation-mask and Windows PT inference fixes.

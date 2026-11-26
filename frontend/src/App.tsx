@@ -120,6 +120,7 @@ async function waitForJob(jobId: string): Promise<void> {
   for (;;) {
     const job = await api.getJobStatus(jobId)
     if (job.status === 'completed') return
+    if (job.status === 'cancelled') throw new Error(job.message || '后台任务已取消')
     if (job.status === 'failed') throw new Error(job.message)
     if (Date.now() > deadline) {
       throw new Error('后台任务超过 30 分钟仍未结束，请到任务面板查看结果')
@@ -164,6 +165,9 @@ function App() {
   // Global Job Progress state
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null)
+  // Only batch prelabel can be cancelled (the backend holds one run at a time),
+  // so its run id is kept next to the job id to enable that button.
+  const [activePrelabelRunId, setActivePrelabelRunId] = useState<string | null>(null)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [feedbackUnread, setFeedbackUnread] = useState(0)
@@ -316,10 +320,13 @@ function App() {
         const status = await api.getJobStatus(activeJobId)
         if (cancelled) return
         setJobStatus(status)
-        if (status.status === 'completed' || status.status === 'failed') {
+        if (status.status === 'completed' || status.status === 'failed' || status.status === 'cancelled') {
           setActiveJobId(null)
+          setActivePrelabelRunId(null)
           if (status.status === 'completed') {
             message.success('后台任务执行成功！')
+          } else if (status.status === 'cancelled') {
+            message.info(`已取消：${status.message}`)
           } else {
             message.error(`任务失败：${status.message}`)
           }
@@ -340,6 +347,18 @@ function App() {
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [activeJobId])
+
+  const cancelPrelabel = async () => {
+    if (!activePrelabelRunId) return
+    try {
+      // The poll above turns the run into "cancelled" once the runner exits;
+      // this only asks for it, so tell the user the stop is in progress.
+      await api.cancelPrelabelRun(activePrelabelRunId)
+      message.info('正在取消预标注，等待推理进程退出…')
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '取消预标注失败')
+    }
+  }
 
   return (
     <Layout className="app-shell">
@@ -409,7 +428,10 @@ function App() {
             <div className="job-progress-wrapper">
               <div className="job-progress-header">
                 <span>后台正在执行操作：{jobStatus.message}</span>
-                <Tag color="processing">{jobStatus.status.toUpperCase()}</Tag>
+                <Space>
+                  {activePrelabelRunId && <Button size="small" danger onClick={() => void cancelPrelabel()}>取消预标注</Button>}
+                  <Tag color="processing">{jobStatus.status.toUpperCase()}</Tag>
+                </Space>
               </div>
               <Progress percent={Math.round(jobStatus.progress)} status="active" />
             </div>
@@ -427,7 +449,7 @@ function App() {
               health={health}
               onNavigate={navigate}
               onNavigationGuardChange={(guard) => { navigationGuard.current = guard }}
-              onJobStarted={(jobId) => setActiveJobId(jobId)}
+              onJobStarted={(jobId, prelabelRunId) => { setActiveJobId(jobId); setActivePrelabelRunId(prelabelRunId ?? null) }}
               refreshDashboard={() => void load()}
               refreshHealth={refreshHealth}
             />
@@ -455,7 +477,7 @@ function View(props: {
   health: HealthStatus | null
   onNavigate: WorkflowNavigate
   onNavigationGuardChange: (guard: NavigationGuardRegistration | null) => void
-  onJobStarted: (jobId: string) => void
+  onJobStarted: (jobId: string, prelabelRunId?: string) => void
   refreshDashboard: () => void
   refreshHealth: () => void
 }) {
@@ -565,7 +587,7 @@ function ReviewWorkspace(props: {
   refreshDashboard: () => void
   onNavigate: WorkflowNavigate
   onNavigationGuardChange: (guard: NavigationGuardRegistration | null) => void
-  onJobStarted: (jobId: string) => void
+  onJobStarted: (jobId: string, prelabelRunId?: string) => void
 }) {
   const [saveLock] = useState(createReviewSaveLock)
   const mounted = useRef(true)
@@ -820,7 +842,7 @@ function ReviewWorkspace(props: {
         overwrite: prelabelOverwrite,
       })
       setPrelabelOpen(false)
-      props.onJobStarted(result.job_id)
+      props.onJobStarted(result.job_id, result.run_id)
       message.success(`已开始预标注 ${result.frames_total} 张图片${result.frames_skipped ? `，跳过 ${result.frames_skipped} 张已有标注` : ''}`)
     } catch (error) {
       message.error(error instanceof Error ? error.message : '启动预标注失败')

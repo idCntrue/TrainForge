@@ -21,7 +21,7 @@ export function gateRunDeletionCopy(run: ModelGateRunApiResponse, runs: ModelGat
     title: '删除这条历史门禁及文件？',
     content: '将删除本次门禁生成的 ONNX、报告、日志和对比图片，不影响当前模型，也不会删除训练生成的 best.pt 或 best.onnx。',
   }
-  const fallback = runs.find((candidate) => candidate.id !== run.id && candidate.status !== 'incomplete' && candidate.onnx)
+  const fallback = runs.find((candidate) => candidate.id !== run.id && candidate.status !== 'incomplete' && candidate.status !== 'cancelled' && candidate.onnx)
   if (fallback) return {
     disabled: false,
     title: '删除当前门禁并切换到上一套？',
@@ -35,6 +35,7 @@ export function gateRunDeletionCopy(run: ModelGateRunApiResponse, runs: ModelGat
 }
 
 function state(run: ModelGateRunApiResponse) {
+  if (run.status === 'cancelled') return { color: 'default', label: '已取消', icon: <Clock3 size={14} /> }
   if (run.status === 'incomplete') return { color: 'default', label: '未完成', icon: <Clock3 size={14} /> }
   if (run.status === 'blocked') return { color: 'error', label: '硬门禁未通过', icon: <AlertTriangle size={14} /> }
   if (run.status === 'completed_with_warnings') return { color: 'warning', label: '掩膜差异提醒', icon: <AlertTriangle size={14} /> }

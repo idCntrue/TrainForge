@@ -85,11 +85,18 @@ def list_gate_runs(storage_root: Path, model_id: str, active_report_path: Path |
             continue
         result_path = directory / "result.json"
         result = None if result_path.is_symlink() else _read_json(result_path)
+        cancelled_path = directory / "cancelled.json"
+        cancelled = (
+            result is None
+            and cancelled_path.is_file()
+            and not cancelled_path.is_symlink()
+            and _read_json(cancelled_path) is not None
+        )
         modified = directory.stat().st_mtime
         runs.append({
             "id": directory.name,
             "created_at": datetime.fromtimestamp(modified, timezone.utc).isoformat(),
-            "status": _status(result),
+            "status": "cancelled" if cancelled else _status(result),
             "active": active == result_path.resolve(),
             "gates": dict((result or {}).get("gates") or {}),
             "onnx": _onnx_metadata(directory, result),

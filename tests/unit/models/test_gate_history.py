@@ -63,6 +63,27 @@ def test_lists_incomplete_attempt_without_breaking_history(tmp_path: Path) -> No
     assert runs[0]["diagnostics_available"] is False
 
 
+def test_lists_cancelled_attempt_as_cancelled_not_incomplete(tmp_path: Path) -> None:
+    attempt = _attempt(tmp_path, "model-1", "run-cancelled")
+    (attempt / "cancelled.json").write_text(
+        json.dumps({"cancelled_at": "2026-11-26T00:00:00+00:00", "reason": "user requested cancellation"}),
+        encoding="utf-8",
+    )
+
+    runs = list_gate_runs(tmp_path, "model-1", active_report_path=None)
+
+    assert runs[0]["status"] == "cancelled"
+
+
+def test_a_cancelled_marker_never_overrides_a_finished_result(tmp_path: Path) -> None:
+    attempt = _attempt(tmp_path, "model-1", "run-finished", result={"passed": True, "gates": {}})
+    (attempt / "cancelled.json").write_text(json.dumps({"cancelled_at": "2026-11-26T00:00:00+00:00"}), encoding="utf-8")
+
+    runs = list_gate_runs(tmp_path, "model-1", active_report_path=None)
+
+    assert runs[0]["status"] == "completed"
+
+
 @pytest.mark.parametrize("run_id", ["../other", "a/b", "a\\b", "", ".", ".."])
 def test_rejects_unsafe_gate_run_ids(tmp_path: Path, run_id: str) -> None:
     with pytest.raises(ValueError, match="invalid gate run id"):

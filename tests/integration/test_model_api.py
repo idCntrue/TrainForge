@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from yolo_factory.api.app import create_app
+from yolo_factory.models.executor import ModelGateCancelled
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import AnnotationExport, DatasetRelease, ModelVersionRecord, Task
 from yolo_factory.training.models import TrainingRunSpec
@@ -32,6 +33,33 @@ class MaskMismatchGates(PassingGates):
         result, report = super().run(model_id, payload)
         result["gates"]["mask_consistency"] = False
         return result, report
+
+
+class CancelledGates(PassingGates):
+    def run(self, model_id: str, payload: dict):
+        raise ModelGateCancelled("model gate was cancelled before it finished")
+
+    def is_running(self, model_id: str) -> bool:
+        return False
+
+    def cancel(self, model_id: str) -> bool:
+        return False
+
+
+class CancellableGates(PassingGates):
+    """Reports a gate as running until cancel() is called, like the real executor."""
+
+    def __init__(self) -> None:
+        self.running = True
+
+    def is_running(self, model_id: str) -> bool:
+        return self.running
+
+    def cancel(self, model_id: str) -> bool:
+        if not self.running:
+            return False
+        self.running = False
+        return True
 
 
 def _storage(tmp_path: Path) -> Path:
@@ -105,6 +133,49 @@ def test_mask_mismatch_blocks_publication(tmp_path: Path) -> None:
     assert gated.json()["gates"]["mask_consistency"] is False
     assert gated.json()["status"] == "blocked"
     assert published.status_code == 409
+
+
+def test_cancelled_gate_returns_conflict_and_keeps_the_previous_record(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates())) as client:
+        model_id = client.post(
+            "/api/model-versions",
+            json={"training_run_id": "training-001", "name": "lights", "version": "1.0.0"},
+        ).json()["id"]
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=CancelledGates())) as client:
+        response = client.post(f"/api/model-versions/{model_id}/gates")
+        status = client.get(f"/api/model-versions/{model_id}/gates/status")
+        cancel = client.post(f"/api/model-versions/{model_id}/gates/cancel")
+        model = client.get(f"/api/model-versions/{model_id}")
+
+    assert response.status_code == 409
+    assert "cancelled" in response.json()["detail"]
+    assert status.json() == {"model_id": model_id, "running": False}
+    # Nothing is running, so cancelling again is a conflict rather than a no-op.
+    assert cancel.status_code == 409
+    # The cancellation must not fabricate a gate result on the model.
+    assert model.json()["gate_report_path"] is None
+    assert model.json()["status"] == "candidate"
+
+
+def test_gate_status_reports_a_running_gate_and_cancel_releases_it(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    executor = CancellableGates()
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=executor)) as client:
+        model_id = client.post(
+            "/api/model-versions",
+            json={"training_run_id": "training-001", "name": "lights", "version": "1.0.0"},
+        ).json()["id"]
+
+        before = client.get(f"/api/model-versions/{model_id}/gates/status")
+        cancelled = client.post(f"/api/model-versions/{model_id}/gates/cancel")
+        after = client.get(f"/api/model-versions/{model_id}/gates/status")
+
+    assert before.json()["running"] is True
+    assert cancelled.status_code == 202
+    assert cancelled.json()["status"] == "cancellation_requested"
+    assert after.json()["running"] is False
 
 
 def test_exports_published_model_release_bundle(tmp_path: Path) -> None:
