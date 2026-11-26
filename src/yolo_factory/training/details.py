@@ -9,6 +9,7 @@ from yolo_factory.common.task_metadata import decode_task_classes
 from yolo_factory.training.models import TrainingRun
 from yolo_factory.training.telemetry import parse_epoch_history
 from yolo_factory.training.failure_diagnostics import classify_training_failure
+from yolo_factory.training.recovery import resume_point
 from yolo_factory.training.repository import TrainingRunRepository
 
 
@@ -111,14 +112,14 @@ def build_training_details(run: TrainingRun, storage_root: Path, registry: Regis
     quality_report = None
     failure_diagnostic = None
     recovery_options = None
-    if run.status == "failed" and run_directory:
+    if run.status in {"failed", "interrupted"} and run_directory:
         failure_path = run_directory / "failure.json"
-        if failure_path.is_file():
+        if run.status == "failed" and failure_path.is_file():
             try:
                 failure_diagnostic = json.loads(failure_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 failure_diagnostic = None
-        if failure_diagnostic is None:
+        if run.status == "failed" and failure_diagnostic is None:
             best_weight = run_directory / "ultralytics" / "weights" / "best.pt"
             best_weight_path = None
             if best_weight.is_file() and best_weight.stat().st_size > 0:
@@ -140,7 +141,7 @@ def build_training_details(run: TrainingRun, storage_root: Path, registry: Regis
                 occurred_at=(run.finished_at or run.updated_at).isoformat(),
             )
             failure_diagnostic = diagnostic.model_dump()
-        recovery = dict(failure_diagnostic.get("recoverability") or {})
+        recovery = dict((failure_diagnostic or {}).get("recoverability") or {})
         best_weight = run_directory / "ultralytics" / "weights" / "best.pt"
         best_weight_path = None
         weight_is_valid = best_weight.is_file() and best_weight.stat().st_size > 0
@@ -160,14 +161,26 @@ def build_training_details(run: TrainingRun, storage_root: Path, registry: Regis
             and set(run.spec.selected_classes).issubset(task_classes)
         )
         can_evaluate = weight_is_valid and mapping_is_valid
+        # Resume only needs a checkpoint with epochs left and an unchanged
+        # dataset: the endpoint revalidates everything else (single active run,
+        # data.yaml).
+        can_resume = resume_point(run, run.spec.epochs) is not None and mapping_is_valid
+        failure_code = (failure_diagnostic or {}).get("code")
+        available = []
+        if can_resume:
+            available.append("从最后的检查点继续训练")
+        if can_evaluate:
+            available.append("使用已保存的最佳权重继续独立评估")
         recovery.update({
-            "can_safe_retry": recovery.get("can_safe_retry", failure_diagnostic.get("code") in {"resource_limit", "runner_failed"}),
+            "can_safe_retry": recovery.get("can_safe_retry", failure_code in {"resource_limit", "runner_failed"}),
+            "can_resume": can_resume,
             "can_evaluate_best": can_evaluate,
             "best_weight_path": best_weight_path if can_evaluate else None,
             "preserved_artifact_count": recovery.get("preserved_artifact_count", sum(1 for path in run_directory.rglob("*") if path.is_file())),
             "reason": (
-                "可使用已保存的最佳权重继续独立评估"
-                if can_evaluate else "缺少有效的最佳权重或不可变数据集/类别映射"
+                f"可{available[0]}，也可{available[1]}" if len(available) == 2
+                else f"可{available[0]}" if available
+                else "缺少可用的检查点或最佳权重，需要重新训练"
             ),
         })
         recovery_options = recovery

@@ -66,6 +66,26 @@ describe('cancelling running operations', () => {
   })
 })
 
+describe('training recovery actions', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('posts the resume request id to the resume route', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ id: 'training-child', execution_mode: 'resume' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const child = await api.resumeTrainingRun('training-parent', { request_id: 'req-1' })
+
+    expect(child.id).toBe('training-child')
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body])).toEqual([
+      ['/api/training-runs/training-parent/resume', 'POST', JSON.stringify({ request_id: 'req-1' })],
+    ])
+  })
+})
+
 describe('training run pagination', () => {
   afterEach(() => vi.unstubAllGlobals())
 

@@ -42,6 +42,7 @@ export function mapTrainingRun(run: TrainingRunApiResponse): TrainingRun {
     classAliases: run.class_aliases,
     sourceRunId: run.source_run_id ?? undefined,
     executionMode: run.execution_mode,
+    canResume: Boolean(run.can_resume),
     presetId: run.preset_id,
     patience: run.patience,
     optimizer: run.optimizer as TrainingRun['optimizer'],

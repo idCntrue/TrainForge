@@ -494,6 +494,8 @@ class TrainingRunResponse(BaseModel):
     seed: int | None = None
     deterministic: bool | None = None
     note: str | None = None
+    # True only when a surviving checkpoint lets POST /resume continue this run.
+    can_resume: bool = False
 
 
 class TrainingRunStatusCounts(BaseModel):

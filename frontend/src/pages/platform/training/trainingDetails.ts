@@ -33,7 +33,7 @@ export function runVerdict(run: { status: RunStatus; epoch: number; epochs: numb
       return {
         tone: 'warning',
         title: '训练被中断',
-        detail: `已完成的轮次和产物仍然保留，停在第 ${run.epochs > 0 ? Math.min(run.epoch, run.epochs) : run.epoch}/${run.epochs} 轮；可检查环境后重新发起。`,
+        detail: `已完成的轮次和产物仍然保留，停在第 ${run.epochs > 0 ? Math.min(run.epoch, run.epochs) : run.epoch}/${run.epochs} 轮；下一步见下方「训练中断恢复」。`,
       }
     case 'cancelled':
       return {

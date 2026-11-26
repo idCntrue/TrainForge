@@ -166,6 +166,34 @@ def _validation_metrics(results: dict, task_type: str) -> dict[str, float | None
     }
 
 
+def _verify_resume_checkpoint(checkpoint: Path, target_epochs: int) -> None:
+    """Refuse a checkpoint ultralytics would quietly downgrade to a new run.
+
+    A finished checkpoint has its optimizer state stripped (epoch=-1,
+    optimizer=None).  With resume=True ultralytics then only logs a warning and
+    starts a brand-new training — on our dataset if the caller passed the
+    options, on its own defaults otherwise.  Either way it is not a resume, so
+    fail with a message the operator can act on.
+    """
+    import torch
+
+    try:
+        state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    except Exception as exc:  # noqa: BLE001 - surface any unreadable checkpoint
+        raise RuntimeError(f"无法读取续训检查点 {checkpoint.name}：{exc}") from exc
+    if not isinstance(state, dict):
+        raise RuntimeError(f"续训检查点 {checkpoint.name} 格式不正确，读不到训练状态")
+    completed = int(state.get("epoch", -1)) + 1
+    if state.get("optimizer") is None or completed <= 0:
+        raise RuntimeError(
+            "续训检查点里没有优化器状态（上一次训练已经跑完），不能从这里继续；请重新发起训练"
+        )
+    if target_epochs and completed >= target_epochs:
+        raise RuntimeError(
+            f"续训检查点已完成 {completed}/{target_epochs} 轮，没有剩余轮次可续；请重新发起训练"
+        )
+
+
 def _results_csv(trainer, run_directory: Path) -> Path:
     """Locate results.csv where ultralytics actually wrote it.
 
@@ -348,11 +376,13 @@ def run_ultralytics(
         })
     train_options.update(spec.get("augmentation") or {})
     if spec.get("execution_mode") == "resume":
-        # Ultralytics restores every training argument (dataset, epochs, batch,
-        # augmentation, optimizer state) from the checkpoint's args.yaml and
-        # keeps writing into its original save_dir.  Passing new arguments
-        # alongside resume=True would silently be ignored, so do not pretend.
-        train_options = {"resume": True}
+        # Ultralytics restores dataset/epochs/augmentation from the checkpoint
+        # and only keeps an allow-list of overrides (imgsz, batch, device,
+        # save_dir...), so the full option set is still passed: if the
+        # checkpoint turns out unusable, ultralytics falls back to these
+        # instead of to its own defaults (100 epochs, coco8.yaml).
+        _verify_resume_checkpoint(Path(spec["base_model"]), int(spec["epochs"]))
+        train_options["resume"] = True
     model.train(
         **train_options,
     )

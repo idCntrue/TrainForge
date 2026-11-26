@@ -1,5 +1,5 @@
-import { Alert, Progress, Tag, Tooltip } from 'antd'
-import { CircleHelp, Minus, TrendingDown, TrendingUp } from 'lucide-react'
+import { Alert, Button, Progress, Space, Tag, Tooltip } from 'antd'
+import { CircleHelp, Minus, Play, TrendingDown, TrendingUp } from 'lucide-react'
 import type { TrainingRunDetailsApiResponse } from '../../../api'
 import type { TrainingRun } from '../../../platform/types'
 import { phaseLabel } from '../../../components/platform/statusPresentation'
@@ -33,10 +33,11 @@ function statusColor(status: TrainingRun['status']) {
   return 'processing'
 }
 
-export function TrainingOverviewTab({ run, details, recoveryPending = false, onSafeRetry = () => {}, onEvaluateBest = () => {} }: {
+export function TrainingOverviewTab({ run, details, recoveryPending = false, onResume = () => {}, onSafeRetry = () => {}, onEvaluateBest = () => {} }: {
   run: TrainingRun
   details: TrainingRunDetailsApiResponse
   recoveryPending?: boolean
+  onResume?: () => void
   onSafeRetry?: () => void
   onEvaluateBest?: () => void
 }) {
@@ -54,9 +55,29 @@ export function TrainingOverviewTab({ run, details, recoveryPending = false, onS
       latestMetric={run.metrics.primary}
       logs={details.logs}
       pending={recoveryPending}
+      onResume={onResume}
       onSafeRetry={onSafeRetry}
       onEvaluateBest={onEvaluateBest}
     />}
+    {run.status === 'interrupted' && <section className="training-failure-panel" aria-label="训练中断恢复">
+      <Alert
+        type="warning"
+        showIcon
+        message={details.recovery_options?.can_resume
+          ? '训练已中断，可以从最后的检查点继续'
+          : '训练已中断，没有可直接续训的检查点'}
+        description={<div className="training-failure-summary">
+          <strong>{run.epoch ? `已完成 ${run.epoch} / ${run.epochs} 轮` : '尚未完成一轮训练'}</strong>
+          <span>{details.recovery_options?.can_resume
+            ? '续训沿用原来的数据集、超参数和优化器状态，不会从头开始。'
+            : details.recovery_options?.reason ?? '缺少可续训的检查点，只能重新训练。'}</span>
+        </div>}
+      />
+      <Space wrap>
+        {details.recovery_options?.can_resume && <Button type="primary" loading={recoveryPending} icon={<Play size={15} />} onClick={onResume}>从断点续训</Button>}
+        {details.recovery_options?.can_evaluate_best && <Button loading={recoveryPending} onClick={onEvaluateBest}>评估最佳权重</Button>}
+      </Space>
+    </section>}
     {run.status === 'completed' && details.quality_report && <TrainingQualitySummary report={details.quality_report} metrics={details.test_metrics} />}
     {details.dataset_quality && <TrainingEvidencePanel report={details.dataset_quality} />}
 

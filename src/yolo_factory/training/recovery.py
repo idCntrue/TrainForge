@@ -1,4 +1,66 @@
+import csv
 from dataclasses import dataclass
+from pathlib import Path
+
+
+def resumable_last_weight(run) -> Path | None:
+    """Find the last.pt a run can be continued from, if one survived.
+
+    Ultralytics keeps the checkpoint inside the run's own ultralytics/
+    directory, but a resumed child records the absolute path of the parent's
+    checkpoint in its artifacts, so both have to be considered.
+    """
+    candidates: list[Path] = []
+    recorded = (getattr(run, "artifacts", None) or {}).get("last_pt")
+    if recorded:
+        candidates.append(Path(recorded))
+    run_directory = getattr(run, "run_directory", None)
+    if run_directory:
+        candidates.append(Path(run_directory) / "ultralytics" / "weights" / "last.pt")
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate.resolve()
+        except OSError:
+            continue
+    return None
+
+
+def checkpoint_completed_epochs(checkpoint: Path) -> int:
+    """How many epochs the checkpoint's training already finished.
+
+    Ultralytics writes one row per finished epoch into results.csv next to the
+    weights/ directory.  A checkpoint whose training ran to completion is
+    stripped of its optimizer state, so "last.pt exists" alone does not mean
+    it can be continued.
+    """
+    results = checkpoint.parent.parent / "results.csv"
+    try:
+        with results.open(encoding="utf-8", newline="") as stream:
+            epochs = [
+                int(row["epoch"])
+                for row in csv.DictReader(stream)
+                if (row.get("epoch") or "").strip().isdigit()
+            ]
+    except (OSError, ValueError):
+        return 0
+    return max(epochs, default=0)
+
+
+def resume_point(run, target_epochs: int | None = None) -> Path | None:
+    """The checkpoint a run can still be continued from, or None.
+
+    Requires both a surviving last.pt and unfinished epochs: once a checkpoint
+    has run all of its epochs its optimizer state is gone, and asking
+    ultralytics to resume it silently falls back to starting a new training.
+    """
+    checkpoint = resumable_last_weight(run)
+    if checkpoint is None:
+        return None
+    target = target_epochs if target_epochs is not None else getattr(run.spec, "epochs", None)
+    if target and checkpoint_completed_epochs(checkpoint) >= int(target):
+        return None
+    return checkpoint
 
 
 @dataclass(frozen=True)

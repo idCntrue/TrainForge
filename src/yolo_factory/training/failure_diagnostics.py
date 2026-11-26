@@ -12,6 +12,9 @@ class TrainingRecoveryOptions:
     best_weight_path: str | None
     preserved_artifact_count: int
     reason: str
+    # Filled in by build_training_details from the checkpoint on disk; a
+    # freshly classified failure has not inspected the run directory.
+    can_resume: bool = False
 
 
 @dataclass(frozen=True)

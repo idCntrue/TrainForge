@@ -7,6 +7,7 @@ import yaml
 from yolo_factory.training.resource_policy import TrainingResourcePolicy
 from yolo_factory.training.ultralytics_adapter import (
     TrainingMemoryPressure,
+    _verify_resume_checkpoint,
     ensure_training_memory_available,
     prepare_dataset_view,
     run_ultralytics,
@@ -118,13 +119,19 @@ def test_prepare_dataset_view_ignores_non_image_files_and_accepts_uppercase_exte
     assert copied == {"sample.jpg", "valid.PNG"}
 
 
-def test_resume_mode_hands_ultralytics_only_the_resume_flag(tmp_path: Path) -> None:
+def _write_checkpoint(path: Path, *, epoch: int, optimizer: object) -> None:
+    import torch
+
+    torch.save({"epoch": epoch, "optimizer": optimizer, "model": None}, path)
+
+
+def test_resume_mode_keeps_the_full_option_set_so_a_fallback_never_uses_defaults(tmp_path: Path) -> None:
     source_yaml = _dataset(tmp_path / "release")
     run_directory = tmp_path / "run"
     weights = run_directory / "ultralytics" / "weights"
     weights.mkdir(parents=True)
     (weights / "best.pt").write_bytes(b"best")
-    (weights / "last.pt").write_bytes(b"last")
+    _write_checkpoint(weights / "last.pt", epoch=3, optimizer={"state": {}})
     events: list[dict] = []
 
     class Metrics:
@@ -183,9 +190,37 @@ def test_resume_mode_hands_ultralytics_only_the_resume_flag(tmp_path: Path) -> N
     run_ultralytics(manifest, run_directory, events.append, yolo_factory=factory)
 
     # Ultralytics restores dataset/epochs/augmentation from the checkpoint's
-    # args.yaml, so passing anything but resume=True would be misleading.
-    assert model.train_kwargs == {"resume": True}
+    # args.yaml; if the checkpoint proves unusable it falls back to whatever
+    # was passed, so the full spec must travel with the resume flag.
+    assert model.train_kwargs["resume"] is True
+    assert model.train_kwargs["data"] == str(run_directory / "dataset" / "data.yaml")
+    assert model.train_kwargs["epochs"] == 40
+    assert model.train_kwargs["imgsz"] == 640
+    assert model.train_kwargs["batch"] == 4
     assert factory_calls[0] == str(weights / "last.pt")
+
+
+def test_resume_refuses_a_checkpoint_whose_optimizer_state_is_gone(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "last.pt"
+    _write_checkpoint(checkpoint, epoch=-1, optimizer=None)
+
+    with pytest.raises(RuntimeError, match="没有优化器状态"):
+        _verify_resume_checkpoint(checkpoint, target_epochs=40)
+
+
+def test_resume_refuses_a_checkpoint_with_no_epochs_left(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "last.pt"
+    _write_checkpoint(checkpoint, epoch=39, optimizer={"state": {}})
+
+    with pytest.raises(RuntimeError, match="没有剩余轮次"):
+        _verify_resume_checkpoint(checkpoint, target_epochs=40)
+
+
+def test_resume_accepts_an_interrupted_checkpoint(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "last.pt"
+    _write_checkpoint(checkpoint, epoch=3, optimizer={"state": {}})
+
+    _verify_resume_checkpoint(checkpoint, target_epochs=40)
 
 
 def test_passes_seed_and_deterministic_when_the_manifest_carries_them(tmp_path: Path) -> None:

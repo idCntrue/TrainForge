@@ -872,6 +872,91 @@ def test_resume_requires_a_failed_or_interrupted_run_with_last_weights(tmp_path:
     assert repository.related("training-crashed") == []
 
 
+def test_can_resume_and_recovery_options_follow_the_surviving_checkpoint(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    repository = TrainingRunRepository(create_registry(storage / "registry" / "factory.db"))
+    repository.create(
+        TrainingRunSpec(
+            "interrupted run", "detect", "dataset-lights-1.0.0", "yolo11n.pt",
+            10, 1, 320, "cpu", selected_classes=("light",),
+        ),
+        run_id="training-interrupted",
+    )
+    interrupted_dir = storage / "training-runs" / "training-interrupted"
+    last_weight = interrupted_dir / "ultralytics" / "weights" / "last.pt"
+    last_weight.parent.mkdir(parents=True)
+    last_weight.write_bytes(b"checkpoint")
+    repository.transition("training-interrupted", "running", run_directory=str(interrupted_dir), phase="training")
+    repository.transition(
+        "training-interrupted", "interrupted", phase="training",
+        message="Runner vanished", epoch=4, total_epochs=10,
+    )
+    repository.create(
+        TrainingRunSpec(
+            "failed without checkpoint", "detect", "dataset-lights-1.0.0", "yolo11n.pt",
+            10, 1, 320, "cpu", selected_classes=("light",),
+        ),
+        run_id="training-no-checkpoint",
+    )
+    failed_dir = storage / "training-runs" / "training-no-checkpoint"
+    failed_dir.mkdir(parents=True)
+    repository.transition("training-no-checkpoint", "running", run_directory=str(failed_dir), phase="training")
+    repository.transition("training-no-checkpoint", "failed", exit_code=1, phase="training")
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        listed = {run["id"]: run for run in client.get("/api/training-runs").json()}
+        details = client.get("/api/training-runs/training-interrupted/details")
+        missing_details = client.get("/api/training-runs/training-no-checkpoint/details")
+
+    assert listed["training-interrupted"]["can_resume"] is True
+    assert listed["training-no-checkpoint"]["can_resume"] is False
+    assert listed["training-interrupted"]["execution_mode"] == "train"
+
+    payload = details.json()
+    assert payload["failure_diagnostic"] is None
+    assert payload["recovery_options"]["can_resume"] is True
+    # An interrupted run has no failure classification, so safe retry is not offered.
+    assert payload["recovery_options"]["can_safe_retry"] is False
+    assert "检查点" in payload["recovery_options"]["reason"]
+    assert missing_details.json()["recovery_options"]["can_resume"] is False
+
+
+def test_finished_checkpoint_is_not_offered_for_resume(tmp_path: Path) -> None:
+    # A checkpoint whose results.csv covers every requested epoch has had its
+    # optimizer state stripped; "resume" on it would start a new training.
+    storage = _storage(tmp_path)
+    repository = TrainingRunRepository(create_registry(storage / "registry" / "factory.db"))
+    repository.create(
+        TrainingRunSpec(
+            "finished checkpoint", "detect", "dataset-lights-1.0.0", "yolo11n.pt",
+            2, 1, 320, "cpu", selected_classes=("light",),
+        ),
+        run_id="training-finished",
+    )
+    run_dir = storage / "training-runs" / "training-finished"
+    weights = run_dir / "ultralytics" / "weights"
+    weights.mkdir(parents=True)
+    (weights / "last.pt").write_bytes(b"checkpoint")
+    (run_dir / "ultralytics" / "results.csv").write_text(
+        "epoch,time,train/box_loss\n1,10.0,1.0\n2,20.0,0.9\n", encoding="utf-8",
+    )
+    repository.transition("training-finished", "running", run_directory=str(run_dir), phase="training")
+    repository.transition(
+        "training-finished", "interrupted", phase="training", message="Runner vanished", epoch=2, total_epochs=2,
+    )
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        listed = {run["id"]: run for run in client.get("/api/training-runs").json()}
+        resumed = client.post(
+            "/api/training-runs/training-finished/resume",
+            json={"request_id": "req-finished"},
+        )
+
+    assert listed["training-finished"]["can_resume"] is False
+    assert resumed.status_code == 409
+    assert "finished all epochs" in resumed.json()["detail"]
+
+
 def test_resume_continues_from_last_weights_and_keeps_the_seed(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     repository = TrainingRunRepository(create_registry(storage / "registry" / "factory.db"))

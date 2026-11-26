@@ -55,6 +55,56 @@ describe('TrainingFailurePanel', () => {
     expect(html).toContain('30 个 / 31.00 GiB')
   })
 
+  it('offers resuming from the checkpoint when the backend found last.pt', () => {
+    const html = renderToStaticMarkup(<TrainingFailurePanel
+      diagnostic={{
+        schema_version: 1, code: 'runner_failed', summary: '训练进程异常退出',
+        action: '查看技术诊断和日志', technical_message: 'exit 1', exception_type: null,
+        traceback: null, exit_code: 1, failure_phase: 'training', failure_scope: 'training',
+        last_successful_epoch: 12, total_epochs: 60, occurred_at: '2026-11-26',
+        evidence: [], resource_snapshot: {}, recoverability: null,
+      }}
+      recovery={{
+        can_resume: true, can_safe_retry: true, can_evaluate_best: false,
+        best_weight_path: null, preserved_artifact_count: 9,
+        reason: '可从最后的检查点继续训练',
+      }}
+      logs={[]}
+      pending={false}
+      onResume={vi.fn()}
+      onSafeRetry={vi.fn()}
+      onEvaluateBest={vi.fn()}
+    />)
+
+    expect(html).toContain('从断点续训')
+    expect(html).toContain('使用安全配置重试')
+  })
+
+  it('hides the resume button when cancellation left no checkpoint', () => {
+    const html = renderToStaticMarkup(<TrainingFailurePanel
+      diagnostic={{
+        schema_version: 1, code: 'runner_failed', summary: '训练进程异常退出',
+        action: '查看技术诊断和日志', technical_message: 'exit 1', exception_type: null,
+        traceback: null, exit_code: 1, failure_phase: 'training', failure_scope: 'training',
+        last_successful_epoch: 12, total_epochs: 60, occurred_at: '2026-11-26',
+        evidence: [], resource_snapshot: {}, recoverability: null,
+      }}
+      recovery={{
+        can_resume: false, can_safe_retry: false, can_evaluate_best: false,
+        best_weight_path: null, preserved_artifact_count: 0,
+        reason: '缺少可用的检查点或最佳权重，需要重新训练',
+      }}
+      logs={[]}
+      pending={false}
+      onResume={vi.fn()}
+      onSafeRetry={vi.fn()}
+      onEvaluateBest={vi.fn()}
+    />)
+
+    expect(html).not.toContain('从断点续训')
+    expect(html).toContain('缺少可用的检查点或最佳权重，需要重新训练')
+  })
+
   it('explains historical TrainingMemoryPressure diagnostics classified as runner failures', () => {
     const html = renderToStaticMarkup(<TrainingFailurePanel
       diagnostic={{

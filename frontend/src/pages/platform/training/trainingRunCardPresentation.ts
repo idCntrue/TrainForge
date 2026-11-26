@@ -52,7 +52,11 @@ export function deviceLabel(device: string): string {
 
 /** One-line configuration summary: what model, at what size, with what batch. */
 export function configSummary(run: TrainingRun): string {
-  const model = run.baseModel?.trim() || '自定义权重'
+  // A resumed child records last.pt's absolute path as its base model; the path
+  // says nothing useful on a card, the "续训" flag above already explains it.
+  const model = run.executionMode === 'resume'
+    ? '断点续训'
+    : run.baseModel?.trim() || '自定义权重'
   return `${model} · ${run.imageSize}px · batch ${run.batch} · ${deviceLabel(run.device)}`
 }
 
@@ -79,12 +83,15 @@ export function statusNote(run: TrainingRun): string {
   }
 }
 
-export type TrainingCardAction = 'stop' | 'register' | 'diagnose' | 'details'
+export type TrainingCardAction = 'stop' | 'register' | 'diagnose' | 'resume' | 'details'
 
 export function cardActions(run: TrainingRun): TrainingCardAction[] {
   if (['queued', 'running', 'evaluating', 'exporting', 'verifying'].includes(run.status)) return ['stop', 'details']
   if (run.status === 'completed') return ['register', 'details']
-  if (run.status === 'failed') return ['diagnose']
+  // Resume is the cheapest way out of a failed/interrupted run, so it leads;
+  // the button only appears when the backend found a surviving checkpoint.
+  if (run.status === 'failed') return run.canResume ? ['resume', 'diagnose'] : ['diagnose']
+  if (run.status === 'interrupted') return run.canResume ? ['resume', 'details'] : ['details']
   return ['details']
 }
 

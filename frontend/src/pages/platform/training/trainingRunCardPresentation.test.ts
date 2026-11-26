@@ -72,6 +72,10 @@ describe('trainingRunCardPresentation', () => {
   it('summarizes the configuration without duplicating the device line', () => {
     expect(configSummary(run())).toBe('yolo26s-seg.pt · 640px · batch 16 · GPU')
     expect(configSummary(run({ baseModel: '', device: 'cpu' }))).toBe('自定义权重 · 640px · batch 16 · CPU')
+    expect(configSummary(run({
+      executionMode: 'resume',
+      baseModel: 'C:\\runs\\training-parent\\ultralytics\\weights\\last.pt',
+    }))).toBe('断点续训 · 640px · batch 16 · GPU')
   })
 
   it('shortens timestamps and explains where a run stopped', () => {
@@ -87,5 +91,13 @@ describe('trainingRunCardPresentation', () => {
     expect(cardActions(run({ status: 'completed' }))).toEqual(['register', 'details'])
     expect(cardActions(run({ status: 'failed' }))).toEqual(['diagnose'])
     expect(cardActions(run({ status: 'interrupted' }))).toEqual(['details'])
+  })
+
+  it('leads with resume only when the backend found a surviving checkpoint', () => {
+    expect(cardActions(run({ status: 'failed', canResume: true }))).toEqual(['resume', 'diagnose'])
+    expect(cardActions(run({ status: 'interrupted', canResume: true }))).toEqual(['resume', 'details'])
+    // A cancelled run is a deliberate stop, never offered for resume.
+    expect(cardActions(run({ status: 'cancelled', canResume: true }))).toEqual(['details'])
+    expect(cardActions(run({ status: 'completed', canResume: true }))).toEqual(['register', 'details'])
   })
 })

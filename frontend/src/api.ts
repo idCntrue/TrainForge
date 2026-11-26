@@ -620,8 +620,10 @@ export interface TrainingRunApiResponse {
   selected_classes: string[]
   class_aliases: Record<string, string>
   source_run_id: string | null
-  execution_mode: 'train' | 'evaluate_existing'
+  execution_mode: 'train' | 'evaluate_existing' | 'resume'
   retry_strategy: string | null
+  /** True only when a surviving checkpoint lets /resume continue this run. */
+  can_resume?: boolean
   preset_id: 'custom' | 'smoke' | 'cpu-balanced' | 'gpu-quality'
   patience: number
   optimizer: string
@@ -659,6 +661,7 @@ export interface TrainingRunPageQuery {
 
 export interface TrainingRecoveryOptions {
   can_safe_retry: boolean
+  can_resume?: boolean
   can_evaluate_best: boolean
   best_weight_path: string | null
   preserved_artifact_count: number
@@ -786,6 +789,7 @@ export interface TrainingApiClient {
   cancelTrainingRun(id: string): Promise<TrainingRunApiResponse>
   deleteTrainingRun(id: string, deleteArtifacts: boolean, cascade?: boolean): Promise<void>
   retryTrainingRun(id: string, input: { strategy: 'safe'; request_id: string }): Promise<TrainingRunApiResponse>
+  resumeTrainingRun(id: string, input: { request_id: string }): Promise<TrainingRunApiResponse>
   recoverTrainingEvaluation(id: string): Promise<TrainingRunApiResponse>
 }
 
@@ -1410,6 +1414,7 @@ export const api = {
   refreshTrainingRun: (id: string, signal?: AbortSignal) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/refresh`, {}, signal),
   cancelTrainingRun: (id: string) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/cancel`, {}),
   retryTrainingRun: (id: string, input: { strategy: 'safe'; request_id: string }) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/retry`, input),
+  resumeTrainingRun: (id: string, input: { request_id: string }) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/resume`, input),
   recoverTrainingEvaluation: (id: string) => postJson<TrainingRunApiResponse>(`/training-runs/${id}/recover-evaluation`, {}),
   updateTrainingRunNote: (id: string, note: string | null) => mutateJson<TrainingRunApiResponse>('PATCH', `/training-runs/${id}/note`, { note }),
   deleteTrainingRun: (id: string, deleteArtifacts = false, cascade = false) => deleteResource(`/training-runs/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),

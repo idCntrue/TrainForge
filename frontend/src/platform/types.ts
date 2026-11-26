@@ -35,7 +35,9 @@ export interface TrainingRun {
   selectedClasses: string[]
   classAliases: Record<string, string>
   sourceRunId?: string
-  executionMode: 'train' | 'evaluate_existing'
+  executionMode: 'train' | 'evaluate_existing' | 'resume'
+  /** Backend verdict: a surviving checkpoint allows continuing this run. */
+  canResume?: boolean
   presetId: 'custom' | 'smoke' | 'cpu-balanced' | 'gpu-quality'
   patience: number
   optimizer: 'auto' | 'SGD' | 'Adam' | 'AdamW'

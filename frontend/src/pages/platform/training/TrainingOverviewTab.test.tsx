@@ -48,6 +48,36 @@ describe('TrainingOverviewTab', () => {
     expect(html).toContain('类别 A')
   })
 
+  it('offers resume only when a checkpoint still has epochs left', () => {
+    const interrupted = { ...run, status: 'interrupted' as const, epoch: 3, epochs: 8 }
+    const resumable = {
+      ...details,
+      recovery_options: {
+        can_safe_retry: false, can_resume: true, can_evaluate_best: false,
+        best_weight_path: null, preserved_artifact_count: 20,
+        reason: '可从最后的检查点继续训练',
+      },
+    }
+    const finished = {
+      ...details,
+      recovery_options: {
+        can_safe_retry: false, can_resume: false, can_evaluate_best: true,
+        best_weight_path: 'training-runs/run-1/ultralytics/weights/best.pt',
+        preserved_artifact_count: 20,
+        reason: '可使用已保存的最佳权重继续独立评估',
+      },
+    }
+
+    const resumeHtml = renderToStaticMarkup(<TrainingOverviewTab run={interrupted} details={resumable} />)
+    expect(resumeHtml).toContain('可以从最后的检查点继续')
+    expect(resumeHtml).toContain('从断点续训')
+
+    const finishedHtml = renderToStaticMarkup(<TrainingOverviewTab run={interrupted} details={finished} />)
+    expect(finishedHtml).toContain('没有可直接续训的检查点')
+    expect(finishedHtml).not.toContain('从断点续训')
+    expect(finishedHtml).toContain('评估最佳权重')
+  })
+
   it('explains when validation metrics will appear without fabricating zeroes', () => {
     const empty = { ...details, epoch_history: [] }
     const html = renderToStaticMarkup(<TrainingOverviewTab run={{ ...run, metrics: { primaryLabel: 'Mask mAP50' } }} details={empty} />)

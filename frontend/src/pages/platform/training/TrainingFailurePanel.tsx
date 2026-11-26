@@ -1,5 +1,5 @@
 import { Alert, Button, Collapse, Descriptions, Space, Typography } from 'antd'
-import { RefreshCw, ScanSearch } from 'lucide-react'
+import { Play, RefreshCw, ScanSearch } from 'lucide-react'
 import type { TrainingFailureDiagnostic, TrainingRecoveryOptions } from '../../../api'
 import { failedRunPresentation } from './trainingFailurePresentation'
 
@@ -10,13 +10,14 @@ function gib(bytes: number) {
 }
 
 export function TrainingFailurePanel({
-  diagnostic, recovery, latestMetric, logs, pending, onSafeRetry, onEvaluateBest,
+  diagnostic, recovery, latestMetric, logs, pending, onResume, onSafeRetry, onEvaluateBest,
 }: {
   diagnostic: TrainingFailureDiagnostic
   recovery: TrainingRecoveryOptions | null
   latestMetric?: number | null
   logs: string[]
   pending: boolean
+  onResume?: () => void
   onSafeRetry: () => void
   onEvaluateBest: () => void
 }) {
@@ -70,10 +71,11 @@ export function TrainingFailurePanel({
     ]} />
     {windowsMemoryItems.length > 0 && <Descriptions size="small" column={3} items={windowsMemoryItems} />}
     <Space wrap>
-      {recovery?.can_safe_retry && <Button type="primary" loading={pending} icon={<RefreshCw size={15} />} onClick={onSafeRetry}>使用安全配置重试</Button>}
+      {recovery?.can_resume && <Button type="primary" loading={pending} icon={<Play size={15} />} onClick={onResume}>从断点续训</Button>}
+      {recovery?.can_safe_retry && <Button type={recovery?.can_resume ? 'default' : 'primary'} loading={pending} icon={<RefreshCw size={15} />} onClick={onSafeRetry}>使用安全配置重试</Button>}
       {recovery?.can_evaluate_best && <Button loading={pending} icon={<ScanSearch size={15} />} onClick={onEvaluateBest}>评估已有最佳权重</Button>}
     </Space>
-    {recovery && !recovery.can_safe_retry && !recovery.can_evaluate_best && <Typography.Text type="secondary">{recovery.reason}</Typography.Text>}
+    {recovery && !recovery.can_resume && !recovery.can_safe_retry && !recovery.can_evaluate_best && <Typography.Text type="secondary">{recovery.reason}</Typography.Text>}
     <Collapse ghost items={[{
       key: 'technical', label: '技术诊断', children: <div className="training-technical-diagnostic">
         <Typography.Paragraph copyable>{diagnostic.code} / exit {diagnostic.exit_code ?? '--'}</Typography.Paragraph>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Select, Space, Spin, Tabs } from 'antd'
-import { Box, ChevronRight, MoreHorizontal, Pencil, Plus, RefreshCw, Square } from 'lucide-react'
+import { Box, ChevronRight, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Square } from 'lucide-react'
 
 import { ApiError, api, type TrainingResourceCleanupResult, type TrainingRunCountsApiResponse, type TrainingRunDetailsApiResponse, type TrainingStorageErrorDetail } from '../../api'
 import { PageHeader } from '../../components/platform/PageHeader'
@@ -294,19 +294,38 @@ export default function TrainingPage() {
       modelForm.setFieldsValue({ name: run.name, version: '1.0.0' })
     }
   }
-  const recoverRun = async (mode: 'safe' | 'evaluation') => {
+  const recoverRun = async (mode: 'safe' | 'evaluation' | 'resume') => {
     if (!selected || recoveryPending) return
     setRecoveryPending(true)
     try {
       const response = mode === 'safe'
         ? await api.retryTrainingRun(selected.id, { strategy: 'safe', request_id: createRequestId() })
-        : await api.recoverTrainingEvaluation(selected.id)
+        : mode === 'resume'
+          ? await api.resumeTrainingRun(selected.id, { request_id: createRequestId() })
+          : await api.recoverTrainingEvaluation(selected.id)
       const child = mapTrainingRun(response)
-      message.success(mode === 'safe' ? '已创建安全重试任务' : '已创建独立评估恢复任务')
+      message.success(mode === 'safe'
+        ? '已创建安全重试任务'
+        : mode === 'resume' ? '已从最后的检查点创建续训任务' : '已创建独立评估恢复任务')
       await reload()
       setSelected(child)
     } catch (error) {
       message.error(error instanceof Error ? error.message : '创建恢复任务失败')
+    } finally {
+      setRecoveryPending(false)
+    }
+  }
+  // Card-level resume: the list row acts without opening the drawer first.
+  const resumeFromCard = async (run: TrainingRun) => {
+    if (recoveryPending) return
+    setRecoveryPending(true)
+    try {
+      const child = mapTrainingRun(await api.resumeTrainingRun(run.id, { request_id: createRequestId() }))
+      message.success('已从最后的检查点创建续训任务')
+      await reload()
+      setSelected(child)
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '创建续训任务失败')
     } finally {
       setRecoveryPending(false)
     }
@@ -470,7 +489,8 @@ export default function TrainingPage() {
                         <StatusTag status={run.status} />
                         <strong title={run.name}>{run.name}</strong>
                         <TaskTag task={run.task} />
-                        {run.sourceRunId && <span className="training-card-flag">重试</span>}
+                        {run.sourceRunId && run.executionMode !== 'resume' && <span className="training-card-flag">重试</span>}
+                        {run.executionMode === 'resume' && <span className="training-card-flag">续训</span>}
                         {run.executionMode === 'evaluate_existing' && <span className="training-card-flag">独立评估</span>}
                       </div>
                       <div className="training-card-meta">
@@ -501,6 +521,7 @@ export default function TrainingPage() {
                       </div>
                       <div className="training-card-actions">
                         {actions.includes('stop') && <Button size="small" danger icon={<Square size={13} />} onClick={(event) => { event.stopPropagation(); void cancelRun(run) }}>停止</Button>}
+                        {actions.includes('resume') && <Button size="small" type="primary" ghost loading={recoveryPending} icon={<Play size={13} />} onClick={(event) => { event.stopPropagation(); void resumeFromCard(run) }}>续训</Button>}
                         {actions.includes('register') && <Button size="small" type="primary" ghost icon={<Box size={13} />} onClick={(event) => { event.stopPropagation(); void openRegisterModel(run) }}>注册模型</Button>}
                         {actions.includes('diagnose') && <Button size="small" type="primary" ghost onClick={(event) => { event.stopPropagation(); setSelected(run) }}>查看原因</Button>}
                         {actions.includes('details') && <Button size="small" type="text" icon={<ChevronRight size={14} />} onClick={(event) => { event.stopPropagation(); setSelected(run) }}>详情</Button>}
@@ -581,7 +602,7 @@ export default function TrainingPage() {
           <p className={selected.note ? undefined : 'empty'}>{selected.note || '还没有备注。写下结论，例如「测试 mAP50-95 0.4956，当前最好的一版」。'}</p>
         </section>
         {detailsLoading && !selectedDetails ? <div className="training-detail-loading"><Spin /></div> : selectedDetails ? <Tabs defaultActiveKey="overview" items={[
-          { key: 'overview', label: '概览', children: <TrainingOverviewTab run={selected} details={selectedDetails} recoveryPending={recoveryPending} onSafeRetry={() => void recoverRun('safe')} onEvaluateBest={() => void recoverRun('evaluation')} /> },
+          { key: 'overview', label: '概览', children: <TrainingOverviewTab run={selected} details={selectedDetails} recoveryPending={recoveryPending} onResume={() => void recoverRun('resume')} onSafeRetry={() => void recoverRun('safe')} onEvaluateBest={() => void recoverRun('evaluation')} /> },
           { key: 'charts', label: '指标曲线', children: <TrainingChartsTab details={selectedDetails} /> },
           { key: 'results', label: `结果图像 (${selectedDetails.artifacts.filter((item) => item.kind === 'image').length})`, children: <TrainingResultsTab details={selectedDetails} /> },
           { key: 'logs', label: '运行日志', children: <TrainingLogsTab details={selectedDetails} /> },

@@ -112,7 +112,7 @@ from yolo_factory.training.resource_policy import (
 from yolo_factory.training.resource_snapshot import read_training_memory_snapshot
 from yolo_factory.training.resource_cleanup import cleanup_training_resources
 from yolo_factory.training.storage_cleanup import cleanup_training_storage
-from yolo_factory.training.recovery import plan_safe_retry
+from yolo_factory.training.recovery import plan_safe_retry, resume_point
 from yolo_factory.training.presets import resolve_training_preset
 from yolo_factory.datasets.quality import analyze_dataset_quality
 from yolo_factory.datasets.reconciliation import DatasetReconciliationError, register_orphan_release, scan_dataset_releases
@@ -238,22 +238,14 @@ def _servable_path(root: Path, path: str) -> Path:
     return candidate
 
 
-def _resumable_last_weight(run) -> Path | None:
-    """Find the last.pt a run can be continued from, if one survived."""
-    candidates: list[Path] = []
-    recorded = (getattr(run, "artifacts", None) or {}).get("last_pt")
-    if recorded:
-        candidates.append(Path(recorded))
-    run_directory = getattr(run, "run_directory", None)
-    if run_directory:
-        candidates.append(Path(run_directory) / "ultralytics" / "weights" / "last.pt")
-    for candidate in candidates:
-        try:
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                return candidate.resolve()
-        except OSError:
-            continue
-    return None
+def _resume_point(run) -> Path | None:
+    """Find the last.pt a run can still be continued from, if one survived.
+
+    A checkpoint that already finished all its epochs is not resumable:
+    ultralytics strips the optimizer state at the end, so "resume" on it would
+    quietly start a brand-new training instead.
+    """
+    return resume_point(run)
 
 
 def frame_extract_param_error(
@@ -500,6 +492,13 @@ def bg_append_batch_videos(job_id: str, args: dict):
         shutil.rmtree(source_dir, ignore_errors=True)
 
 
+def _can_resume_run(run: TrainingRun) -> bool:
+    """Whether the UI should offer "continue from checkpoint" for this run."""
+    if run.status not in {"failed", "interrupted"}:
+        return False
+    return _resume_point(run) is not None
+
+
 def _training_response(run: TrainingRun) -> TrainingRunResponse:
     # Older runs recorded one epoch past the requested count; never report a
     # completed run as "289 / 288" to any client.
@@ -545,6 +544,7 @@ def _training_response(run: TrainingRun) -> TrainingRunResponse:
         seed=run.spec.seed,
         deterministic=run.spec.deterministic,
         note=run.note,
+        can_resume=_can_resume_run(run),
     )
 
 
@@ -1831,9 +1831,12 @@ def create_app(
             raise HTTPException(status_code=404, detail="training run not found") from exc
         if source.status not in {"interrupted", "failed"}:
             raise HTTPException(status_code=409, detail="only interrupted or failed training runs can be resumed")
-        last_weight = _resumable_last_weight(source)
+        last_weight = _resume_point(source)
         if last_weight is None:
-            raise HTTPException(status_code=409, detail="last.pt is missing; this run cannot be resumed")
+            raise HTTPException(
+                status_code=409,
+                detail="last.pt is missing or has already finished all epochs; this run cannot be resumed",
+            )
         if any(run.status in {"running", "evaluating", "exporting", "verifying"} for run in training_repository.list()):
             raise HTTPException(status_code=409, detail="another training run is active")
         try:
