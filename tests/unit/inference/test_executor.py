@@ -130,3 +130,29 @@ def test_refresh_does_not_reapply_already_consumed_inference_event(tmp_path: Pat
     assert updates == 1
     metadata = json.loads((directory / "process.json").read_text(encoding="utf-8"))
     assert metadata["progress_offset"] == (directory / "progress.jsonl").stat().st_size
+
+
+def test_recover_keeps_a_live_runner_and_drops_a_recycled_pid(tmp_path: Path, monkeypatch) -> None:
+    from yolo_factory.inference import executor as executor_module
+
+    repository: InferenceRunRepository = _repository(tmp_path / "factory.db")
+    repository.create(run_id="inference-live", model_version_id="model-001", mode="image",
+                      runtime="pt", sources=["input.jpg"], confidence=0.25)
+    directory = tmp_path / "inference-runs" / "inference-live"
+    directory.mkdir(parents=True)
+    (directory / "process.json").write_text(
+        json.dumps({"pid": 4321, "creation_time": 777}), encoding="utf-8",
+    )
+    repository.update("inference-live", "running", progress=2, message="Started",
+                      pid=4321, run_directory=str(directory))
+    monkeypatch.setattr(executor_module, "_process_exists", lambda pid: True)
+    executor = LocalInferenceExecutor(repository, tmp_path)
+
+    monkeypatch.setattr(executor_module, "process_creation_time", lambda pid: 777)
+    assert executor.recover_stale_runs() == []
+    assert repository.get_required("inference-live")["status"] == "running"
+
+    monkeypatch.setattr(executor_module, "process_creation_time", lambda pid: 888)
+    recovered = executor.recover_stale_runs()
+    assert [run["id"] for run in recovered] == ["inference-live"]
+    assert repository.get_required("inference-live")["status"] == "interrupted"

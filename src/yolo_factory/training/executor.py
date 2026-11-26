@@ -13,6 +13,8 @@ from yolo_factory.common.json_lines import read_json_lines, read_json_lines_sinc
 from yolo_factory.common.process_identity import (
     ProcessOwnershipError,
     process_command_line as _process_command_line,
+    process_creation_time,
+    process_is_running,
     verify_persisted_process,
 )
 from yolo_factory.training.manifest import write_manifest
@@ -57,7 +59,7 @@ class LocalTrainingExecutor:
             current = self.refresh(run.id)
             if current.status not in _ACTIVE_STATUSES:
                 continue
-            if current.pid is None or not _process_exists(current.pid):
+            if current.pid is None or not _runner_alive(current.pid, current.run_directory):
                 recovered.append(
                     self._repository.transition(
                         current.id,
@@ -148,6 +150,7 @@ class LocalTrainingExecutor:
                     "pid": process.pid,
                     "python": self._python,
                     "token": process_token,
+                    "creation_time": process_creation_time(process.pid),
                     "manifest_path": str(manifest_path.resolve()),
                     "initial_resources": initial_resources,
                 },
@@ -255,7 +258,7 @@ class LocalTrainingExecutor:
                 exit_code=0,
             )
         elif process is None and current.status in _ACTIVE_STATUSES and (
-            current.pid is None or not _process_exists(current.pid)
+            current.pid is None or not _runner_alive(current.pid, current.run_directory)
         ):
             current = self._repository.transition(
                 run_id,
@@ -339,7 +342,7 @@ class LocalTrainingExecutor:
             except subprocess.TimeoutExpired:
                 _terminate_process_tree(process.pid, force=True)
                 process.wait(timeout=3)
-        elif run.pid is not None and _process_exists(run.pid):
+        elif run.pid is not None and _runner_alive(run.pid, run.run_directory):
             if not run.run_directory:
                 raise ProcessOwnershipError(
                     f"Refusing to terminate PID {run.pid}: training run has no persisted directory"
@@ -375,11 +378,22 @@ def _detached_creationflags() -> int:
 
 
 def _process_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (OSError, ValueError, SystemError):
+    # Never probe with os.kill(pid, 0): on Windows CPython terminates the
+    # target while reporting failure for processes this API does not own.
+    return process_is_running(pid)
+
+
+def _runner_alive(pid: int, run_directory: str | None) -> bool:
+    """Liveness plus identity: a recycled PID must not pass as the runner."""
+    if not _process_exists(pid):
         return False
-    return True
+    if not run_directory:
+        return True
+    expected = _read_json(Path(run_directory) / "process.json").get("creation_time")
+    if not expected:
+        return True
+    created = process_creation_time(pid)
+    return created is None or created == expected
 
 
 def _terminate_process_tree(

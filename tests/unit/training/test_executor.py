@@ -187,13 +187,59 @@ def test_cancels_runner_started_before_executor_restart(tmp_path: Path) -> None:
     assert original_executor._processes["run-001"].wait(timeout=1) is not None
 
 
-def test_process_exists_handles_windows_system_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    def failed_kill(pid: int, signal: int) -> None:
-        raise SystemError("Windows process lookup failed")
+def test_process_exists_uses_the_side_effect_free_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
 
-    monkeypatch.setattr(executor_module.os, "kill", failed_kill)
+    def lookup(pid: int) -> bool:
+        seen.append(pid)
+        return False
+
+    monkeypatch.setattr(executor_module, "process_is_running", lookup)
 
     assert executor_module._process_exists(999_999) is False
+    assert seen == [999_999]
+
+
+def test_refresh_keeps_restarted_run_running_while_its_runner_lives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-live")
+    run_directory = tmp_path / "storage" / "training-runs" / "run-live"
+    run_directory.mkdir(parents=True)
+    (run_directory / "process.json").write_text(
+        json.dumps({"pid": 4321, "creation_time": 777}), encoding="utf-8",
+    )
+    repository.transition("run-live", "running", phase="training", pid=4321,
+                          run_directory=str(run_directory))
+    monkeypatch.setattr(executor_module, "_process_exists", lambda pid: True)
+    monkeypatch.setattr(executor_module, "process_creation_time", lambda pid: 777)
+    executor = LocalTrainingExecutor(repository, tmp_path / "storage")
+
+    assert executor.refresh("run-live").status == "running"
+    assert executor.recover_stale_runs() == []
+
+
+def test_refresh_interrupts_restarted_run_when_the_pid_was_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-reused")
+    run_directory = tmp_path / "storage" / "training-runs" / "run-reused"
+    run_directory.mkdir(parents=True)
+    (run_directory / "process.json").write_text(
+        json.dumps({"pid": 4321, "creation_time": 777}), encoding="utf-8",
+    )
+    repository.transition("run-reused", "running", phase="training", pid=4321,
+                          run_directory=str(run_directory))
+    monkeypatch.setattr(executor_module, "_process_exists", lambda pid: True)
+    monkeypatch.setattr(executor_module, "process_creation_time", lambda pid: 888)
+    executor = LocalTrainingExecutor(repository, tmp_path / "storage")
+
+    refreshed = executor.refresh("run-reused")
+
+    assert refreshed.status == "interrupted"
+    assert refreshed.message == "Runner process is no longer available"
 
 
 def test_refresh_interrupts_restarted_run_after_persisted_process_disappears(

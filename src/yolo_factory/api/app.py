@@ -899,6 +899,13 @@ def create_app(
         if hasattr(local_inference_executor, "recover_stale_runs"):
             local_inference_executor.recover_stale_runs()
 
+    def training_watchdog_seconds() -> float:
+        try:
+            seconds = float(os.environ.get("TRAINING_WATCHDOG_INTERVAL_SECONDS", "60"))
+        except ValueError:
+            seconds = 60.0
+        return seconds if seconds > 0 else 60.0
+
     lifecycle = ApplicationLifecycle(
         startup_actions=[
             job_tracker.recover_interrupted,
@@ -911,6 +918,10 @@ def create_app(
             PeriodicAction("frame-recycle-cleanup", 24 * 60 * 60, lambda: recycle_bin.purge_expired(limit=100)),
             PeriodicAction("auth-session-cleanup", 60 * 60, auth_service.revoke_expired_sessions),
             PeriodicAction("auth-history-retention", 24 * 60 * 60, auth_service.purge_history),
+            # A runner that dies while the API stays up used to leave its run
+            # `running` until someone restarted the service; poll active runs
+            # even when no browser is open so the status settles on its own.
+            PeriodicAction("training-runner-watchdog", training_watchdog_seconds(), sync_active_training_progress),
         ],
     )
     app.state.lifecycle = lifecycle
