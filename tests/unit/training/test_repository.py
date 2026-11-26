@@ -1,10 +1,11 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from yolo_factory.registry.database import create_registry, session_scope
-from yolo_factory.registry.models import AnnotationExport, DatasetRelease, Task
+from yolo_factory.registry.models import AnnotationExport, DatasetRelease, Task, TrainingRunRecord
 from yolo_factory.training.models import TrainingRunSpec
 from yolo_factory.training.repository import (
     InvalidTrainingTransition,
@@ -253,11 +254,28 @@ def test_persists_seed_and_deterministic_flags(tmp_path: Path) -> None:
     assert loaded.spec.deterministic is True
 
 
-def test_reproducibility_defaults_apply_to_older_runs(tmp_path: Path) -> None:
+def test_new_runs_record_the_reproducibility_defaults(tmp_path: Path) -> None:
     repository = _repository(tmp_path / "factory.db")
     repository.create(_spec(), run_id="run-default")
 
     loaded = repository.get_required("run-default")
 
     assert loaded.spec.seed == 42
-    assert loaded.spec.deterministic is False
+    assert loaded.spec.deterministic is True
+
+
+def test_pre_reproducibility_records_report_unknown_flags_as_none(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-legacy")
+    with session_scope(repository._registry) as session:
+        record = session.get(TrainingRunRecord, "run-legacy")
+        config = json.loads(record.config_json)
+        config.pop("seed")
+        config.pop("deterministic")
+        record.config_json = json.dumps(config, sort_keys=True)
+
+    loaded = repository.get_required("run-legacy")
+
+    # The run predates these fields; it used ultralytics' defaults, not 42.
+    assert loaded.spec.seed is None
+    assert loaded.spec.deterministic is None

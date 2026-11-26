@@ -188,6 +188,58 @@ def test_resume_mode_hands_ultralytics_only_the_resume_flag(tmp_path: Path) -> N
     assert factory_calls[0] == str(weights / "last.pt")
 
 
+def test_passes_seed_and_deterministic_when_the_manifest_carries_them(tmp_path: Path) -> None:
+    source_yaml = _dataset(tmp_path / "release")
+    run_directory = tmp_path / "run"
+    weights = run_directory / "ultralytics" / "weights"
+    weights.mkdir(parents=True)
+    (weights / "best.pt").write_bytes(b"best")
+    (weights / "last.pt").write_bytes(b"last")
+
+    class Metrics:
+        results_dict = {"metrics/mAP50(B)": 0.9}
+
+    class FakeModel:
+        def __init__(self) -> None:
+            self.callbacks = {}
+            self.trainer = type("TrainerState", (), {"best": weights / "best.pt", "last": weights / "last.pt"})()
+            self.train_kwargs = None
+
+        def add_callback(self, name, callback):
+            self.callbacks[name] = callback
+
+        def train(self, **kwargs):
+            self.train_kwargs = kwargs
+
+    class ValidationModel:
+        def val(self, **kwargs):
+            return Metrics()
+
+    model = FakeModel()
+    models = [model, ValidationModel(), ValidationModel()]
+    calls: list[str] = []
+
+    def factory(weight):
+        calls.append(str(weight))
+        return models[len(calls) - 1]
+
+    run_ultralytics({
+        "run_id": "run-seeded",
+        "spec": {
+            "task_type": "detect",
+            "base_model": "yolo11n.pt",
+            "epochs": 1, "batch": 1, "image_size": 320, "device": "cpu",
+            "selected_classes": [], "class_aliases": {},
+            "seed": 777, "deterministic": False,
+        },
+        "dataset": {"data_yaml_path": str(source_yaml)},
+        "execution": {"workers": 0, "cache": False, "cpu_threads": 4},
+    }, run_directory, lambda event: None, yolo_factory=factory)
+
+    assert model.train_kwargs["seed"] == 777
+    assert model.train_kwargs["deterministic"] is False
+
+
 def test_training_subprocess_records_its_own_environment_fingerprint(tmp_path: Path) -> None:
     source_yaml = _dataset(tmp_path / "release")
     run_directory = tmp_path / "run"
@@ -387,9 +439,11 @@ def test_runs_ultralytics_with_normalized_progress_metrics_and_artifacts(tmp_pat
         "hsv_h": 0.01,
         "hsv_s": 0.6,
         "hsv_v": 0.3,
-        "seed": 42,
-        "deterministic": False,
     }
+    # This manifest predates the reproducibility fields; replaying it must not
+    # invent a seed the original run never used.
+    assert "seed" not in model.train_kwargs
+    assert "deterministic" not in model.train_kwargs
     assert factory_calls[1].endswith("best.pt")
     assert validation_model.val_kwargs == {
         "data": str(run_directory / "dataset" / "data.yaml"),

@@ -27,10 +27,13 @@ class TrainingRunSpec:
     lr0: float | None = None
     # Reproducibility: ultralytics seeds every RNG from this value.  Keeping it
     # in the spec (and so in manifest.json) is what makes two runs comparable.
-    seed: int = 42
+    # None means a pre-0.3.1 record that never stored a seed; such a run is
+    # replayed without a seed instead of pretending it used 42.
+    seed: int | None = 42
     # deterministic=True forces cuDNN into deterministic kernels; slower, and
-    # some operators refuse it.  Opt-in per run rather than a global default.
-    deterministic: bool = False
+    # some operators refuse it.  It is also ultralytics' own default, so keeping
+    # it on preserves the behaviour of every run made before this field existed.
+    deterministic: bool | None = True
 
 
 @dataclass(frozen=True)

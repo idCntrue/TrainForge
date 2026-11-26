@@ -417,7 +417,7 @@ class TrainingRunCreateRequest(BaseModel):
     augmentation: TrainingAugmentationOptions = Field(default_factory=TrainingAugmentationOptions)
     lr0: float | None = Field(default=None, gt=0.0, le=1.0)
     seed: int = Field(default=42, ge=0, le=4_294_967_295)
-    deterministic: bool = False
+    deterministic: bool = True
 
     @model_validator(mode="after")
     def validate_training_strategy(self) -> "TrainingRunCreateRequest":
@@ -489,8 +489,10 @@ class TrainingRunResponse(BaseModel):
     augment_profile: str = "standard"
     augmentation: dict[str, float] = Field(default_factory=dict)
     lr0: float | None = None
-    seed: int = 42
-    deterministic: bool = False
+    # None marks a run recorded before seed/deterministic were stored; it used
+    # ultralytics' defaults rather than the current API defaults.
+    seed: int | None = None
+    deterministic: bool | None = None
     note: str | None = None
 
 

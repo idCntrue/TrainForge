@@ -328,9 +328,14 @@ def run_ultralytics(
         "patience": spec.get("patience", 20),
         "optimizer": spec.get("optimizer", "auto"),
         "close_mosaic": spec.get("close_mosaic", 10),
-        "seed": int(spec.get("seed", 42)),
-        "deterministic": bool(spec.get("deterministic", False)),
     }
+    # Old manifests have no seed/deterministic keys.  Omitting them replays the
+    # run with ultralytics' own defaults (seed 0, deterministic True), which is
+    # what it actually used; filling in 42 would invent a value.
+    if spec.get("seed") is not None:
+        train_options["seed"] = int(spec["seed"])
+    if spec.get("deterministic") is not None:
+        train_options["deterministic"] = bool(spec["deterministic"])
     if spec.get("lr0") is not None:
         # Explicit optimizers keep lr0; optimizer="auto" would override it.
         train_options["lr0"] = float(spec["lr0"])

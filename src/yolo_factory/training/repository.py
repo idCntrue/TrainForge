@@ -367,8 +367,10 @@ def _to_domain(record: TrainingRunRecord) -> TrainingRun:
             augment_profile=config.get("augment_profile", "standard"),
             augmentation=config.get("augmentation", {}),
             lr0=config.get("lr0"),
-            seed=config.get("seed", 42),
-            deterministic=config.get("deterministic", False),
+            # Runs created before these fields existed have neither key.  None
+            # keeps the API honest: the run used ultralytics' defaults, not 42.
+            seed=config.get("seed"),
+            deterministic=config.get("deterministic"),
         ),
         status=record.status,
         progress=record.progress,

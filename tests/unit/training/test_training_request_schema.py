@@ -63,7 +63,7 @@ def test_learning_rate_requires_an_explicit_optimizer() -> None:
         )
 
 
-def test_reproducibility_flags_default_to_a_fixed_seed_and_nondeterministic_math() -> None:
+def test_reproducibility_flags_default_to_a_fixed_seed_and_deterministic_math() -> None:
     request = TrainingRunCreateRequest.model_validate(
         {
             "name": "reproducible",
@@ -74,6 +74,22 @@ def test_reproducibility_flags_default_to_a_fixed_seed_and_nondeterministic_math
     )
 
     assert request.seed == 42
+    # deterministic=True is ultralytics' own default, so this preserves the
+    # behaviour of runs made before the flag existed.
+    assert request.deterministic is True
+
+
+def test_deterministic_math_can_be_switched_off_per_run() -> None:
+    request = TrainingRunCreateRequest.model_validate(
+        {
+            "name": "fast",
+            "task_type": "detect",
+            "dataset_release_id": "dataset-1",
+            "base_model": "yolo11n.pt",
+            "deterministic": False,
+        }
+    )
+
     assert request.deterministic is False
 
 
