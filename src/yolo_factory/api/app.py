@@ -1735,7 +1735,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="training run not found") from exc
 
-    @app.post("/api/training-runs/{run_id}/retry", response_model=TrainingRunResponse, status_code=201)
+    @app.post("/api/training-runs/{run_id}/retry", response_model=TrainingRunResponse, status_code=201, dependencies=[Depends(require_operator)])
     def retry_training_run(run_id: str, req: TrainingRetryRequest, response: Response) -> TrainingRunResponse:
         existing = training_repository.find_retry(run_id, req.request_id, execution_mode="train")
         if existing is not None:
@@ -1818,6 +1818,7 @@ def create_app(
         "/api/training-runs/{run_id}/resume",
         response_model=TrainingRunResponse,
         status_code=201,
+        dependencies=[Depends(require_operator)],
     )
     def resume_training_run(run_id: str, req: TrainingResumeRequest, response: Response) -> TrainingRunResponse:
         existing = training_repository.find_retry(run_id, req.request_id, execution_mode="resume")
@@ -1893,6 +1894,7 @@ def create_app(
         "/api/training-runs/{run_id}/recover-evaluation",
         response_model=TrainingRunResponse,
         status_code=201,
+        dependencies=[Depends(require_operator)],
     )
     def recover_training_evaluation(run_id: str) -> TrainingRunResponse:
         try:

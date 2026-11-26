@@ -167,3 +167,19 @@ def test_member_cannot_clean_training_cache(storage: Path, monkeypatch) -> None:
     client = member_client(storage, monkeypatch)
     response = client.post("/api/training-resources/cleanup")
     assert response.status_code == 403, response.text
+
+
+def test_member_cannot_retry_or_resume_training(storage: Path, monkeypatch) -> None:
+    client = member_client(storage, monkeypatch)
+    retried = client.post(
+        "/api/training-runs/missing/retry",
+        json={"strategy": "safe", "request_id": "security-test-request-0001"},
+    )
+    resumed = client.post(
+        "/api/training-runs/missing/resume",
+        json={"request_id": "security-test-request-0001"},
+    )
+    recovered = client.post("/api/training-runs/missing/recover-evaluation")
+    assert retried.status_code == 403, retried.text
+    assert resumed.status_code == 403, resumed.text
+    assert recovered.status_code == 403, recovered.text
