@@ -31,7 +31,8 @@ $excludedDirectories = @(
     (Join-Path $SourceRoot ".pytest_cache"),
     (Join-Path $SourceRoot ".venv"),
     (Join-Path $SourceRoot "frontend/node_modules"),
-    (Join-Path $SourceRoot "frontend/dist")
+    (Join-Path $SourceRoot "frontend/dist"),
+    (Join-Path $SourceRoot "src/yolo_model_factory.egg-info")
 )
 
 $excludedFiles = @(

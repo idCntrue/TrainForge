@@ -1,10 +1,5 @@
 FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu22.04
 
-# The build context excludes .git, so the commit has to be baked in here or
-# every production manifest records an empty git_sha.
-ARG YOLO_FACTORY_GIT_SHA=""
-ENV YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA}
-
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -31,6 +26,13 @@ RUN python3.10 -m pip install --no-cache-dir --upgrade pip setuptools wheel \
         torch==2.8.0 torchvision==0.23.0 \
         --index-url https://download.pytorch.org/whl/cu128 \
     && python3.10 -m pip install --no-cache-dir . onnx==1.18.0 onnxruntime==1.22.1
+
+# The build context excludes .git, so the commit has to be baked in here or
+# every production manifest records an empty git_sha. This sits after the
+# dependency layers on purpose: it changes with every commit, and a build arg
+# placed above them would invalidate the torch and pip installs each time.
+ARG YOLO_FACTORY_GIT_SHA=""
+ENV YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA}
 
 RUN chmod +x /usr/local/bin/api-entrypoint.sh \
     && mkdir -p /data/task-configs /models

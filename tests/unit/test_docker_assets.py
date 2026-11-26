@@ -82,7 +82,7 @@ def test_gpu_overlay_requests_nvidia_device_only_when_selected() -> None:
 
 def test_docker_context_excludes_local_data_weights_and_build_outputs() -> None:
     dockerignore = _text(".dockerignore")
-    for pattern in [".git", ".env", "*.pt", "docker-data", "frontend/node_modules", "frontend/dist"]:
+    for pattern in [".git", ".env", "*.pt", "docker-data", "frontend/node_modules", "frontend/dist", "*.egg-info"]:
         assert pattern in dockerignore
 
 
@@ -130,6 +130,12 @@ def test_deploy_bakes_the_commit_sha_into_the_api_image() -> None:
     assert "export YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA:-$NEW_TAG}" in _text("docker/deploy.sh")
     assert '.git-sha' in _text("docker/update-from-package.sh")
     assert "YOLO_FACTORY_GIT_SHA" in _text("docker/update-from-package.sh")
+
+    # The arg changes with every commit; above the dependency layers it would
+    # invalidate the torch and pip installs on every single deploy.
+    for dockerfile in ("docker/api.Dockerfile", "docker/api.gpu.Dockerfile"):
+        text = _text(dockerfile)
+        assert text.index('ARG YOLO_FACTORY_GIT_SHA=""') > text.index("pip install --no-cache-dir . onnx")
 
 
 def test_docker_environment_documents_training_resource_limits() -> None:

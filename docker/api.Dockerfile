@@ -1,10 +1,5 @@
 FROM python:3.10-slim-bookworm
 
-# The build context excludes .git, so the commit has to be baked in here or
-# every production manifest records an empty git_sha.
-ARG YOLO_FACTORY_GIT_SHA=""
-ENV YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA}
-
 RUN sed -i \
     's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' \
     /etc/apt/sources.list.d/debian.sources
@@ -39,6 +34,13 @@ RUN python3.10 -m pip install --no-cache-dir --upgrade pip setuptools wheel \
 # The feedback board seeds each release's notes from these files at startup, so
 # they have to live beside the package root (/app) rather than only in the repo.
 COPY CHANGELOG.md CHANGELOG.zh.md ./
+
+# The build context excludes .git, so the commit has to be baked in here or
+# every production manifest records an empty git_sha. This sits after the
+# dependency layers on purpose: it changes with every commit, and a build arg
+# placed above them would invalidate the torch and pip installs each time.
+ARG YOLO_FACTORY_GIT_SHA=""
+ENV YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA}
 
 RUN chmod +x /usr/local/bin/api-entrypoint.sh \
     && mkdir -p /data/task-configs /models

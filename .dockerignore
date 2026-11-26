@@ -5,6 +5,7 @@
 .pytest_cache
 __pycache__
 *.py[cod]
+*.egg-info
 *.db
 *.db-shm
 *.db-wal
