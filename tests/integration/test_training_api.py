@@ -912,3 +912,38 @@ def test_resume_continues_from_last_weights_and_keeps_the_seed(tmp_path: Path) -
     assert manifest["spec"]["seed"] == 2024
     assert manifest["spec"]["deterministic"] is True
     assert manifest["spec"]["base_model"].endswith("last.pt")
+
+
+def test_resume_does_not_reuse_a_retry_child_with_the_same_request_id(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    repository = TrainingRunRepository(create_registry(storage / "registry" / "factory.db"))
+    repository.create(
+        TrainingRunSpec("crashed CPU run", "detect", "dataset-lights-1.0.0", "yolo11n.pt", 5, 2, 640, "cpu"),
+        run_id="training-failed",
+    )
+    source_dir = storage / "training-runs" / "training-failed"
+    last_weight = source_dir / "ultralytics" / "weights" / "last.pt"
+    last_weight.parent.mkdir(parents=True)
+    last_weight.write_bytes(b"last-weight")
+    repository.transition("training-failed", "running", run_directory=str(source_dir), phase="training")
+    repository.transition("training-failed", "failed", exit_code=137, phase="training")
+
+    request_id = "cross-endpoint-request-0001"
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.2)) as client:
+        retried = client.post(
+            "/api/training-runs/training-failed/retry",
+            json={"strategy": "safe", "request_id": request_id},
+        )
+        assert retried.status_code == 201
+        client.post(f"/api/training-runs/{retried.json()['id']}/cancel")
+        resumed = client.post(
+            "/api/training-runs/training-failed/resume",
+            json={"request_id": request_id},
+        )
+
+    # The retry child owns that request_id for /retry only; /resume must create
+    # its own resume child instead of returning a retrain.
+    assert resumed.status_code == 201
+    assert resumed.json()["id"] != retried.json()["id"]
+    assert resumed.json()["execution_mode"] == "resume"
+    assert resumed.json()["retry_strategy"] == "resume"

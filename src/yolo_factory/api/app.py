@@ -1737,7 +1737,7 @@ def create_app(
 
     @app.post("/api/training-runs/{run_id}/retry", response_model=TrainingRunResponse, status_code=201)
     def retry_training_run(run_id: str, req: TrainingRetryRequest, response: Response) -> TrainingRunResponse:
-        existing = training_repository.find_retry(run_id, req.request_id)
+        existing = training_repository.find_retry(run_id, req.request_id, execution_mode="train")
         if existing is not None:
             response.status_code = 200
             return _training_response(existing)
@@ -1820,7 +1820,7 @@ def create_app(
         status_code=201,
     )
     def resume_training_run(run_id: str, req: TrainingResumeRequest, response: Response) -> TrainingRunResponse:
-        existing = training_repository.find_retry(run_id, req.request_id)
+        existing = training_repository.find_retry(run_id, req.request_id, execution_mode="resume")
         if existing is not None:
             response.status_code = 200
             return _training_response(existing)

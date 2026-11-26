@@ -200,10 +200,20 @@ class TrainingRunRepository:
             record = session.scalars(statement).first()
             return _to_domain(record) if record is not None else None
 
-    def find_retry(self, source_run_id: str, request_id: str) -> TrainingRun | None:
+    def find_retry(
+        self, source_run_id: str, request_id: str, *, execution_mode: str | None = None,
+    ) -> TrainingRun | None:
+        """Return the child created for this idempotency key, if any.
+
+        Retry and resume share request_id semantics but create different kinds
+        of child.  Filtering by execution_mode keeps a client that reuses the
+        key across endpoints from receiving the other endpoint's run.
+        """
         return next((
             run for run in self.list()
-            if run.spec.source_run_id == source_run_id and run.spec.request_id == request_id
+            if run.spec.source_run_id == source_run_id
+            and run.spec.request_id == request_id
+            and (execution_mode is None or run.spec.execution_mode == execution_mode)
         ), None)
 
     def related(self, run_id: str) -> list[TrainingRun]:
