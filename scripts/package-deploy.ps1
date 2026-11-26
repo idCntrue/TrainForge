@@ -57,6 +57,7 @@ $excludedFiles = @(
 $requiredEntries = @(
     "compose.yaml",
     ".env.docker.example",
+    ".git-sha",
     "docker/deploy.sh",
     "docker/update-from-package.sh",
     "scripts/sync-cloud-data.ps1",
@@ -104,6 +105,17 @@ try {
             Where-Object { $_.Name -notin $publicTaskConfigs } |
             Remove-Item -Force
     }
+
+    # The archive excludes .git, so the commit has to travel as a file; the
+    # package tag alone cannot identify which source built the image.
+    $gitSha = (& git -C $SourceRoot rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $gitSha) {
+        throw "Unable to resolve the commit for .git-sha"
+    }
+    if (& git -C $SourceRoot status --porcelain --untracked-files=no) {
+        $gitSha = "$gitSha-dirty"
+    }
+    Set-Content -LiteralPath (Join-Path $stagedProject ".git-sha") -Value $gitSha -NoNewline -Encoding ascii
 
     foreach ($entry in $requiredEntries) {
         $candidate = Join-Path $stagedProject ($entry -replace "/", [System.IO.Path]::DirectorySeparatorChar)

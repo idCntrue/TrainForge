@@ -126,7 +126,10 @@ def test_deploy_bakes_the_commit_sha_into_the_api_image() -> None:
     for overlay in ("compose.yaml", "compose.gpu.yaml"):
         api = yaml.safe_load(_text(overlay))["services"]["api"]
         assert api["build"]["args"]["YOLO_FACTORY_GIT_SHA"] == "${YOLO_FACTORY_GIT_SHA:-}"
-    assert "export YOLO_FACTORY_GIT_SHA=$NEW_TAG" in _text("docker/deploy.sh")
+    # A package tag is not a commit, so an explicitly supplied SHA wins.
+    assert "export YOLO_FACTORY_GIT_SHA=${YOLO_FACTORY_GIT_SHA:-$NEW_TAG}" in _text("docker/deploy.sh")
+    assert '.git-sha' in _text("docker/update-from-package.sh")
+    assert "YOLO_FACTORY_GIT_SHA" in _text("docker/update-from-package.sh")
 
 
 def test_docker_environment_documents_training_resource_limits() -> None:

@@ -14,6 +14,9 @@ def test_deploy_packager_uses_root_scoped_exclusions_and_checks_python_packages(
     assert '"scripts/sync-cloud-data.ps1"' in script
     assert "Forbidden archive entry" in script
     assert "Missing required archive entry" in script
+    # The commit travels as a file because the archive excludes .git.
+    assert '".git-sha"' in script
+    assert "git -C $SourceRoot rev-parse HEAD" in script
 
 
 def test_deploy_packager_never_includes_runtime_or_sensitive_file_types() -> None:

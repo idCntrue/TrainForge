@@ -54,6 +54,16 @@ chmod +x "$STAGED_PROJECT/docker/deploy.sh"
 export COMPOSE_PROJECT_NAME=yolo_model_factory
 NEW_TAG="package-$(date +%Y%m%d-%H%M%S)"
 
+# A package tag says nothing about the commit, so the packaged .git-sha carries
+# it into the image; deploy.sh only falls back to the tag when it is absent.
+if [ -s "$STAGED_PROJECT/.git-sha" ]; then
+  YOLO_FACTORY_GIT_SHA=$(tr -d '[:space:]' < "$STAGED_PROJECT/.git-sha")
+  case "$YOLO_FACTORY_GIT_SHA" in
+    ''|*[!A-Za-z0-9._-]*) echo "Invalid .git-sha in package" >&2; exit 3 ;;
+  esac
+  export YOLO_FACTORY_GIT_SHA
+fi
+
 "$STAGED_PROJECT/docker/deploy.sh" "$NEW_TAG"
 
 BACKUP_DIR="$PROJECT_PARENT/$PROJECT_NAME.source-backup-$(date +%Y%m%d-%H%M%S)"
