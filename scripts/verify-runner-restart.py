@@ -138,13 +138,22 @@ def main() -> int:
         )
         alive = process_is_running(pid, expected_creation_time=created_at)
         same_process = process_creation_time(pid) == created_at
+        # The compute lane must also come back: a lease is only renewed by the
+        # process that holds it, so the restarted API has to take it over.
+        leased = wait_until(
+            lambda: (lambda active: active if active.startswith(f"training-run {run_id}") else None)(
+                (api.get("/api/health/details").get("active_work") or {}).get("heavy_operation") or ""
+            ),
+            180, 2.0, "the restarted API to re-lease the compute lane",
+        )
         facts.update({
             "status_after_restart": api.get(f"/api/training-runs/{run_id}")["status"],
             "runner_survived_restart": alive,
             "runner_identity_unchanged": same_process,
             "rows_after_restart": grown,
+            "compute_lane_after_restart": leased,
         })
-        print(f"restarted API kept the run running (rows {rows_before} -> {grown})", flush=True)
+        print(f"restarted API kept the run running (rows {rows_before} -> {grown}) and re-leased the lane", flush=True)
 
         print("killing the runner", flush=True)
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
@@ -167,6 +176,8 @@ def main() -> int:
         problems.append("the runner was gone after the restart")
     if not facts.get("runner_identity_unchanged"):
         problems.append("the runner PID now belongs to a different process")
+    if not facts.get("compute_lane_after_restart"):
+        problems.append("the restarted API never re-leased the compute lane for the live run")
     if facts.get("final_status") not in {"interrupted", "failed"}:
         problems.append(f"dead runner settled as {facts.get('final_status')}")
     if problems:

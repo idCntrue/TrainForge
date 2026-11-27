@@ -13,6 +13,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from yolo_factory.annotations.repository import AnnotationRepository
+from yolo_factory.common.operation_guard import ActiveHeavyOperationError
 from yolo_factory.common.task_metadata import decode_task_classes
 from yolo_factory.labeling.mapping import ClassMapping, build_class_mapping
 from yolo_factory.labeling.repository import PrelabelRunRepository
@@ -68,6 +69,7 @@ class PrelabelService:
         run_repository: PrelabelRunRepository,
         python_executable: str | None = None,
         runner_factory=None,
+        lease_guard=None,
     ) -> None:
         self._registry = registry
         self._root = storage_root
@@ -78,6 +80,7 @@ class PrelabelService:
         self._runs = run_repository
         self._python = python_executable or sys.executable
         self._runner_factory = runner_factory
+        self._lease_guard = lease_guard
         self._lock = threading.Lock()
         self._active_run_id: str | None = None
         self._process: subprocess.Popen | None = None
@@ -189,18 +192,32 @@ class PrelabelService:
         with self._lock:
             if self._active_run_id is not None:
                 raise PrelabelError("已有预标注任务在运行，请等待完成或取消")
-            job_id = self._jobs.create_job("模型预标注排队中")
-            run_id = f"prelabel-{uuid.uuid4().hex}"
-            self._runs.create(
-                run_id=run_id, job_id=job_id, batch_id=batch_id, task_id=task_id,
-                model_source=model.source, model_name=model.name,
-                confidence=confidence, iou=iou, frames_total=len(frames),
-            )
-            self._active_run_id = run_id
-            self._cancel.clear()
+            # The runner loads its own copy of the weights, so the compute lane
+            # stays taken until the subprocess exits.
+            lease = None
+            if self._lease_guard is not None:
+                try:
+                    lease = self._lease_guard.hold("batch-prelabel")
+                except ActiveHeavyOperationError as exc:
+                    raise PrelabelError(f"其他重任务运行中，暂不能启动批量预标注：{exc}") from exc
+            try:
+                job_id = self._jobs.create_job("模型预标注排队中")
+                run_id = f"prelabel-{uuid.uuid4().hex}"
+                self._runs.create(
+                    run_id=run_id, job_id=job_id, batch_id=batch_id, task_id=task_id,
+                    model_source=model.source, model_name=model.name,
+                    confidence=confidence, iou=iou, frames_total=len(frames),
+                )
+                self._active_run_id = run_id
+                self._cancel.clear()
+            except BaseException:
+                if lease is not None:
+                    lease.release()
+                raise
         thread = threading.Thread(
             target=self._execute,
             args=(run_id, job_id, model, task_type, classes, frames, skipped, confidence, iou),
+            kwargs={"lease": lease},
             name=f"prelabel-{run_id}",
             daemon=True,
         )
@@ -273,7 +290,7 @@ class PrelabelService:
             )
 
     # -------------------------------------------------------------- execution
-    def _execute(self, run_id: str, job_id: str, model: ResolvedLabelModel, task_type: str, classes: list[str], frames: list[PrelabelFrame], skipped: int, confidence: float, iou: float) -> None:
+    def _execute(self, run_id: str, job_id: str, model: ResolvedLabelModel, task_type: str, classes: list[str], frames: list[PrelabelFrame], skipped: int, confidence: float, iou: float, lease=None) -> None:
         directory = self._root / "prelabel-runs" / run_id
         directory.mkdir(parents=True, exist_ok=True)
         manifest_path = directory / "manifest.json"
@@ -383,32 +400,37 @@ class PrelabelService:
             status = "failed"
             message = f"预标注失败: {exc}"
         finally:
-            log_stream.close()
-            self._process = None
-            with self._lock:
-                self._active_run_id = None
-            self._runs.update(
-                run_id, status=status, frames_processed=processed, shapes_created=shapes_created,
-                frames_skipped=skipped + errors, unmapped_classes=sorted(unmapped),
-                error=None if status == "completed" else message,
-                finished_at=datetime.now(timezone.utc),
-            )
-            self._jobs.update_job(
-                job_id,
-                status="completed" if status == "completed" else ("cancelled" if status == "cancelled" else "failed"),
-                progress=1.0 if status == "completed" else None,
-                message=message or status,
-                payload={
-                    "run_id": run_id,
-                    "status": status,
-                    "frames_processed": processed,
-                    "frames_skipped": skipped + errors,
-                    "shapes_created": shapes_created,
-                    "unmapped_classes": sorted(unmapped),
-                    "model_source": model.source,
-                    "model_name": model.name,
-                },
-            )
+            try:
+                log_stream.close()
+                self._process = None
+                with self._lock:
+                    self._active_run_id = None
+                self._runs.update(
+                    run_id, status=status, frames_processed=processed, shapes_created=shapes_created,
+                    frames_skipped=skipped + errors, unmapped_classes=sorted(unmapped),
+                    error=None if status == "completed" else message,
+                    finished_at=datetime.now(timezone.utc),
+                )
+                self._jobs.update_job(
+                    job_id,
+                    status="completed" if status == "completed" else ("cancelled" if status == "cancelled" else "failed"),
+                    progress=1.0 if status == "completed" else None,
+                    message=message or status,
+                    payload={
+                        "run_id": run_id,
+                        "status": status,
+                        "frames_processed": processed,
+                        "frames_skipped": skipped + errors,
+                        "shapes_created": shapes_created,
+                        "unmapped_classes": sorted(unmapped),
+                        "model_source": model.source,
+                        "model_name": model.name,
+                    },
+                )
+            finally:
+                # Always free the compute lane, even if recording the result fails.
+                if lease is not None:
+                    lease.release()
 
     @staticmethod
     def _complete_lines(path: Path) -> list[str]:

@@ -838,6 +838,8 @@ def create_app(
     object_storage = LocalObjectStorage(root)
     recycle_bin = FrameRecycleBin(registry, object_storage, operations_root=root / "recycle-bin" / "operations")
     app.state.recycle_bin = recycle_bin
+    heavy_operation_guard = HeavyOperationGuard(registry)
+    app.state.heavy_operation_guard = heavy_operation_guard
     training_repository = TrainingRunRepository(registry)
     resource_policy = training_resource_policy or TrainingResourcePolicy.from_environment(os.environ)
     training_executor = LocalTrainingExecutor(
@@ -846,6 +848,7 @@ def create_app(
         engine=training_engine,
         simulation_step_seconds=training_step_seconds,
         resource_policy=resource_policy,
+        lease_guard=heavy_operation_guard,
     )
     app.state.training_repository = training_repository
     app.state.training_executor = training_executor
@@ -894,7 +897,9 @@ def create_app(
     app.state.imported_model_repository = imported_model_repository
     app.state.model_gate_executor = gate_executor
     inference_repository = InferenceRunRepository(registry)
-    local_inference_executor = inference_executor or LocalInferenceExecutor(inference_repository, root)
+    local_inference_executor = inference_executor or LocalInferenceExecutor(
+        inference_repository, root, lease_guard=heavy_operation_guard
+    )
     def recover_inference_runs() -> None:
         if hasattr(local_inference_executor, "recover_stale_runs"):
             local_inference_executor.recover_stale_runs()
@@ -966,6 +971,7 @@ def create_app(
         imported_model_repository=imported_model_repository,
         run_repository=prelabel_run_repository,
         runner_factory=prelabel_runner_factory,
+        lease_guard=heavy_operation_guard,
     )
     app.state.prelabel_service = prelabel_service
     app.state.prelabel_run_repository = prelabel_run_repository
@@ -975,9 +981,11 @@ def create_app(
     def competing_model_work(*, include_prelabel: bool = True) -> str | None:
         """Name the background job that already owns the model memory budget.
 
-        Training and asynchronous inference release the heavy-operation lock as
-        soon as the subprocess starts, so the lock alone cannot tell an
-        interactive SAM/detect request that torch memory is already taken.
+        The executors now hold the compute lease for the subprocess lifetime,
+        so the guard blocks first.  This stays as a second gate for the short
+        window where a run is recorded but its lease is not taken yet (a
+        ``queued`` inference run), and it gives the Chinese wording the
+        annotation screens show.
         """
         if any(
             run.status in {"running", "evaluating", "exporting", "verifying"}
@@ -1113,8 +1121,6 @@ def create_app(
                 shutil.rmtree(path)
             elif path.is_file():
                 path.unlink()
-    heavy_operation_guard = HeavyOperationGuard(registry)
-    app.state.heavy_operation_guard = heavy_operation_guard
     backup_retention = int(os.environ.get("DATABASE_BACKUP_RETENTION", "10"))
     if not 1 <= backup_retention <= 100:
         raise ValueError("DATABASE_BACKUP_RETENTION must be between 1 and 100")
@@ -1151,6 +1157,33 @@ def create_app(
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
             return guarded
         return decorate
+
+    def require_compute_idle() -> None:
+        """Reject early when a long job already owns the compute lane.
+
+        Training, inference and batch prelabel hold the lane for the whole
+        subprocess lifetime, so this also reports a run that is already
+        training rather than only the request that spawned it.
+        """
+        if (active := heavy_operation_guard.active_operation) is not None:
+            raise HTTPException(status_code=409, detail=f"heavy operation already active: {active}")
+
+    def start_training_child(run, **kwargs):
+        """Start a queued run; a lost lane race must not leave a stuck record."""
+        try:
+            return training_executor.start(run.id, **kwargs)
+        except ActiveTrainingRunError as exc:
+            _discard_queued_run(run.id, "another training run is active")
+            raise HTTPException(status_code=409, detail="another training run is active") from exc
+        except ActiveHeavyOperationError as exc:
+            _discard_queued_run(run.id, str(exc))
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    def _discard_queued_run(run_id: str, reason: str) -> None:
+        try:
+            training_repository.transition(run_id, "cancelled", message=reason)
+        except (InvalidTrainingTransition, KeyError):
+            pass
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_allowed_origins(),
@@ -1530,6 +1563,7 @@ def create_app(
         return analyze_dataset_quality(release_path, class_names=class_names).model_dump()
 
     def start_training_run(req: TrainingRunCreateRequest) -> TrainingRunResponse:
+        require_compute_idle()
         if req.preset_id != "custom":
             try:
                 preset = resolve_training_preset(req.preset_id, task_type=req.task_type, device=req.device)
@@ -1604,14 +1638,11 @@ def create_app(
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
-        try:
-            run = training_executor.start(
-                run.id,
-                dataset_release_path=release_path,
-                data_yaml_path=data_yaml_path,
-            )
-        except ActiveTrainingRunError as exc:
-            raise HTTPException(status_code=409, detail="another training run is active") from exc
+        run = start_training_child(
+            run,
+            dataset_release_path=release_path,
+            data_yaml_path=data_yaml_path,
+        )
         return _training_response(run)
 
     @app.post(
@@ -1619,7 +1650,6 @@ def create_app(
         response_model=TrainingRunResponse,
         status_code=201,
     )
-    @heavy_operation("training-start")
     def create_training_run(req: TrainingRunCreateRequest) -> TrainingRunResponse:
         base_model_path = Path(req.base_model).expanduser()
         if base_model_path.parent != Path("."):
@@ -1657,6 +1687,7 @@ def create_app(
         augmentation: str = Form("{}"),
         base_model_file: UploadFile = File(...),
     ) -> TrainingRunResponse:
+        require_compute_idle()
         filename = safe_upload_name(base_model_file, {".pt"}, "model weight")
         staging_dir = root / "model-weights" / "uploads" / uuid.uuid4().hex
         destination = staging_dir / filename
@@ -1689,12 +1720,8 @@ def create_app(
                 augment_profile=augment_profile,
                 augmentation=parsed_augmentation,
             )
-            try:
-                with heavy_operation_guard.acquire("training-start"):
-                    release_warm_models()
-                    return start_training_run(req)
-            except ActiveHeavyOperationError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            release_warm_models()
+            return start_training_run(req)
         except Exception:
             shutil.rmtree(staging_dir, ignore_errors=True)
             raise
@@ -1790,6 +1817,7 @@ def create_app(
         if existing is not None:
             response.status_code = 200
             return _training_response(existing)
+        require_compute_idle()
         try:
             source = training_repository.get_required(run_id)
         except KeyError as exc:
@@ -1859,8 +1887,8 @@ def create_app(
             run_id=f"training-{uuid.uuid4().hex}",
         )
         release_warm_models()
-        child = training_executor.start(
-            child.id, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
+        child = start_training_child(
+            child, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
         )
         return _training_response(child)
 
@@ -1875,6 +1903,7 @@ def create_app(
         if existing is not None:
             response.status_code = 200
             return _training_response(existing)
+        require_compute_idle()
         try:
             source = training_repository.get_required(run_id)
         except KeyError as exc:
@@ -1939,8 +1968,8 @@ def create_app(
             run_id=f"training-{uuid.uuid4().hex}",
         )
         release_warm_models()
-        resumed = training_executor.start(
-            child.id, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
+        resumed = start_training_child(
+            child, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
         )
         return _training_response(resumed)
 
@@ -1961,6 +1990,7 @@ def create_app(
         recovery = details.get("recovery_options") or {}
         if not recovery.get("can_evaluate_best") or not recovery.get("best_weight_path"):
             raise HTTPException(status_code=409, detail=recovery.get("reason", "best weight cannot be evaluated"))
+        require_compute_idle()
         if any(run.status in {"running", "evaluating", "exporting", "verifying"} for run in training_repository.list()):
             raise HTTPException(status_code=409, detail="another training run is active")
         try:
@@ -2013,8 +2043,8 @@ def create_app(
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
-        child = training_executor.start(
-            child.id, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
+        child = start_training_child(
+            child, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
         )
         return _training_response(child)
 
@@ -2471,12 +2501,12 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/inference-runs", response_model=InferenceRunResponse, status_code=201)
-    @heavy_operation("inference")
     def create_inference_run(req: InferenceRunCreateRequest) -> InferenceRunResponse:
         if req.mode not in {"image", "batch", "video"}:
             raise HTTPException(status_code=422, detail="mode must be image, batch or video")
         if req.runtime not in {"pt", "onnx"}:
             raise HTTPException(status_code=422, detail="runtime must be pt or onnx")
+        require_compute_idle()
         model = None
         imported_model = None
         if req.model_version_id:
@@ -2548,21 +2578,27 @@ def create_app(
         if hasattr(local_inference_executor, "start"):
             try:
                 return _inference_response(local_inference_executor.start(run_id, payload))
+            except ActiveHeavyOperationError as exc:
+                inference_repository.update(run_id, "failed", progress=100, message=str(exc))
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except InferenceExecutionError as exc:
                 failed = inference_repository.update(run_id, "failed", progress=100, message=str(exc))
                 return _inference_response(failed)
             except Exception as exc:
                 inference_repository.update(run_id, "failed", progress=100, message=f"runner failed to start: {exc}")
                 raise HTTPException(status_code=500, detail="inference runner failed to start") from exc
-        inference_repository.update(run_id, "running", progress=5, message="Inference runner started")
-        try:
-            result, output_directory, result_path = local_inference_executor.run(run_id, payload)
-        except InferenceExecutionError as exc:
-            failed = inference_repository.update(run_id, "failed", progress=100, message=str(exc))
-            return _inference_response(failed)
-        except Exception as exc:
-            inference_repository.update(run_id, "failed", progress=100, message=f"runner failed: {exc}")
-            raise HTTPException(status_code=500, detail="inference runner failed") from exc
+        with heavy_operation_guard.acquire("inference"):
+            inference_repository.update(run_id, "running", progress=5, message="Inference runner started")
+            try:
+                result, output_directory, result_path = local_inference_executor.run(run_id, payload)
+            except ActiveHeavyOperationError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except InferenceExecutionError as exc:
+                failed = inference_repository.update(run_id, "failed", progress=100, message=str(exc))
+                return _inference_response(failed)
+            except Exception as exc:
+                inference_repository.update(run_id, "failed", progress=100, message=f"runner failed: {exc}")
+                raise HTTPException(status_code=500, detail="inference runner failed") from exc
         completed = inference_repository.update(
             run_id,
             "completed",

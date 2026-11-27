@@ -149,6 +149,74 @@ def test_prelabel_is_refused_while_a_training_run_holds_model_memory(app) -> Non
     assert "训练运行中" in response.json()["detail"]
 
 
+class BlockingProcess:
+    def __init__(self) -> None:
+        self.finished = False
+
+    def poll(self):
+        return 0 if self.finished else None
+
+    def terminate(self) -> None:
+        self.finished = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_prelabel_holds_the_compute_lane_while_its_runner_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from yolo_factory.api.app import create_app
+    from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard
+    from yolo_factory.labeling.prelabel import PrelabelError
+
+    monkeypatch.setenv("AUTH_FORCE_PASSWORD_CHANGE", "0")
+    release = threading.Event()
+    started = threading.Event()
+
+    def factory(manifest_path: Path, output_path: Path):
+        started.set()
+        release.wait(timeout=5)
+        process = BlockingProcess()
+        process.finished = True
+        return process
+
+    application = create_app(
+        storage_root=tmp_path / "storage",
+        training_engine="simulation",
+        auth_enabled=False,
+        prelabel_runner_factory=factory,
+    )
+    batch_id, _, _ = seed_batch(application)
+    model_source = seed_model(application, Path(application.state.storage_root) / "model.pt")
+    guard: HeavyOperationGuard = application.state.heavy_operation_guard
+
+    with TestClient(application):
+        application.state.prelabel_service.start(batch_id, model_source=model_source)
+        assert started.wait(timeout=5)
+        assert guard.active_operation == "batch-prelabel"
+        with pytest.raises(ActiveHeavyOperationError, match="batch-prelabel"):
+            guard.hold("training-run training-001")
+
+        release.set()
+        deadline = time.time() + 5
+        while application.state.prelabel_service.has_active_run() and time.time() < deadline:
+            time.sleep(0.02)
+
+    assert guard.active_operation is None
+
+
+def test_prelabel_service_refuses_to_start_when_the_lane_is_taken(app) -> None:
+    from yolo_factory.labeling.prelabel import PrelabelError
+
+    batch_id, _, _ = seed_batch(app)
+    model_source = seed_model(app, Path(app.state.storage_root) / "model.pt")
+    with TestClient(app):
+        with app.state.heavy_operation_guard.acquire("model-gates"):
+            with pytest.raises(PrelabelError, match="model-gates"):
+                app.state.prelabel_service.start(batch_id, model_source=model_source)
+
+
 def test_batch_prelabel_creates_drafts_and_reports_adoption(app) -> None:
     batch_id, frame_ids, _ = seed_batch(app)
     model_source = seed_model(app, Path(app.state.storage_root) / "model.pt")

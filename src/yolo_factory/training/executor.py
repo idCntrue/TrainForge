@@ -10,6 +10,11 @@ from datetime import datetime
 from pathlib import Path
 
 from yolo_factory.common.json_lines import read_json_lines, read_json_lines_since
+from yolo_factory.common.operation_guard import (
+    ActiveHeavyOperationError,
+    HeavyOperationGuard,
+    HeavyOperationLease,
+)
 from yolo_factory.common.process_identity import (
     ProcessOwnershipError,
     process_command_line as _process_command_line,
@@ -30,6 +35,7 @@ class ActiveTrainingRunError(RuntimeError):
 
 
 _ACTIVE_STATUSES = {"running", "evaluating", "exporting", "verifying"}
+_TERMINAL_STATUSES = {"completed", "failed", "cancelled", "interrupted"}
 
 
 class LocalTrainingExecutor:
@@ -42,6 +48,7 @@ class LocalTrainingExecutor:
         engine: str = "ultralytics",
         simulation_step_seconds: float = 0.15,
         resource_policy: TrainingResourcePolicy | None = None,
+        lease_guard: HeavyOperationGuard | None = None,
     ) -> None:
         self._repository = repository
         self._storage_root = storage_root
@@ -49,7 +56,36 @@ class LocalTrainingExecutor:
         self._engine = engine
         self._simulation_step_seconds = simulation_step_seconds
         self._resource_policy = resource_policy or TrainingResourcePolicy.from_environment(os.environ)
+        self._lease_guard = lease_guard
+        self._leases: dict[str, HeavyOperationLease] = {}
         self._processes: dict[str, subprocess.Popen] = {}
+
+    def _hold_run_lease(self, run_id: str) -> None:
+        """Keep the compute lane for the whole runner lifetime, not the request.
+
+        The runner loads torch weights in its own process, so the API releases
+        the lane too early if it only holds it while spawning.  Holding until
+        the run reaches a terminal state is what stops a gate, inference run or
+        SAM request from overlapping a training job on the 800 MB host.
+        """
+        guard = self._lease_guard
+        if guard is None or run_id in self._leases:
+            return
+        self._leases[run_id] = guard.hold(f"training-run {run_id}")
+
+    def _ensure_run_lease(self, run_id: str) -> None:
+        try:
+            self._hold_run_lease(run_id)
+        except ActiveHeavyOperationError:
+            # Right after an API restart the previous process's lease can still
+            # be inside its TTL.  The next refresh retries; until then the
+            # per-endpoint checks still see the run as active.
+            pass
+
+    def _release_run_lease(self, run_id: str) -> None:
+        lease = self._leases.pop(run_id, None)
+        if lease is not None:
+            lease.release()
 
     def recover_stale_runs(self) -> list[TrainingRun]:
         recovered: list[TrainingRun] = []
@@ -67,9 +103,26 @@ class LocalTrainingExecutor:
                         message="Runner process is no longer available",
                     )
                 )
+                self._release_run_lease(current.id)
+            else:
+                self._ensure_run_lease(current.id)
         return recovered
 
     def start(
+        self,
+        run_id: str,
+        *,
+        dataset_release_path: Path | None = None,
+        data_yaml_path: Path | None = None,
+    ) -> TrainingRun:
+        self._hold_run_lease(run_id)
+        try:
+            return self._start_held(run_id, dataset_release_path=dataset_release_path, data_yaml_path=data_yaml_path)
+        except BaseException:
+            self._release_run_lease(run_id)
+            raise
+
+    def _start_held(
         self,
         run_id: str,
         *,
@@ -267,6 +320,10 @@ class LocalTrainingExecutor:
             )
         if process is not None and return_code is not None:
             self._processes.pop(run_id, None)
+        if current.status in _TERMINAL_STATUSES:
+            self._release_run_lease(run_id)
+        elif current.status in _ACTIVE_STATUSES:
+            self._ensure_run_lease(run_id)
         return current
 
     def _write_failure_diagnostic(
@@ -362,9 +419,12 @@ class LocalTrainingExecutor:
                 time.sleep(0.02)
             if _process_exists(run.pid):
                 _terminate_process_tree(run.pid, force=True)
-        if run.status == "queued":
-            return self._repository.transition(run_id, "cancelled", message="Cancelled before start")
-        return self._repository.transition(run_id, "cancelled", progress=run.progress, message="Cancellation requested")
+        try:
+            if run.status == "queued":
+                return self._repository.transition(run_id, "cancelled", message="Cancelled before start")
+            return self._repository.transition(run_id, "cancelled", progress=run.progress, message="Cancellation requested")
+        finally:
+            self._release_run_lease(run_id)
 
 
 def _detached_creationflags() -> int:

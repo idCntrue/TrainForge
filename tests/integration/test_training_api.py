@@ -298,6 +298,33 @@ def test_validates_custom_training_strategy_parameters(tmp_path: Path) -> None:
     assert manifest["spec"]["close_mosaic"] == 5
 
 
+def test_running_training_owns_the_compute_lane_until_it_ends(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.5)
+
+    with TestClient(app) as client:
+        response = client.post("/api/training-runs", json=_request() | {"device": "cpu", "image_size": 320})
+        assert response.status_code == 201
+        run_id = response.json()["id"]
+
+        # The lane must stay taken while the runner is training, not just while
+        # the request that spawned it was in flight.
+        assert app.state.heavy_operation_guard.active_operation == f"training-run {run_id}"
+
+        blocked = client.post("/api/dataset-releases", json={
+            "task_id": "lights",
+            "annotation_import_id": "annotation-lights-rf-1",
+            "display_name": "Lights",
+            "version": "1.0.0",
+        })
+        assert blocked.status_code == 409
+        assert f"training-run {run_id}" in blocked.json()["detail"]
+
+        client.post(f"/api/training-runs/{run_id}/cancel")
+
+    assert app.state.heavy_operation_guard.active_operation is None
+
+
 def test_rejects_low_disk_before_creating_run(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     app = create_app(

@@ -8,6 +8,11 @@ import uuid
 from pathlib import Path
 
 from yolo_factory.common.json_lines import read_json_lines_since
+from yolo_factory.common.operation_guard import (
+    ActiveHeavyOperationError,
+    HeavyOperationGuard,
+    HeavyOperationLease,
+)
 from yolo_factory.common.process_identity import (
     ProcessOwnershipError,
     process_command_line as _process_command_line,
@@ -23,13 +28,47 @@ class InferenceExecutionError(RuntimeError):
 
 
 class LocalInferenceExecutor:
-    def __init__(self, repository: InferenceRunRepository, storage_root: Path, *, python_executable: str | None = None) -> None:
+    def __init__(
+        self,
+        repository: InferenceRunRepository,
+        storage_root: Path,
+        *,
+        python_executable: str | None = None,
+        lease_guard: HeavyOperationGuard | None = None,
+    ) -> None:
         self._repository = repository
         self._storage_root = storage_root
         self._python = python_executable or sys.executable
+        self._lease_guard = lease_guard
+        self._leases: dict[str, HeavyOperationLease] = {}
         self._processes: dict[str, subprocess.Popen] = {}
 
+    def _hold_run_lease(self, run_id: str) -> None:
+        guard = self._lease_guard
+        if guard is None or run_id in self._leases:
+            return
+        self._leases[run_id] = guard.hold(f"inference-run {run_id}")
+
+    def _ensure_run_lease(self, run_id: str) -> None:
+        try:
+            self._hold_run_lease(run_id)
+        except ActiveHeavyOperationError:
+            pass
+
+    def _release_run_lease(self, run_id: str) -> None:
+        lease = self._leases.pop(run_id, None)
+        if lease is not None:
+            lease.release()
+
     def start(self, run_id: str, payload: dict) -> dict:
+        self._hold_run_lease(run_id)
+        try:
+            return self._start_held(run_id, payload)
+        except BaseException:
+            self._release_run_lease(run_id)
+            raise
+
+    def _start_held(self, run_id: str, payload: dict) -> dict:
         run = self._repository.get_required(run_id)
         if run["status"] != "queued":
             raise InferenceExecutionError(f"cannot start inference from {run['status']}")
@@ -72,6 +111,14 @@ class LocalInferenceExecutor:
         return self._repository.update(run_id, "running", progress=2, message="Inference runner started", pid=process.pid, run_directory=str(directory))
 
     def refresh(self, run_id: str) -> dict:
+        run = self._refresh_run(run_id)
+        if run["status"] == "running":
+            self._ensure_run_lease(run_id)
+        elif run["status"] != "queued":
+            self._release_run_lease(run_id)
+        return run
+
+    def _refresh_run(self, run_id: str) -> dict:
         run = self._repository.get_required(run_id)
         if run["status"] not in {"queued", "running"}:
             process = self._processes.get(run_id)
@@ -132,6 +179,7 @@ class LocalInferenceExecutor:
     def cancel(self, run_id: str) -> dict:
         run = self._repository.get_required(run_id)
         if run["status"] not in {"queued", "running"}:
+            self._release_run_lease(run_id)
             return run
         process = self._processes.get(run_id)
         if process is not None and process.poll() is None:
@@ -162,7 +210,10 @@ class LocalInferenceExecutor:
             deadline = time.monotonic() + 3
             while _process_exists(run["pid"]) and time.monotonic() < deadline:
                 time.sleep(0.02)
-        return self._repository.update(run_id, "cancelled", progress=run["progress"], message="Cancellation requested")
+        try:
+            return self._repository.update(run_id, "cancelled", progress=run["progress"], message="Cancellation requested")
+        finally:
+            self._release_run_lease(run_id)
 
     def recover_stale_runs(self) -> list[dict]:
         recovered = []
@@ -174,6 +225,9 @@ class LocalInferenceExecutor:
                 not current.get("pid") or not _runner_alive(current["pid"], current.get("run_directory"))
             ):
                 recovered.append(self._repository.update(current["id"], "interrupted", progress=current["progress"], message="Runner process is no longer available"))
+                self._release_run_lease(current["id"])
+            elif current["status"] == "running":
+                self._ensure_run_lease(current["id"])
         return recovered
 
 

@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 
+import pytest
+
+from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard
 from yolo_factory.inference.executor import LocalInferenceExecutor
 from yolo_factory.inference.repository import InferenceRunRepository
 from tests.unit.inference.test_repository import _repository
@@ -50,6 +53,30 @@ def test_starts_refreshes_and_cancels_background_inference(tmp_path: Path, monke
     assert completed["status"] == "completed"
     assert completed["result_path"] == str(result_path)
     assert cancelled["status"] == "cancelled"
+
+
+def test_inference_run_holds_the_compute_lane_until_it_completes(tmp_path: Path, monkeypatch) -> None:
+    repository: InferenceRunRepository = _repository(tmp_path / "factory.db")
+    repository.create(run_id="inference-lane", model_version_id="model-001", mode="image", runtime="pt", sources=["input.jpg"], confidence=0.25)
+    process = FakeProcess()
+    monkeypatch.setattr("yolo_factory.inference.executor.subprocess.Popen", lambda *args, **kwargs: process)
+    guard = HeavyOperationGuard()
+    executor = LocalInferenceExecutor(repository, tmp_path, lease_guard=guard)
+
+    started = executor.start("inference-lane", {"mode": "image", "sources": ["input.jpg"]})
+
+    with pytest.raises(ActiveHeavyOperationError, match="inference-lane"):
+        guard.hold("sam")
+
+    run_directory = Path(started["run_directory"])
+    (run_directory / "result.json").write_text(json.dumps({"items": [], "media": []}), encoding="utf-8")
+    (run_directory / "progress.jsonl").write_text(json.dumps({"status": "completed", "progress": 100, "message": "Completed"}) + "\n", encoding="utf-8")
+    process.returncode = 0
+
+    assert executor.refresh("inference-lane")["status"] == "completed"
+
+    with guard.acquire("sam"):
+        assert guard.active_operation == "sam"
 
 
 def test_refresh_fails_clean_exit_without_result_and_forgets_process(tmp_path: Path) -> None:

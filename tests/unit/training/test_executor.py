@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from yolo_factory.training import executor as executor_module
+from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import AnnotationExport, DatasetRelease, Task
 from yolo_factory.training.executor import ActiveTrainingRunError, LocalTrainingExecutor
@@ -160,6 +161,70 @@ def test_rejects_second_active_run(tmp_path: Path) -> None:
         executor.start("run-002")
 
     executor.cancel("run-001")
+
+
+def test_running_training_holds_the_compute_lane_until_the_runner_exits(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-lane")
+    guard = HeavyOperationGuard()
+    executor = LocalTrainingExecutor(
+        repository,
+        tmp_path / "storage",
+        engine="simulation",
+        simulation_step_seconds=0.2,
+        lease_guard=guard,
+    )
+
+    executor.start("run-lane")
+
+    with pytest.raises(ActiveHeavyOperationError, match="run-lane"):
+        guard.hold("model-gates")
+
+    assert _wait_terminal(executor, "run-lane") == "completed"
+    with guard.acquire("model-gates"):
+        assert guard.active_operation == "model-gates"
+
+
+def test_cancelled_training_releases_the_compute_lane(tmp_path: Path) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-lane")
+    guard = HeavyOperationGuard()
+    executor = LocalTrainingExecutor(
+        repository,
+        tmp_path / "storage",
+        engine="simulation",
+        simulation_step_seconds=0.5,
+        lease_guard=guard,
+    )
+    executor.start("run-lane")
+
+    executor.cancel("run-lane")
+
+    with guard.acquire("sam"):
+        assert guard.active_operation == "sam"
+
+
+def test_recovery_retakes_the_compute_lane_for_a_live_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(_spec(), run_id="run-live")
+    run_directory = tmp_path / "storage" / "training-runs" / "run-live"
+    run_directory.mkdir(parents=True)
+    (run_directory / "process.json").write_text(
+        json.dumps({"pid": 4321, "creation_time": 777}), encoding="utf-8",
+    )
+    repository.transition("run-live", "running", phase="training", pid=4321,
+                          run_directory=str(run_directory))
+    monkeypatch.setattr(executor_module, "_process_exists", lambda pid: True)
+    monkeypatch.setattr(executor_module, "process_creation_time", lambda pid: 777)
+    guard = HeavyOperationGuard()
+    restarted_executor = LocalTrainingExecutor(repository, tmp_path / "storage", lease_guard=guard)
+
+    assert restarted_executor.recover_stale_runs() == []
+
+    with pytest.raises(ActiveHeavyOperationError, match="run-live"):
+        guard.hold("model-gates")
 
 
 def test_cancels_running_subprocess(tmp_path: Path) -> None:
