@@ -1,4 +1,5 @@
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,27 @@ class RecordingDvc:
         assert path.exists()
         assert not path.name.endswith(".staging")
         self.paths.append(path)
+
+
+def _write_sample_image(path: Path, seed: int) -> None:
+    """Distinct low-frequency pattern; flat colours all hash identically.
+
+    The release path now merges perceptually identical images before splitting,
+    so fixtures that need independent source groups must actually look
+    different to a perceptual hash.
+    """
+    rng = random.Random(seed)
+    blocks = Image.new("L", (8, 8))
+    blocks.putdata([rng.randrange(256) for _ in range(64)])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blocks.resize((64, 64), Image.NEAREST).convert("RGB").save(path)
+
+
+def _shift_brightness(source: Path, destination: Path, delta: int = 5) -> None:
+    """Same scene, different bytes: perceptual distance 0, SHA differs."""
+    with Image.open(source) as image:
+        shifted = image.convert("RGB").point(lambda value: min(255, max(0, value + delta)))
+        shifted.save(destination)
 
 
 def _arrange(tmp_path: Path) -> tuple[TaskConfig, object, Path]:
@@ -130,7 +152,8 @@ def test_releases_native_source_index_with_requested_split_ratios(tmp_path: Path
         label = extracted / "train" / "labels" / f"sample-{index}.txt"
         image.parent.mkdir(parents=True, exist_ok=True)
         label.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (16, 16), (index * 20, 0, 0)).save(image)
+        _write_sample_image(image, index)
+        label.parent.mkdir(parents=True, exist_ok=True)
         label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
         entries.append({"frame_id": f"frame-{index}", "image_name": image.name, "source_group": f"video-{index}"})
     (extracted / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
@@ -162,7 +185,8 @@ def test_incremental_release_freezes_eval_splits_and_adds_new_samples_to_train(t
         label = extracted / "train" / "labels" / f"sample-{index}.txt"
         image.parent.mkdir(parents=True, exist_ok=True)
         label.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (16, 16), (index * 30, 1, 1)).save(image)
+        _write_sample_image(image, index)
+        label.parent.mkdir(parents=True, exist_ok=True)
         label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
         entries.append({"frame_id": f"frame-{index}", "image_name": image.name, "source_group": f"video-{index}"})
     (extracted / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
@@ -228,7 +252,8 @@ def test_incremental_release_rejects_new_sample_from_frozen_eval_source_group(tm
         label = extracted / "train" / "labels" / f"sample-{index}.txt"
         image.parent.mkdir(parents=True, exist_ok=True)
         label.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (16, 16), (index * 30, 2, 2)).save(image)
+        _write_sample_image(image, index)
+        label.parent.mkdir(parents=True, exist_ok=True)
         label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
         entries.append({"frame_id": f"frame-{index}", "image_name": image.name, "source_group": f"video-{index}"})
     (extracted / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
@@ -253,6 +278,91 @@ def test_incremental_release_rejects_new_sample_from_frozen_eval_source_group(tm
         ))
 
     with pytest.raises(ValueError, match="frozen val/test source group"):
+        release_dataset(
+            task, "annotation-lights-native-2", "1.0.1", storage, registry, RecordingDvc(),
+            display_name="增量", split_mode="incremental_train_only",
+            base_release_id=baseline.release_id,
+        )
+
+
+def test_perceptual_duplicates_share_one_split(tmp_path: Path) -> None:
+    task, registry, storage = _arrange(tmp_path)
+    extracted = storage / "annotation-exports" / "lights" / "rf" / "1" / "extracted"
+    import shutil
+    shutil.rmtree(extracted)
+    entries = []
+    for index in range(12):
+        image = extracted / "train" / "images" / f"sample-{index}.jpg"
+        label = extracted / "train" / "labels" / f"sample-{index}.txt"
+        _write_sample_image(image, index)
+        label.parent.mkdir(parents=True, exist_ok=True)
+        label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+        entries.append({"frame_id": f"frame-{index}", "image_name": image.name, "source_group": f"video-{index}"})
+    # Same scene as sample-0, but a different file, hash and source group:
+    # the exact-duplicate guard cannot see it, only the perceptual one can.
+    _shift_brightness(
+        extracted / "train" / "images" / "sample-0.jpg",
+        extracted / "train" / "images" / "sample-11.jpg",
+    )
+    (extracted / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    result = release_dataset(
+        task, "annotation-lights-rf-1", "3.0.0", storage, registry, RecordingDvc(),
+        display_name="电梯灯数据集",
+        split_ratios={"train": 70, "val": 20, "test": 10}, split_seed=42,
+    )
+
+    split_index = json.loads((result.release_path / "split-index.json").read_text(encoding="utf-8"))
+    samples = {sample["frame_id"]: sample for sample in split_index["samples"]}
+    assert samples["frame-0"]["split"] == samples["frame-11"]["split"]
+    assert samples["frame-0"]["source_group"] == samples["frame-11"]["source_group"] == "video-0"
+
+    manifest = yaml.safe_load((result.release_path / "manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["grouping_strategy"] == "source-group+perceptual-hash"
+    assert manifest["perceptual_grouping"] == {
+        "max_hamming_distance": 6,
+        "samples": 12,
+        "source_groups": 12,
+        "effective_groups": 11,
+        "merged_groups": 1,
+    }
+    assert len(samples) == 12
+
+
+def test_incremental_release_rejects_perceptual_duplicate_of_frozen_eval_image(tmp_path: Path) -> None:
+    task, registry, storage = _arrange(tmp_path)
+    extracted = storage / "annotation-exports" / "lights" / "rf" / "1" / "extracted"
+    import shutil
+    shutil.rmtree(extracted)
+    entries = []
+    for index in range(6):
+        image = extracted / "train" / "images" / f"sample-{index}.jpg"
+        label = extracted / "train" / "labels" / f"sample-{index}.txt"
+        _write_sample_image(image, index)
+        label.parent.mkdir(parents=True, exist_ok=True)
+        label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+        entries.append({"frame_id": f"frame-{index}", "image_name": image.name, "source_group": f"video-{index}"})
+    (extracted / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
+    baseline = release_dataset(
+        task, "annotation-lights-rf-1", "1.0.0", storage, registry, RecordingDvc(),
+        display_name="基准", split_ratios={"train": 50, "val": 25, "test": 25},
+    )
+    frozen_eval_image = next((baseline.release_path / "val" / "images").glob("*"))
+
+    second_root = storage / "annotation-exports" / "lights" / "native" / "2" / "extracted"
+    shutil.copytree(extracted, second_root)
+    re_shot = second_root / "train" / "images" / "re-shot.jpg"
+    _shift_brightness(frozen_eval_image, re_shot)
+    (second_root / "train" / "labels" / "re-shot.txt").write_text("", encoding="utf-8")
+    entries.append({"frame_id": "re-shot", "image_name": re_shot.name, "source_group": "feedback-batch-9"})
+    (second_root / "source-index.json").write_text(json.dumps(entries), encoding="utf-8")
+    with session_scope(registry) as session:
+        session.add(AnnotationExport(
+            id="annotation-lights-native-2", task_id="lights", provider_project="native",
+            provider_version="2", zip_path="annotation-exports/lights/native/2/original.zip", sha256="b" * 64,
+        ))
+
+    with pytest.raises(ValueError, match="perceptually identical to frozen"):
         release_dataset(
             task, "annotation-lights-native-2", "1.0.1", storage, registry, RecordingDvc(),
             display_name="增量", split_mode="incremental_train_only",

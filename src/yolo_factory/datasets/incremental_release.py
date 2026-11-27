@@ -2,6 +2,10 @@ import shutil
 from pathlib import Path
 
 from yolo_factory.common.hashing import sha256_file
+from yolo_factory.datasets.perceptual_groups import (
+    DEFAULT_MAX_HAMMING_DISTANCE,
+    perceptual_hash,
+)
 from yolo_factory.datasets.split_index import read_split_index, write_split_index
 
 
@@ -33,6 +37,7 @@ def build_incremental_release(
     destination: Path,
     base_release_id: str,
     version: str,
+    max_hamming_distance: int = DEFAULT_MAX_HAMMING_DISTANCE,
 ) -> dict:
     source_index_path = source_root / "source-index.json"
     if not source_index_path.is_file():
@@ -61,6 +66,20 @@ def build_incremental_release(
         source_split = base_release_root / split
         if source_split.is_dir():
             shutil.copytree(source_split, destination / split)
+
+    # New samples may only enter train, but a re-shot of a frozen eval scene
+    # (same picture, new bytes) would still leak: SHA equality does not catch
+    # it, perceptual near-duplication does.  Hash the frozen eval images once,
+    # and only when there is actually something new to check.
+    new_entries = [entry for entry in entries if entry["frame_id"] not in base_by_frame]
+    frozen_eval_hashes: list[tuple[str, Path, int]] = []
+    if new_entries:
+        for split in ("val", "test"):
+            images_root = base_release_root / split / "images"
+            if not images_root.is_dir():
+                continue
+            for image_path in sorted(path for path in images_root.rglob("*") if path.is_file()):
+                frozen_eval_hashes.append((split, image_path, perceptual_hash(image_path)))
 
     output_samples: list[dict] = []
     updated_train_labels = 0
@@ -95,9 +114,7 @@ def build_incremental_release(
         output_samples.append({**output, "assignment_reason": "inherited"})
 
     new_train = 0
-    for entry in entries:
-        if entry["frame_id"] in base_by_frame:
-            continue
+    for entry in new_entries:
         if entry["source_group"] in eval_groups:
             raise ValueError(
                 f"new sample {entry['frame_id']} belongs to frozen val/test source group "
@@ -109,6 +126,13 @@ def build_incremental_release(
             raise ValueError(
                 f"new sample {entry['frame_id']} duplicates a frozen val/test image"
             )
+        sample_phash = perceptual_hash(image)
+        for split, frozen_path, frozen_phash in frozen_eval_hashes:
+            if (sample_phash ^ frozen_phash).bit_count() <= max_hamming_distance:
+                raise ValueError(
+                    f"new sample {entry['frame_id']} is perceptually identical to frozen "
+                    f"{split} image {frozen_path.name}"
+                )
         _copy_sample(image, label, destination, "train")
         new_train += 1
         output_samples.append({
@@ -141,7 +165,12 @@ def build_incremental_release(
             split: (count / total * 100 if total else 0.0)
             for split, count in counts.items()
         },
-        "grouping_strategy": "sticky-source-video",
+        "grouping_strategy": "sticky-source-group+perceptual-eval-check",
+        "perceptual_leakage_check": {
+            "max_hamming_distance": max_hamming_distance,
+            "frozen_eval_images": len(frozen_eval_hashes),
+            "new_samples_checked": len(new_entries),
+        },
         "split_index": "split-index.json",
         "increment": {
             "inherited_train": inherited_train,

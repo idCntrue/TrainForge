@@ -10,8 +10,15 @@ import yaml
 from yolo_factory.common.hashing import sha256_file
 from yolo_factory.config.models import TaskConfig
 from yolo_factory.datasets.validation import validate_dataset
-from yolo_factory.datasets.split_planner import SampleRef, SplitRatios, plan_grouped_split
+from yolo_factory.datasets.split_planner import (
+    InsufficientPositiveGroups,
+    InsufficientSplitGroups,
+    SampleRef,
+    SplitRatios,
+    plan_grouped_split,
+)
 from yolo_factory.datasets.incremental_release import build_incremental_release
+from yolo_factory.datasets.perceptual_groups import merge_perceptual_duplicates
 from yolo_factory.datasets.split_index import write_split_index
 from yolo_factory.manifests.writer import write_manifest
 from yolo_factory.registry.database import Registry, session_scope
@@ -153,6 +160,12 @@ def release_dataset(
         elif source_index_path.is_file():
             entries = json.loads(source_index_path.read_text(encoding="utf-8"))
             requested = split_ratios or {"train": 70, "val": 20, "test": 10}
+            # Static image imports give every upload its own source group, so
+            # near-duplicate shots of one scene would otherwise be free to
+            # land on opposite sides of the train/val boundary.  Merge them
+            # into one group before planning the split.
+            grouping = merge_perceptual_duplicates(entries, source_root)
+            source_groups = grouping.groups
 
             def _has_annotation(entry: dict) -> bool:
                 label = source_root / "train" / "labels" / f"{Path(entry['image_name']).stem}.txt"
@@ -161,14 +174,21 @@ def release_dataset(
                 except OSError:
                     return False
 
-            plan = plan_grouped_split(
-                [
-                    SampleRef(entry["frame_id"], entry["source_group"], _has_annotation(entry))
-                    for entry in entries
-                ],
-                SplitRatios(requested["train"], requested["val"], requested["test"]),
-                seed=split_seed,
-            )
+            try:
+                plan = plan_grouped_split(
+                    [
+                        SampleRef(entry["frame_id"], source_groups[entry["frame_id"]], _has_annotation(entry))
+                        for entry in entries
+                    ],
+                    SplitRatios(requested["train"], requested["val"], requested["test"]),
+                    seed=split_seed,
+                )
+            except (InsufficientSplitGroups, InsufficientPositiveGroups) as exc:
+                raise ValueError(
+                    f"{exc}; perceptual grouping merged {grouping.source_groups} source groups "
+                    f"into {grouping.effective_groups} at Hamming distance "
+                    f"{grouping.max_hamming_distance}"
+                ) from exc
             for entry in entries:
                 split = plan.split_for(entry["frame_id"])
                 source_image = source_root / "train" / "images" / entry["image_name"]
@@ -186,7 +206,7 @@ def release_dataset(
                     {
                         "frame_id": entry["frame_id"],
                         "image_name": entry["image_name"],
-                        "source_group": entry["source_group"],
+                        "source_group": source_groups[entry["frame_id"]],
                         "image_sha256": entry.get("image_sha256")
                         or sha256_file(source_root / "train" / "images" / entry["image_name"]),
                         "label_sha256": entry.get("label_sha256")
@@ -207,7 +227,8 @@ def release_dataset(
                 "split_counts": plan.counts,
                 "split_positive_counts": plan.positive_counts,
                 "split_seed": split_seed,
-                "grouping_strategy": "source-video",
+                "grouping_strategy": "source-group+perceptual-hash",
+                "perceptual_grouping": grouping.summary(),
                 "split_index": "split-index.json",
             }
         else:
