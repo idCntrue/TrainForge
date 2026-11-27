@@ -115,15 +115,83 @@ def test_login_rate_limit_blocks_further_attempts(storage: Path, monkeypatch) ->
     assert "Retry-After" in blocked.headers
 
 
+def _failed_login(client: TestClient, headers: dict[str, str] | None = None):
+    return client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "wrong-password-1"},
+        headers=headers or {},
+    )
+
+
+def recorded_attempt_ips(storage: Path) -> list[str | None]:
+    from yolo_factory.auth.models import LoginAttempt
+
+    with session_scope(registry_for(storage)) as session:
+        return list(session.scalars(select(LoginAttempt.ip)))
+
+
+def test_forwarded_ip_ignored_from_untrusted_peer(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch, AUTH_TRUSTED_PROXIES="10.0.0.0/8")
+    # Every attempt claims a different X-Real-IP, but the socket peer is not a
+    # trusted proxy, so the header is ignored and each one counts against the
+    # same bucket. The per-(username, ip) limiter trips on the sixth.
+    for index in range(5):
+        client = TestClient(app, client=("203.0.113.7", 50000))
+        response = _failed_login(client, {"x-real-ip": f"198.51.100.{index + 1}"})
+        assert response.status_code == 401
+    blocked = _failed_login(
+        TestClient(app, client=("203.0.113.7", 50000)),
+        {"x-real-ip": "198.51.100.99"},
+    )
+    assert blocked.status_code == 429
+    assert set(recorded_attempt_ips(storage)) == {"203.0.113.7"}
+
+
+def test_forwarded_ip_honoured_from_trusted_proxy(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch, AUTH_TRUSTED_PROXIES="10.0.0.0/8")
+    # The same nginx peer forwards eight different clients: none of them may be
+    # charged for another client's failures.
+    for index in range(8):
+        client = TestClient(app, client=("10.0.0.5", 50000))
+        response = _failed_login(client, {"x-real-ip": f"198.51.100.{index + 1}"})
+        assert response.status_code == 401
+    assert set(recorded_attempt_ips(storage)) == {
+        f"198.51.100.{index + 1}" for index in range(8)
+    }
+
+
+def test_forwarded_for_skips_forged_leftmost_hop(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch, AUTH_TRUSTED_PROXIES="10.0.0.0/8")
+    client = TestClient(app, client=("10.0.0.5", 50000))
+    # A client that sends `X-Forwarded-For: 1.2.3.4` and reaches nginx from
+    # 203.0.113.9 produces "1.2.3.4, 203.0.113.9". The rightmost untrusted hop
+    # is the real client; the left end is client-controlled and must not win.
+    response = _failed_login(client, {"x-forwarded-for": "1.2.3.4, 203.0.113.9"})
+    assert response.status_code == 401
+    assert recorded_attempt_ips(storage) == ["203.0.113.9"]
+
+
+def test_forwarded_for_stops_at_a_malformed_hop(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch, AUTH_TRUSTED_PROXIES="10.0.0.0/8")
+    client = TestClient(app, client=("10.0.0.5", 50000))
+    response = _failed_login(client, {"x-forwarded-for": "203.0.113.9, not-an-ip"})
+    assert response.status_code == 401
+    # The walk breaks at the bad hop and falls back to the socket peer instead
+    # of trusting anything to its left.
+    assert recorded_attempt_ips(storage) == ["10.0.0.5"]
+
+
 def test_account_locks_across_ips_and_can_be_unlocked(storage: Path, monkeypatch) -> None:
     app = make_app(storage, monkeypatch)
-    client = TestClient(app)
     for index in range(10):
+        # Different peers, not a spoofed header: the account lock must be what
+        # trips, not the per-(username, ip) limiter.
+        client = TestClient(app, client=(f"198.51.100.{index + 1}", 50000))
         client.post(
             "/api/auth/login",
             json={"username": "admin", "password": "wrong-password-1"},
-            headers={"x-real-ip": f"10.0.0.{index + 1}"},
         )
+    client = TestClient(app, client=("198.51.100.200", 50000))
     locked = login(client)
     assert locked.status_code == 429
     from yolo_factory.auth.service import AuthService

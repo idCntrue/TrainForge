@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -8,6 +9,27 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+TRUSTED_PROXIES_ENV = "AUTH_TRUSTED_PROXIES"
+
+# Defaults cover the two ways this API is deployed: the docker-compose network
+# (RFC 1918) and a local run behind a proxy on loopback. Anything else — a
+# public client connecting directly — is its own peer address, so a forged
+# X-Real-IP cannot move it into another rate-limit bucket. Set
+# AUTH_TRUSTED_PROXIES explicitly to narrow this to the real proxy subnet.
+DEFAULT_TRUSTED_PROXIES = (
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+)
+_DEFAULT_TRUSTED_NETWORKS: tuple[IPNetwork, ...] = tuple(
+    ipaddress.ip_network(item) for item in DEFAULT_TRUSTED_PROXIES
+)
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -18,18 +40,84 @@ SECURITY_HEADERS = {
 }
 
 
+def parse_address(value: str | None) -> IPAddress | None:
+    """Parse an address, tolerating the brackets/port nginx may leave on IPv6."""
+    candidate = (value or "").strip()
+    if not candidate:
+        return None
+    if candidate.startswith("["):
+        closing = candidate.find("]")
+        if closing < 0:
+            return None
+        candidate = candidate[1:closing]
+    elif candidate.count(":") == 1:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+
+
+def trusted_proxy_networks_from_environment(environment) -> tuple[IPNetwork, ...]:
+    raw = (environment.get(TRUSTED_PROXIES_ENV) or "").strip()
+    entries = [item.strip() for item in raw.split(",") if item.strip()] or list(
+        DEFAULT_TRUSTED_PROXIES
+    )
+    networks: list[IPNetwork] = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError as exc:
+            raise ValueError(
+                f"{TRUSTED_PROXIES_ENV} contains an invalid network: {entry!r}"
+            ) from exc
+    return tuple(networks)
+
+
+def _trusted_networks(request: Request) -> tuple[IPNetwork, ...]:
+    return getattr(
+        request.app.state, "trusted_proxy_networks", _DEFAULT_TRUSTED_NETWORKS
+    )
+
+
+def _is_trusted_proxy(address: IPAddress, networks: tuple[IPNetwork, ...]) -> bool:
+    return any(
+        address.version == network.version and address in network
+        for network in networks
+    )
+
+
 def client_ip(request: Request) -> str | None:
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip and real_ip.strip():
-        return real_ip.strip()
+    """Return the real client address, trusting forwarding headers only from a proxy.
+
+    Forwarding headers are attacker-controlled unless a proxy we trust rewrote
+    them. So they are read only when the socket peer itself is in the trusted
+    proxy networks; everyone else is identified by its own peer address.
+    """
+    peer_text = request.client.host if request.client is not None else None
+    peer = parse_address(peer_text)
+    if peer is None:
+        return peer_text or None
+    networks = _trusted_networks(request)
+    if not _is_trusted_proxy(peer, networks):
+        return str(peer)
+    real = parse_address(request.headers.get("x-real-ip"))
+    if real is not None:
+        return str(real)
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
-    if request.client is not None:
-        return request.client.host
-    return None
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        # Each proxy appends the address it received from, so walk from the
+        # right: skip our own trusted proxies and the first untrusted hop is
+        # the real client. The left end is whatever the client sent and can be
+        # forged. A malformed hop ends the walk; the peer is the safe fallback.
+        for hop in reversed(hops):
+            hop_address = parse_address(hop)
+            if hop_address is None:
+                break
+            if not _is_trusted_proxy(hop_address, networks):
+                return str(hop_address)
+    return str(peer)
 
 
 def _host_without_port(value: str | None) -> str:

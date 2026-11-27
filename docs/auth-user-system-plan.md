@@ -336,14 +336,19 @@ app = FastAPI(
 
 ```python
 def client_ip(request):
-    real = request.headers.get("x-real-ip")
-    if real: return real.strip()
-    xff = request.headers.get("x-forwarded-for")
-    if xff: return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else None
+    if not is_trusted_proxy(peer):     # 只有可信反代才读转发头
+        return peer
+    real = request.headers.get("x-real-ip")     # nginx 用 $remote_addr 覆盖
+    if real: return real
+    # XFF 每个代理在右端追加自己看到的地址：从右往左跳过可信代理，
+    # 第一个不可信跳就是真实客户端；左端是客户端自己写进去的，不能信。
+    for hop in reversed(xff.split(",")):
+        if not is_trusted_proxy(hop): return hop
+    return peer
 ```
 
-仅在 API 不直接对外暴露时可信（当前 Docker 只发布 nginx 80）。文档写明：若直接暴露 8000 端口，必须由反代覆盖这两个头。
+可信代理网段由 `AUTH_TRUSTED_PROXIES`（逗号分隔 CIDR）配置，未配置时默认 `127.0.0.0/8, ::1/128, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16`，覆盖 docker-compose 网络与本机反代。直接暴露 8000 端口时，公网客户端不在这些网段里，伪造 `X-Real-IP` 不会生效；生产建议仍显式写成实际代理子网。
 
 ### 6.3 CSRF
 

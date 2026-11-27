@@ -148,7 +148,11 @@ from yolo_factory.labeling.prelabel import PrelabelError, PrelabelService
 from yolo_factory.labeling.repository import PrelabelRunRepository, adoption_stats
 from yolo_factory.auth.bootstrap import bootstrap_super_admin
 from yolo_factory.auth.dependencies import require_operator, require_session
-from yolo_factory.auth.middleware import AuthSecurityMiddleware, trusted_origins_from_environment
+from yolo_factory.auth.middleware import (
+    AuthSecurityMiddleware,
+    trusted_origins_from_environment,
+    trusted_proxy_networks_from_environment,
+)
 from yolo_factory.auth.router import register_auth_routes
 from yolo_factory.auth.service import AuthService, AuthSettings
 from yolo_factory import APP_VERSION
@@ -1184,6 +1188,10 @@ def create_app(
             training_repository.transition(run_id, "cancelled", message=reason)
         except (InvalidTrainingTransition, KeyError):
             pass
+    # Forwarding headers are only honoured from these proxies; see client_ip().
+    app.state.trusted_proxy_networks = trusted_proxy_networks_from_environment(
+        os.environ
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_allowed_origins(),
