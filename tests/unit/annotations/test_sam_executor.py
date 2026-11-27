@@ -26,6 +26,32 @@ def test_sam_executor_reuses_each_loaded_model(tmp_path: Path) -> None:
     assert (first_directory / "result.json").is_file()
 
 
+def test_sam_executor_keeps_one_model_and_unloads_on_demand(tmp_path: Path) -> None:
+    constructed: list[str] = []
+
+    def model_factory(model_path: str):
+        constructed.append(model_path)
+        return object()
+
+    executor = LocalSamExecutor(
+        tmp_path,
+        model_factory=model_factory,
+        predictor=lambda model, payload: {"polygon": [0.1, 0.1, 0.9, 0.9]},
+    )
+
+    executor.run("frame-1", {"model": "sam2_t.pt", "image_path": "image.jpg", "point": [0.5, 0.5]})
+    assert executor.loaded_model_path() == "sam2_t.pt"
+    executor.run("frame-1", {"model": "sam2_s.pt", "image_path": "image.jpg", "point": [0.5, 0.5]})
+    assert executor.loaded_model_path() == "sam2_s.pt"
+    executor.unload()
+    assert executor.loaded_model_path() is None
+
+    result, _ = executor.run("frame-1", {"model": "sam2_s.pt", "image_path": "image.jpg", "point": [0.5, 0.5]})
+
+    assert result["model_was_loaded"] is True
+    assert constructed == ["sam2_t.pt", "sam2_s.pt", "sam2_s.pt"]
+
+
 def test_sam_executor_resolves_named_weights_from_model_directory(tmp_path: Path, monkeypatch) -> None:
     model_dir = tmp_path / "models"
     model_dir.mkdir()

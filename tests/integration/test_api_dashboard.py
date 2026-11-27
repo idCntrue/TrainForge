@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from yolo_factory.api.app import create_app
+from yolo_factory.common.operation_guard import LANE_IO
 from yolo_factory.config.loader import load_task_config
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import (
@@ -224,14 +225,26 @@ def test_creates_and_lists_verified_database_backups(tmp_path: Path) -> None:
     assert listed.json() == [created.json()]
 
 
-def test_database_backup_respects_heavy_operation_guard(tmp_path: Path) -> None:
+def test_database_backup_runs_beside_a_locked_compute_operation(tmp_path: Path) -> None:
     app = create_app(storage_root=tmp_path / "storage", training_engine="simulation")
 
     with TestClient(app) as client, app.state.heavy_operation_guard.acquire("model-gates"):
         response = client.post("/api/operations/database-backups")
 
+    assert response.status_code == 201
+    assert response.json()["integrity_check"] == "ok"
+
+
+def test_database_backup_takes_turns_with_other_io_operations(tmp_path: Path) -> None:
+    app = create_app(storage_root=tmp_path / "storage", training_engine="simulation")
+
+    with TestClient(app) as client, app.state.heavy_operation_guard.acquire(
+        "training-resource-cleanup", lane=LANE_IO
+    ):
+        response = client.post("/api/operations/database-backups")
+
     assert response.status_code == 409
-    assert "model-gates" in response.json()["detail"]
+    assert "training-resource-cleanup" in response.json()["detail"]
 
 
 def test_lists_tasks_collections_and_releases(tmp_path: Path) -> None:

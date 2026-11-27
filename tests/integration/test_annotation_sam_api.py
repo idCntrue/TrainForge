@@ -1,9 +1,22 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from tests.integration.test_native_annotation_api import _storage
 from yolo_factory.api.app import create_app
+from yolo_factory.registry.database import create_registry, session_scope
+from yolo_factory.registry.models import Task
+
+
+def _segment_storage(tmp_path: Path) -> Path:
+    storage = _storage(tmp_path)
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        task = session.get(Task, "inspection")
+        task.task_type = "segment"
+        task.annotation_format = "yolo-seg"
+    return storage
 
 
 class PassingSam:
@@ -37,6 +50,24 @@ class PreviewSam:
         assert payload["negative_points"] == [[0.1, 0.1]]
         assert payload["simplify"] == 0.4
         return {"polygon": [0.1, 0.1, 0.9, 0.1, 0.5, 0.9], "model": payload["model"]}, Path(payload["image_path"]).parent
+
+
+def test_sam_is_refused_while_a_training_run_holds_model_memory(tmp_path: Path) -> None:
+    storage = _segment_storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", sam_executor=PassingSam())
+
+    with TestClient(app) as client:
+        app.state.training_repository.list = lambda *args, **kwargs: [
+            SimpleNamespace(status="running")
+        ]
+        client.post("/api/annotation-images/sync", json={"task_id": "inspection"})
+        response = client.post(
+            "/api/annotation-images/frame/sam",
+            json={"revision": 0, "class_id": 0, "class_name": "door", "model": "sam2_t.pt", "point": [0.5, 0.5]},
+        )
+
+    assert response.status_code == 409
+    assert "训练运行中" in response.json()["detail"]
 
 
 def test_sam_preview_does_not_persist_shape(tmp_path: Path) -> None:

@@ -514,6 +514,33 @@ def test_dataset_quality_endpoint_and_structural_preflight_have_no_run_side_effe
     _assert_no_training_side_effects(app, storage)
 
 
+class _WarmModelRecorder:
+    def __init__(self) -> None:
+        self.unloads = 0
+
+    def unload(self) -> None:
+        self.unloads += 1
+
+
+def test_starting_training_releases_warm_interactive_models(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    sam, detector = _WarmModelRecorder(), _WarmModelRecorder()
+    app = create_app(
+        storage_root=storage,
+        training_engine="simulation",
+        training_step_seconds=0.01,
+        sam_executor=sam,
+        detector_executor=detector,
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/api/training-runs", json=_request())
+
+    assert response.status_code == 201, response.text
+    assert sam.unloads == 1
+    assert detector.unloads == 1
+
+
 def test_creates_lists_and_reloads_training_run(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     with TestClient(create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)) as client:

@@ -126,7 +126,7 @@ from yolo_factory.models.imported_inspector import inspect_imported_model
 from yolo_factory.models.imported_repository import ImportedModelRepository, ReferencedImportedModelDeletion
 from yolo_factory.inference.executor import InferenceExecutionError, LocalInferenceExecutor
 from yolo_factory.inference.repository import ActiveInferenceRunDeletion, InferenceRunRepository
-from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard
+from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard, LANE_IO
 from yolo_factory.common.path_safety import UnsafePathError, validate_path_component
 from yolo_factory.common.process_identity import ProcessOwnershipError
 from yolo_factory.video.import_service import VIDEO_EXTENSIONS, import_video_collection
@@ -940,6 +940,22 @@ def create_app(
     app.state.sam_executor = local_sam_executor
     local_detector_executor = detector_executor or LocalDetectorExecutor()
     app.state.detector_executor = local_detector_executor
+
+    def release_warm_models() -> None:
+        """Drop in-process model caches before a subprocess needs the memory.
+
+        Both caches stay warm between requests for interactive use, but the
+        800 MB host cannot hold a warm SAM/detector plus a training or gate
+        subprocess.  This drops the live references; whether RSS actually
+        falls depends on the allocator (Linux returns large mmap-backed
+        weights on free, Windows keeps the heap mapped — measured <1 MB).
+        """
+        for executor in (local_detector_executor, local_sam_executor):
+            unload = getattr(executor, "unload", None)
+            if callable(unload):
+                unload()
+
+    app.state.release_warm_models = release_warm_models
     prelabel_run_repository = PrelabelRunRepository(registry)
     prelabel_service = PrelabelService(
         registry=registry,
@@ -953,6 +969,26 @@ def create_app(
     )
     app.state.prelabel_service = prelabel_service
     app.state.prelabel_run_repository = prelabel_run_repository
+
+    model_work_labels = {"training": "训练", "inference": "推理", "prelabel": "批量预标注"}
+
+    def competing_model_work(*, include_prelabel: bool = True) -> str | None:
+        """Name the background job that already owns the model memory budget.
+
+        Training and asynchronous inference release the heavy-operation lock as
+        soon as the subprocess starts, so the lock alone cannot tell an
+        interactive SAM/detect request that torch memory is already taken.
+        """
+        if any(
+            run.status in {"running", "evaluating", "exporting", "verifying"}
+            for run in training_repository.list()
+        ):
+            return "training"
+        if any(run["status"] in {"queued", "running"} for run in inference_repository.list()):
+            return "inference"
+        if include_prelabel and prelabel_service.has_active_run():
+            return "prelabel"
+        return None
 
     async def save_uploaded_file(upload: UploadFile, destination: Path) -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1104,12 +1140,12 @@ def create_app(
         active_work=active_operational_work,
     )
 
-    def heavy_operation(name: str):
+    def heavy_operation(name: str, *, lane: str = "compute"):
         def decorate(function):
             @wraps(function)
             def guarded(*args, **kwargs):
                 try:
-                    with heavy_operation_guard.acquire(name):
+                    with heavy_operation_guard.acquire(name, lane=lane):
                         return function(*args, **kwargs)
                 except ActiveHeavyOperationError as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1151,7 +1187,7 @@ def create_app(
         status_code=201,
         dependencies=[Depends(require_operator)],
     )
-    @heavy_operation("database-backup")
+    @heavy_operation("database-backup", lane=LANE_IO)
     def create_database_backup() -> DatabaseBackupResponse:
         return database_backup_response(app.state.database_backup_service.create())
 
@@ -1166,7 +1202,7 @@ def create_app(
         ]
 
     @app.post("/api/training-resources/cleanup", dependencies=[Depends(require_operator)])
-    @heavy_operation("training-resource-cleanup")
+    @heavy_operation("training-resource-cleanup", lane=LANE_IO)
     def cleanup_training_resource_cache() -> dict:
         active_statuses = {"queued", "running", "evaluating", "exporting", "verifying"}
         active_run = next(
@@ -1595,6 +1631,7 @@ def create_app(
             if not any(resolved == allowed.resolve() or resolved.is_relative_to(allowed.resolve()) for allowed in allowed_roots):
                 raise HTTPException(status_code=403, detail="base model path is outside managed model directories")
             req = req.model_copy(update={"base_model": str(resolved)})
+        release_warm_models()
         return start_training_run(req)
 
     @app.post(
@@ -1654,6 +1691,7 @@ def create_app(
             )
             try:
                 with heavy_operation_guard.acquire("training-start"):
+                    release_warm_models()
                     return start_training_run(req)
             except ActiveHeavyOperationError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1820,6 +1858,7 @@ def create_app(
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
+        release_warm_models()
         child = training_executor.start(
             child.id, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
         )
@@ -1899,6 +1938,7 @@ def create_app(
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
+        release_warm_models()
         resumed = training_executor.start(
             child.id, dataset_release_path=release_path, data_yaml_path=data_yaml_path,
         )
@@ -2244,6 +2284,7 @@ def create_app(
             data_yaml = (root / release.release_path / "data.yaml").resolve()
             if not data_yaml.is_file():
                 raise HTTPException(status_code=409, detail="dataset release data.yaml is missing")
+        release_warm_models()
         try:
             result, report_path = gate_executor.run(model_id, {
                 "model_id": model_id,
@@ -2503,6 +2544,7 @@ def create_app(
             "confidence": req.confidence,
             "device": device,
         }
+        release_warm_models()
         if hasattr(local_inference_executor, "start"):
             try:
                 return _inference_response(local_inference_executor.start(run_id, payload))
@@ -2828,8 +2870,11 @@ def create_app(
     @app.post("/api/annotation-images/{frame_id}/sam", response_model=AnnotationImageResponse, status_code=201)
     @heavy_operation("sam")
     def suggest_annotation_with_sam(frame_id: str, req: SamSuggestionRequest) -> AnnotationImageResponse:
-        if any(run["status"] in {"queued", "running"} for run in inference_repository.list()):
-            raise HTTPException(status_code=409, detail="another GPU operation is active")
+        if (work := competing_model_work()) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{model_work_labels[work]}运行中，模型内存已被占用，请稍后再试",
+            )
         if req.model not in {"sam2_t.pt", "sam2_s.pt", "sam2_b.pt"}:
             raise HTTPException(status_code=422, detail="SAM model must be sam2_t.pt, sam2_s.pt or sam2_b.pt")
         if len(req.point) != 2 or any(value < 0 or value > 1 for value in req.point):
@@ -2856,6 +2901,11 @@ def create_app(
     @app.post("/api/annotation-images/{frame_id}/sam/preview")
     @heavy_operation("sam-preview")
     def preview_annotation_with_sam(frame_id: str, req: SamPreviewRequest) -> dict:
+        if (work := competing_model_work()) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{model_work_labels[work]}运行中，模型内存已被占用，请稍后再试",
+            )
         if req.model not in {"sam2_t.pt", "sam2_s.pt", "sam2_b.pt"}:
             raise HTTPException(status_code=422, detail="SAM model must be sam2_t.pt, sam2_s.pt or sam2_b.pt")
         try:
@@ -2881,8 +2931,11 @@ def create_app(
             raise HTTPException(status_code=404, detail="annotation image not found") from exc
         if image.status == "reviewed":
             raise HTTPException(status_code=409, detail="reviewed images are read-only")
-        if prelabel_service.has_active_run():
-            raise HTTPException(status_code=409, detail="批量预标注运行中，暂不能单张检测")
+        if (work := competing_model_work()) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{model_work_labels[work]}运行中，模型内存已被占用，暂不能单张检测",
+            )
         try:
             model = prelabel_service.resolve_model(req.model_source)
         except PrelabelError as exc:
@@ -2942,12 +2995,20 @@ def create_app(
 
     @app.post("/api/frame-batches/{batch_id}/prelabel")
     def start_batch_prelabel(batch_id: str, req: PrelabelStartRequest) -> dict:
+        if (work := competing_model_work(include_prelabel=False)) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{model_work_labels[work]}运行中，模型内存已被占用，暂不能启动批量预标注",
+            )
+        if (active := heavy_operation_guard.active_operation) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"heavy operation already active: {active}",
+            )
         try:
             # The runner subprocess loads its own copy of the weights; release the
-            # interactive cache first so the API container stays inside its memory cap.
-            unload_detector = getattr(local_detector_executor, "unload", None)
-            if callable(unload_detector):
-                unload_detector()
+            # interactive caches first so the API container stays inside its memory cap.
+            release_warm_models()
             return prelabel_service.start(
                 batch_id, model_source=req.model_source,
                 confidence=req.confidence, iou=req.iou, overwrite=req.overwrite,

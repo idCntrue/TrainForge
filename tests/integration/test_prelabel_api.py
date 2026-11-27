@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -131,6 +132,21 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     app.state.fake_detector = detector
     return app
+
+
+def test_prelabel_is_refused_while_a_training_run_holds_model_memory(app) -> None:
+    batch_id, _, _ = seed_batch(app)
+    model_source = seed_model(app, Path(app.state.storage_root) / "model.pt")
+    with TestClient(app) as client:
+        app.state.training_repository.list = lambda *args, **kwargs: [
+            SimpleNamespace(status="running")
+        ]
+        response = client.post(
+            f"/api/frame-batches/{batch_id}/prelabel", json={"model_source": model_source}
+        )
+
+    assert response.status_code == 409
+    assert "训练运行中" in response.json()["detail"]
 
 
 def test_batch_prelabel_creates_drafts_and_reports_adoption(app) -> None:
