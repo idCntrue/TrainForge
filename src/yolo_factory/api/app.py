@@ -73,6 +73,11 @@ from yolo_factory.api.schemas import (
     ImportedModelResponse,
     InferenceRunCreateRequest,
     InferenceRunResponse,
+    EvaluationRunCreateRequest,
+    EvaluationRunResponse,
+    NegativeSampleRequest,
+    NegativeSampleResponse,
+    ThresholdRecommendationResponse,
     AnnotationSyncRequest,
     AnnotationShapeMutationRequest,
     AnnotationStatusRequest,
@@ -98,7 +103,7 @@ from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.operations.lifecycle import ApplicationLifecycle, PeriodicAction, lifespan_for
 from yolo_factory.operations.health import OperationalHealthCollector
 from yolo_factory.operations.database_backup import DatabaseBackup, DatabaseBackupService
-from yolo_factory.registry.models import AnnotationExport, AnnotationImageRecord, AnnotationShapeRecord, DatasetRelease, InferenceRunRecord, ModelVersionRecord, Task, TrainingRunRecord, VideoCollection, VideoAsset, FrameBatch, FrameAsset
+from yolo_factory.registry.models import AnnotationExport, AnnotationImageRecord, AnnotationShapeRecord, DatasetRelease, EvaluationRunRecord, InferenceRunRecord, ModelVersionRecord, Task, TrainingRunRecord, VideoCollection, VideoAsset, FrameBatch, FrameAsset
 from yolo_factory.training.executor import ActiveTrainingRunError, LocalTrainingExecutor
 from yolo_factory.training.models import TrainingRun, TrainingRunSpec
 from yolo_factory.training.repository import ActiveTrainingRunDeletion, InvalidTrainingTransition, ReferencedTrainingRunDeletion, TrainingRunRepository
@@ -126,6 +131,8 @@ from yolo_factory.models.imported_inspector import inspect_imported_model
 from yolo_factory.models.imported_repository import ImportedModelRepository, ReferencedImportedModelDeletion
 from yolo_factory.inference.executor import InferenceExecutionError, LocalInferenceExecutor
 from yolo_factory.inference.repository import ActiveInferenceRunDeletion, InferenceRunRepository
+from yolo_factory.evaluation.executor import EvaluationExecutionError, LocalEvaluationExecutor
+from yolo_factory.evaluation.repository import ActiveEvaluationRunDeletion, EvaluationRunRepository
 from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard, LANE_IO
 from yolo_factory.common.path_safety import UnsafePathError, validate_path_component
 from yolo_factory.common.process_identity import ProcessOwnershipError
@@ -724,6 +731,36 @@ def _inference_response(run: dict, *, include_result: bool = True, include_items
     return InferenceRunResponse(**run, result=result)
 
 
+def _evaluation_response(run: dict, *, include_result: bool = True) -> EvaluationRunResponse:
+    result = None
+    if include_result and run.get("result_path"):
+        result_path = Path(run["result_path"])
+        if result_path.is_file():
+            try:
+                payload = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                payload = None
+            if isinstance(payload, dict):
+                result = payload.get("result", payload)
+    return EvaluationRunResponse(**run, result=result)
+
+
+def _latest_threshold_evaluation(evaluation_repository, model_id: str) -> dict | None:
+    for run in evaluation_repository.list(
+        kind="threshold", status="completed", model_version_id=model_id, limit=20
+    ):
+        if not run.get("result_path"):
+            continue
+        try:
+            payload = json.loads(Path(run["result_path"]).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        result = payload.get("result", payload) if isinstance(payload, dict) else None
+        if isinstance(result, dict) and result.get("best"):
+            return {"run": run, "result": result}
+    return None
+
+
 def _imported_model_response(model) -> ImportedModelResponse:
     return ImportedModelResponse(
         id=model.id, name=model.name, task_type=model.task_type,
@@ -781,6 +818,7 @@ def create_app(
     training_step_seconds: float = 0.15,
     model_gate_executor=None,
     inference_executor=None,
+    evaluation_executor=None,
     sam_executor=None,
     detector_executor=None,
     prelabel_runner_factory=None,
@@ -908,6 +946,15 @@ def create_app(
         if hasattr(local_inference_executor, "recover_stale_runs"):
             local_inference_executor.recover_stale_runs()
 
+    evaluation_repository = EvaluationRunRepository(registry)
+    local_evaluation_executor = evaluation_executor or LocalEvaluationExecutor(
+        evaluation_repository, root, lease_guard=heavy_operation_guard
+    )
+
+    def recover_evaluation_runs() -> None:
+        if hasattr(local_evaluation_executor, "recover_stale_runs"):
+            local_evaluation_executor.recover_stale_runs()
+
     def training_watchdog_seconds() -> float:
         try:
             seconds = float(os.environ.get("TRAINING_WATCHDOG_INTERVAL_SECONDS", "60"))
@@ -921,6 +968,7 @@ def create_app(
             job_tracker.purge_expired,
             training_executor.recover_stale_runs,
             recover_inference_runs,
+            recover_evaluation_runs,
             auth_service.revoke_expired_sessions,
         ],
         periodic_actions=[
@@ -937,6 +985,8 @@ def create_app(
     app.router.lifespan_context = lifespan_for(lifecycle)
     app.state.inference_repository = inference_repository
     app.state.inference_executor = local_inference_executor
+    app.state.evaluation_repository = evaluation_repository
+    app.state.evaluation_executor = local_evaluation_executor
     annotation_repository = AnnotationRepository(registry, object_storage)
     app.state.annotation_repository = annotation_repository
     # Review calls go through the user's own AI connection; results are advice
@@ -1090,9 +1140,16 @@ def create_app(
         active_inference = next((record.id for record in inference_records if record.status in {"queued", "running"}), None)
         if active_inference is not None:
             raise HTTPException(status_code=409, detail=f"active inference run {active_inference} prevents cascade deletion")
+        evaluation_records = list(session.scalars(select(EvaluationRunRecord).where(EvaluationRunRecord.model_version_id.in_(model_ids))))
+        active_evaluation = next((record.id for record in evaluation_records if record.status in {"queued", "running"}), None)
+        if active_evaluation is not None:
+            raise HTTPException(status_code=409, detail=f"active evaluation run {active_evaluation} prevents cascade deletion")
         artifact_paths: list[Path] = []
         if delete_artifacts:
             for record in inference_records:
+                if record.output_directory:
+                    artifact_paths.append(Path(record.output_directory).resolve())
+            for record in evaluation_records:
                 if record.output_directory:
                     artifact_paths.append(Path(record.output_directory).resolve())
             for model in session.scalars(select(ModelVersionRecord).where(ModelVersionRecord.id.in_(model_ids))):
@@ -1107,6 +1164,7 @@ def create_app(
                 ]
                 artifact_paths.extend(Path(value).resolve() for value in candidates if value)
             validate_artifact_paths(artifact_paths)
+        session.execute(delete(EvaluationRunRecord).where(EvaluationRunRecord.model_version_id.in_(model_ids)))
         session.execute(delete(InferenceRunRecord).where(InferenceRunRecord.model_version_id.in_(model_ids)))
         session.execute(delete(ModelVersionRecord).where(ModelVersionRecord.id.in_(model_ids)))
         return artifact_paths
@@ -1140,6 +1198,7 @@ def create_app(
         return {
             "training": sum(run.status in active_statuses for run in training_repository.list()),
             "inference": sum(run["status"] in {"queued", "running"} for run in inference_repository.list()),
+            "evaluation": sum(run["status"] in {"queued", "running"} for run in evaluation_repository.list()),
             "background_jobs": sum(job.status in {"pending", "running"} for job in job_tracker.list_jobs()),
             "heavy_operation": heavy_operation_guard.active_operation,
         }
@@ -2561,6 +2620,16 @@ def create_app(
         # 先解析设备再落库：没有 GPU 时 PT 请求直接 409，不留下一条失败的推理记录
         device = "cpu" if req.runtime == "onnx" else _pt_inference_device()
 
+        confidence = req.confidence
+        if confidence is None:
+            recommendation = _latest_threshold_evaluation(evaluation_repository, model.id) if model is not None else None
+            if recommendation is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="该模型还没有可用的阈值推荐结果；请先在“模型评估”里跑一次阈值推荐，或直接传入具体置信度。",
+                )
+            confidence = float(recommendation["result"]["best"]["threshold"])
+
         run_id = f"inference-{uuid.uuid4().hex}"
         inference_repository.create(
             run_id=run_id,
@@ -2569,7 +2638,7 @@ def create_app(
             mode=req.mode,
             runtime=req.runtime,
             sources=[str(source) for source in sources],
-            confidence=req.confidence,
+            confidence=confidence,
         )
         payload = {
             "model_version_id": model.id if model is not None else None,
@@ -2579,7 +2648,7 @@ def create_app(
             "runtime": req.runtime,
             "mode": req.mode,
             "sources": [str(source) for source in sources],
-            "confidence": req.confidence,
+            "confidence": confidence,
             "device": device,
         }
         release_warm_models()
@@ -2768,6 +2837,325 @@ def create_app(
             raise HTTPException(status_code=404, detail="inference run not found") from exc
         except ActiveInferenceRunDeletion as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # -- evaluations (threshold recommendation + false-alarm test) ----------
+    def threshold_manifest(model, *, split: str, max_images: int | None) -> dict:
+        artifacts = model.artifacts or {}
+        onnx = artifacts.get("onnx") if isinstance(artifacts.get("onnx"), dict) else {}
+        onnx_path = onnx.get("path")
+        if not onnx_path or not Path(onnx_path).is_file():
+            raise HTTPException(
+                status_code=409,
+                detail="该模型还没有可用的 ONNX 制品；请先运行发布门禁（导出 ONNX），阈值推荐必须走生产推理路径。",
+            )
+        with session_scope(registry) as session:
+            release = session.get(DatasetRelease, model.spec.dataset_release_id)
+            task = session.get(Task, release.task_id) if release is not None else None
+        if release is None or task is None:
+            raise HTTPException(status_code=409, detail="模型关联的数据集版本或任务不存在")
+        task_classes, _ = decode_task_classes(task.classes_json)
+        release_dir = (root / release.release_path).resolve()
+        try:
+            release_dir.relative_to(root.resolve())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail="数据集版本目录不在存储根目录内") from exc
+        split_dir = release_dir / split / "images"
+        if not split_dir.is_dir():
+            split_dir = release_dir / split
+        if not split_dir.is_dir():
+            raise HTTPException(status_code=409, detail=f"数据集版本没有 {split} 划分目录：{split_dir}")
+        if split_dir.name == "images":
+            labels_dir = split_dir.parent / "labels"
+        else:
+            labels_dir = release_dir / split / "labels"
+        if not labels_dir.is_dir():
+            raise HTTPException(status_code=409, detail=f"数据集版本缺少 {split} 标签目录：{labels_dir}")
+        return {
+            "kind": "threshold",
+            "model_version_id": model.id,
+            "artifact_path": str(Path(onnx_path).resolve()),
+            "task_type": model.spec.task_type,
+            "split": split,
+            "split_dir": str(split_dir),
+            "labels_dir": str(labels_dir),
+            "model_classes": list(model.spec.selected_classes),
+            "task_classes": list(task_classes),
+            "class_aliases": dict(model.spec.class_aliases or {}),
+            "iou": 0.5,
+            "conf_floor": 0.01,
+            "max_images": max_images,
+        }
+
+    def false_alarm_manifest(run: dict, req: EvaluationRunCreateRequest) -> dict:
+        if run["mode"] != "video":
+            raise HTTPException(status_code=422, detail="误报测试只支持视频推理记录")
+        if run["status"] != "completed" or not run["result_path"]:
+            raise HTTPException(status_code=409, detail="该推理记录尚未完成，没有可分析的逐帧结果")
+        video_path = Path(run["sources"][0]) if run["sources"] else None
+        if video_path is None or not video_path.is_file():
+            raise HTTPException(status_code=409, detail="推理源视频已不存在，无法回读误报帧")
+        return {
+            "kind": "false_alarm",
+            "source_run_id": run["id"],
+            "source_result_path": str(Path(run["result_path"]).resolve()),
+            "video_path": str(video_path.resolve()),
+            "confidence": req.confidence,
+            "consecutive": req.consecutive,
+            "cooldown_seconds": req.cooldown_seconds,
+            "alarm_frame_limit": req.alarm_frame_limit,
+            "save_frame_limit": req.save_frame_limit,
+        }
+
+    @app.post("/api/evaluations", response_model=EvaluationRunResponse, status_code=201)
+    def create_evaluation(req: EvaluationRunCreateRequest) -> EvaluationRunResponse:
+        if any(run["status"] in {"queued", "running"} for run in evaluation_repository.list()):
+            raise HTTPException(status_code=409, detail="another evaluation is active")
+        require_compute_idle()
+        if req.kind == "threshold":
+            try:
+                model = model_repository.get_required(req.model_version_id or "")
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="model version not found") from exc
+            if model.status == "archived":
+                raise HTTPException(status_code=409, detail="archived models cannot be evaluated")
+            manifest = threshold_manifest(model, split=req.split, max_images=req.max_images)
+            config = {"split": req.split, "max_images": req.max_images, "iou": 0.5, "conf_floor": 0.01}
+            model_version_id, inference_run_id = model.id, None
+            dataset_release_id = model.spec.dataset_release_id
+        else:
+            try:
+                source_run = inference_repository.get_required(req.inference_run_id or "")
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="inference run not found") from exc
+            manifest = false_alarm_manifest(source_run, req)
+            config = {
+                "confidence": req.confidence,
+                "consecutive": req.consecutive,
+                "cooldown_seconds": req.cooldown_seconds,
+                "alarm_frame_limit": req.alarm_frame_limit,
+                "save_frame_limit": req.save_frame_limit,
+            }
+            model_version_id, inference_run_id = None, source_run["id"]
+            dataset_release_id = None
+
+        run_id = f"evaluation-{uuid.uuid4().hex}"
+        evaluation_repository.create(
+            run_id=run_id,
+            kind=req.kind,
+            config=config,
+            model_version_id=model_version_id,
+            inference_run_id=inference_run_id,
+            dataset_release_id=dataset_release_id,
+        )
+        release_warm_models()
+        try:
+            started = local_evaluation_executor.start(run_id, manifest)
+        except ActiveHeavyOperationError as exc:
+            evaluation_repository.update(run_id, "failed", progress=100, message=str(exc))
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except EvaluationExecutionError as exc:
+            failed = evaluation_repository.update(run_id, "failed", progress=100, message=str(exc))
+            return _evaluation_response(failed)
+        except Exception as exc:
+            evaluation_repository.update(run_id, "failed", progress=100, message=f"runner failed to start: {exc}")
+            raise HTTPException(status_code=500, detail="evaluation runner failed to start") from exc
+        return _evaluation_response(started)
+
+    @app.get("/api/evaluations", response_model=list[EvaluationRunResponse])
+    def list_evaluations(
+        kind: str | None = None,
+        status: str | None = None,
+        model_version_id: str | None = None,
+        inference_run_id: str | None = None,
+        include_results: bool = Query(default=True),
+        limit: int | None = Query(default=50, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[EvaluationRunResponse]:
+        return [
+            _evaluation_response(run, include_result=include_results)
+            for run in evaluation_repository.list(
+                kind=kind,
+                status=status,
+                model_version_id=model_version_id,
+                inference_run_id=inference_run_id,
+                limit=limit,
+                offset=offset,
+            )
+        ]
+
+    @app.get("/api/evaluations/{run_id}", response_model=EvaluationRunResponse)
+    def evaluation_run(run_id: str) -> EvaluationRunResponse:
+        try:
+            return _evaluation_response(evaluation_repository.get_required(run_id))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="evaluation run not found") from exc
+
+    @app.post("/api/evaluations/{run_id}/refresh", response_model=EvaluationRunResponse)
+    def refresh_evaluation_run(run_id: str) -> EvaluationRunResponse:
+        try:
+            run = (
+                local_evaluation_executor.refresh(run_id)
+                if hasattr(local_evaluation_executor, "refresh")
+                else evaluation_repository.get_required(run_id)
+            )
+            return _evaluation_response(run)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="evaluation run not found") from exc
+
+    @app.post("/api/evaluations/{run_id}/cancel", response_model=EvaluationRunResponse)
+    def cancel_evaluation_run(run_id: str) -> EvaluationRunResponse:
+        try:
+            if hasattr(local_evaluation_executor, "cancel"):
+                return _evaluation_response(local_evaluation_executor.cancel(run_id))
+            return _evaluation_response(evaluation_repository.update(run_id, "cancelled", progress=0, message="Cancellation requested"))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="evaluation run not found") from exc
+        except ProcessOwnershipError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.delete("/api/evaluations/{run_id}", status_code=204, dependencies=[Depends(require_operator)])
+    def delete_evaluation_run(run_id: str, delete_artifacts: bool = False) -> Response:
+        try:
+            run = evaluation_repository.get_required(run_id)
+            output_directory = Path(run["output_directory"]).resolve() if delete_artifacts and run.get("output_directory") else None
+            if output_directory is not None:
+                try:
+                    output_directory.relative_to(root.resolve())
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail="evaluation outputs are outside storage root") from exc
+            evaluation_repository.delete(run_id)
+            if output_directory is not None and output_directory.is_dir():
+                shutil.rmtree(output_directory)
+            return Response(status_code=204)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="evaluation run not found") from exc
+        except ActiveEvaluationRunDeletion as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/evaluations/{run_id}/negative-samples", response_model=NegativeSampleResponse, status_code=201)
+    def create_negative_samples(run_id: str, req: NegativeSampleRequest) -> NegativeSampleResponse:
+        try:
+            evaluation = evaluation_repository.get_required(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="evaluation run not found") from exc
+        if evaluation["kind"] != "false_alarm":
+            raise HTTPException(status_code=409, detail="只有误报测试产生的误报帧可以转为负样本")
+        if evaluation["status"] != "completed" or not evaluation.get("result_path"):
+            raise HTTPException(status_code=409, detail="误报测试尚未完成")
+        try:
+            payload = json.loads(Path(evaluation["result_path"]).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=409, detail="误报测试结果无法读取") from exc
+        result = payload.get("result", payload) if isinstance(payload, dict) else None
+        if not isinstance(result, dict):
+            raise HTTPException(status_code=409, detail="误报测试结果格式不正确")
+        output_root = Path(evaluation["output_directory"]).resolve() if evaluation.get("output_directory") else None
+        if output_root is None:
+            raise HTTPException(status_code=409, detail="误报测试没有输出目录")
+        wanted = set(req.frame_indices) if req.frame_indices else None
+        saved_frames = []
+        for frame in result.get("alarm_frames") or []:
+            image_path = frame.get("image_path")
+            if not image_path:
+                continue
+            if wanted is not None and int(frame.get("frame_index", -1)) not in wanted:
+                continue
+            path = Path(image_path).resolve()
+            try:
+                path.relative_to(output_root)
+            except ValueError:
+                continue
+            if path.is_file():
+                saved_frames.append({"frame_index": int(frame.get("frame_index", -1)), "path": path})
+        saved_frames = saved_frames[:200]
+        if not saved_frames:
+            raise HTTPException(status_code=409, detail="这次误报测试没有保存可用的误报帧（可能没有报警，或保存上限为 0）")
+
+        with session_scope(registry) as session:
+            if session.get(Task, req.task_id) is None:
+                raise HTTPException(status_code=404, detail="task not found")
+
+        batch_id = f"alarm-{uuid.uuid4().hex[:12]}"
+        collection_id = f"image-import-{batch_id}"
+        batch_directory = root / "frame-batches" / req.task_id / batch_id
+        selected_directory = batch_directory / "selected"
+        selected_directory.mkdir(parents=True, exist_ok=False)
+        imported: list[dict] = []
+        assets: list[VideoAsset] = []
+        frames: list[FrameAsset] = []
+        try:
+            for index, frame in enumerate(saved_frames):
+                content = frame["path"].read_bytes()
+                stored_name = f"{index:05d}-frame-{frame['frame_index']:08d}.jpg"
+                stored_path = selected_directory / stored_name
+                stored_path.write_bytes(content)
+                relative_path = stored_path.relative_to(root).as_posix()
+                sha = hashlib.sha256(content).hexdigest()
+                video_id = f"image-source-{uuid.uuid4().hex}"
+                frame_id = f"frame-{uuid.uuid4().hex}"
+                assets.append(VideoAsset(id=video_id, collection_id=collection_id, original_name=stored_name, stored_path=relative_path, sha256=sha, size_bytes=len(content)))
+                frames.append(FrameAsset(
+                    id=frame_id, batch_id=batch_id, video_id=video_id, stored_path=relative_path,
+                    sha256=sha, timestamp_ms=0, frame_index=index, status="selected",
+                    storage_key=relative_path, size_bytes=len(content),
+                ))
+                imported.append({"id": frame_id, "frame_index": frame["frame_index"], "stored_path": relative_path})
+            manifest_path = batch_directory / "manifest.json"
+            manifest_path.write_text(json.dumps({
+                "task_id": req.task_id,
+                "batch_id": batch_id,
+                "source": "false-alarm-negatives",
+                "evaluation_id": run_id,
+                "frames": imported,
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            # One table per transaction: without ORM relationships SQLAlchemy
+            # does not order inserts across mappers, so a single flush can put
+            # frame_assets before frame_batches and trip the foreign key.
+            with session_scope(registry) as session:
+                session.add(VideoCollection(id=collection_id, task_id=req.task_id))
+            with session_scope(registry) as session:
+                session.add(FrameBatch(id=batch_id, collection_id=collection_id, manifest_path=manifest_path.relative_to(root).as_posix()))
+                session.add_all(assets)
+            with session_scope(registry) as session:
+                session.add_all(frames)
+        except Exception:
+            shutil.rmtree(batch_directory, ignore_errors=True)
+            raise
+        annotation_synced = True
+        try:
+            annotation_repository.sync_selected_frames(req.task_id)
+        except Exception:  # noqa: BLE001 - the batch is still valid without auto-sync
+            annotation_synced = False
+        return NegativeSampleResponse(
+            evaluation_id=run_id,
+            batch_id=batch_id,
+            collection_id=collection_id,
+            imported_count=len(frames),
+            frame_ids=[frame.id for frame in frames],
+            annotation_synced=annotation_synced,
+        )
+
+    @app.get("/api/model-versions/{model_id}/threshold-recommendation", response_model=ThresholdRecommendationResponse)
+    def model_threshold_recommendation(model_id: str) -> ThresholdRecommendationResponse:
+        try:
+            model_repository.get_required(model_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="model version not found") from exc
+        found = _latest_threshold_evaluation(evaluation_repository, model_id)
+        if found is None:
+            return ThresholdRecommendationResponse(
+                available=False,
+                reason="还没有完成的阈值推荐；请先在模型评估页运行一次。",
+            )
+        run, result = found["run"], found["result"]
+        return ThresholdRecommendationResponse(
+            available=True,
+            evaluation_id=run["id"],
+            split=result.get("split"),
+            best=result.get("best"),
+            per_class=result.get("per_class") or [],
+            generated_at=run.get("finished_at"),
+        )
 
     @app.get("/api/artifacts")
     def artifact(path: str) -> FileResponse:

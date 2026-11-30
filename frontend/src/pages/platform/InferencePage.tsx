@@ -4,7 +4,7 @@ import type { ColumnsType } from 'antd/es/table'
 import { FileImage, Images, Plus, Play, RefreshCw, Square, Trash2, Upload, Video } from 'lucide-react'
 
 import { api } from '../../api'
-import type { ImportedModelApiResponse, InferenceRunApiResponse } from '../../api'
+import type { ImportedModelApiResponse, InferenceRunApiResponse, ThresholdRecommendationApiResponse } from '../../api'
 import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { platformRepository } from '../../platform/repository'
@@ -59,9 +59,11 @@ export default function InferencePage() {
   const [sourceFiles, setSourceFiles] = useState<File[]>([])
   const [uploadProgress, setUploadProgress] = useState(0)
   const [showStructuredMasks, setShowStructuredMasks] = useState(false)
+  const [recommendation, setRecommendation] = useState<ThresholdRecommendationApiResponse | null>(null)
   const [form] = Form.useForm()
   const [importForm] = Form.useForm()
   const confidence = Form.useWatch('confidence', form) ?? 0.25
+  const modelId = Form.useWatch('modelId', form) as string | undefined
   const models = allModels.filter((model) => model.task === task && (sourceKind === 'published' ? model.status === 'published' : ['candidate', 'blocked'].includes(model.status)))
   const imported = importedModels.filter((model) => model.task_type === task)
   // 模型清单只请求一次：已发布模型从同一份结果里筛，不再重复打 /model-versions。
@@ -116,6 +118,16 @@ export default function InferencePage() {
       .finally(() => { if (!cancelled) setHistoryLoading(false) })
     return () => { cancelled = true }
   }, [historyPage, historyStatus, historyMode, historyReloadKey])
+
+  // 阈值推荐只对已登记的模型版本有效；导入的测试模型没有验证集，不查。
+  useEffect(() => {
+    if (!modelId || sourceKind === 'imported') { setRecommendation(null); return }
+    let cancelled = false
+    api.getThresholdRecommendation(modelId)
+      .then((data) => { if (!cancelled) setRecommendation(data) })
+      .catch(() => { if (!cancelled) setRecommendation(null) })
+    return () => { cancelled = true }
+  }, [modelId, sourceKind])
 
   const reloadHistory = useCallback(() => setHistoryReloadKey((key) => key + 1), [])
 
@@ -416,6 +428,12 @@ export default function InferencePage() {
             <Form.Item name="runtime" label="推理制品" rules={[{ required: true }]}><Segmented block options={[{ label: 'PyTorch / CUDA', value: 'pt' }, { label: 'ONNX / CPU', value: 'onnx' }]} /></Form.Item>
             <div className="inference-confidence-heading"><div><strong>置信度阈值</strong><span>低阈值偏召回，高阈值偏精确</span></div><output className="inference-confidence-value">{Number(confidence).toFixed(2)}</output></div>
             <Form.Item name="confidence"><Slider min={0.05} max={0.95} step={0.05} marks={{ 0.05: '低', 0.5: '平衡', 0.95: '高' }} /></Form.Item>
+            {recommendation?.available && recommendation.best
+              ? <div className="inference-threshold-hint">
+                  <span>验证集推荐 {recommendation.best.threshold.toFixed(2)}（F1 {recommendation.best.f1.toFixed(3)}）</span>
+                  <Button size="small" type="link" onClick={() => form.setFieldValue('confidence', recommendation.best!.threshold)}>用推荐值</Button>
+                </div>
+              : <div className="inference-threshold-hint is-muted"><span>还没有该模型的阈值推荐，默认 0.25 没有数据依据。</span></div>}
           </section>
 
           <section className="inference-control-section">

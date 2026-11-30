@@ -282,6 +282,33 @@ class InferenceRunRecord(Base, TimestampMixin):
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now, nullable=False)
 
 
+class EvaluationRunRecord(Base, TimestampMixin):
+    """A threshold-recommendation or false-alarm analysis job.
+
+    Kept as plain string references instead of foreign keys: an evaluation is
+    evidence produced at a point in time, and deleting the model or the source
+    inference run must not invalidate or block that evidence.
+    """
+
+    __tablename__ = "evaluation_runs"
+
+    id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    model_version_id: Mapped[str | None] = mapped_column(String(160), index=True)
+    inference_run_id: Mapped[str | None] = mapped_column(String(160), index=True)
+    dataset_release_id: Mapped[str | None] = mapped_column(String(160))
+    config_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    progress: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    run_directory: Mapped[str | None] = mapped_column(Text)
+    output_directory: Mapped[str | None] = mapped_column(Text)
+    result_path: Mapped[str | None] = mapped_column(Text)
+    pid: Mapped[int | None] = mapped_column(Integer)
+    finished_at: Mapped[datetime | None]
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now, nullable=False)
+
+
 class BackgroundJobRecord(Base, TimestampMixin):
     __tablename__ = "background_jobs"
 

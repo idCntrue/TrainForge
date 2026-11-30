@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
 import type { MenuProps } from 'antd'
-import { BookOpen, Bot, Box, Boxes, Database, FlaskConical, FolderArchive, Gauge, PencilRuler, ScanSearch, Server, Upload, Users } from 'lucide-react'
+import { BookOpen, Bot, Box, Boxes, ClipboardCheck, Database, FlaskConical, FolderArchive, Gauge, PencilRuler, ScanSearch, Server, Upload, Users } from 'lucide-react'
 
-export type ViewKey = 'dashboard' | 'tasks' | 'videos' | 'review' | 'annotation' | 'datasets' | 'training' | 'models' | 'inference' | 'ai' | 'help' | 'system' | 'users'
+export type ViewKey = 'dashboard' | 'tasks' | 'videos' | 'review' | 'annotation' | 'datasets' | 'training' | 'models' | 'evaluation' | 'inference' | 'ai' | 'help' | 'system' | 'users'
 
-const viewKeys: ViewKey[] = ['dashboard', 'tasks', 'videos', 'review', 'annotation', 'datasets', 'training', 'models', 'inference', 'ai', 'help', 'system', 'users']
+const viewKeys: ViewKey[] = ['dashboard', 'tasks', 'videos', 'review', 'annotation', 'datasets', 'training', 'models', 'evaluation', 'inference', 'ai', 'help', 'system', 'users']
 
 export function pathForView(view: ViewKey): string {
   return `/${view}`
@@ -30,6 +30,7 @@ export const navigationLabels: Record<ViewKey, string> = {
   datasets: '数据集版本',
   training: '训练运行',
   models: '模型中心',
+  evaluation: '模型评估',
   inference: '推理工作台',
   ai: 'AI 接入',
   help: '帮助中心',
@@ -59,6 +60,7 @@ export const navigationGroups = [
     items: [
       item('training', <FlaskConical size={18} />),
       item('models', <Box size={18} />),
+      item('evaluation', <ClipboardCheck size={18} />),
       item('inference', <ScanSearch size={18} />),
     ],
   },

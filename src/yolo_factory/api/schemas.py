@@ -588,7 +588,10 @@ class InferenceRunCreateRequest(BaseModel):
     mode: str
     runtime: str
     sources: list[str] = Field(min_length=1)
-    confidence: float = Field(ge=0.0, le=1.0)
+    # ``null`` means "use the latest completed threshold recommendation for
+    # this model".  The API resolves and records the concrete number so the run
+    # remains reproducible after a newer recommendation appears.
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def validate_model_source(self) -> "InferenceRunCreateRequest":
@@ -614,6 +617,76 @@ class InferenceRunResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None
+
+
+class EvaluationRunCreateRequest(BaseModel):
+    kind: Literal["threshold", "false_alarm"]
+    model_version_id: str | None = Field(default=None, min_length=1, max_length=160)
+    inference_run_id: str | None = Field(default=None, min_length=1, max_length=160)
+    split: Literal["val", "test"] = "val"
+    max_images: int | None = Field(default=None, ge=1, le=5000)
+    confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    consecutive: int = Field(default=3, ge=1, le=100)
+    cooldown_seconds: float = Field(default=30.0, ge=0.0, le=3600.0)
+    alarm_frame_limit: int = Field(default=200, ge=1, le=1000)
+    save_frame_limit: int = Field(default=60, ge=0, le=200)
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "EvaluationRunCreateRequest":
+        if self.kind == "threshold":
+            if not self.model_version_id:
+                raise ValueError("threshold evaluation requires model_version_id")
+            if self.inference_run_id:
+                raise ValueError("threshold evaluation does not take an inference_run_id")
+        else:
+            if not self.inference_run_id:
+                raise ValueError("false_alarm evaluation requires inference_run_id")
+            if self.model_version_id:
+                raise ValueError("false_alarm evaluation does not take a model_version_id")
+        return self
+
+
+class EvaluationRunResponse(BaseModel):
+    id: str
+    kind: str
+    model_version_id: str | None
+    inference_run_id: str | None
+    dataset_release_id: str | None
+    config: dict[str, Any]
+    status: str
+    progress: float
+    message: str
+    run_directory: str | None
+    output_directory: str | None
+    result_path: str | None
+    result: dict[str, Any] | None = None
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+
+
+class NegativeSampleRequest(BaseModel):
+    task_id: str = Field(min_length=1, max_length=160)
+    frame_indices: list[int] | None = Field(default=None, max_length=200)
+
+
+class NegativeSampleResponse(BaseModel):
+    evaluation_id: str
+    batch_id: str
+    collection_id: str
+    imported_count: int
+    frame_ids: list[str]
+    annotation_synced: bool
+
+
+class ThresholdRecommendationResponse(BaseModel):
+    available: bool
+    evaluation_id: str | None = None
+    split: str | None = None
+    best: dict[str, Any] | None = None
+    per_class: list[dict[str, Any]] = []
+    generated_at: datetime | None = None
+    reason: str | None = None
 
 
 class AnnotationSyncRequest(BaseModel):

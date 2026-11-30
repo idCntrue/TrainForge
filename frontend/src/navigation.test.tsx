@@ -11,7 +11,7 @@ describe('navigation information architecture', () => {
     ])
     expect(navigationGroups.flatMap((group) => group.items.map((item) => item.key))).toEqual([
       'tasks', 'videos', 'review', 'annotation', 'datasets',
-      'training', 'models', 'inference',
+      'training', 'models', 'evaluation', 'inference',
       'ai', 'system',
     ])
   })

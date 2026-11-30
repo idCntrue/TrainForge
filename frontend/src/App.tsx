@@ -103,6 +103,7 @@ const { Header, Content } = Layout
 const PlatformDashboardPage = lazy(() => import('./pages/platform/DashboardPage'))
 const TrainingPage = lazy(() => import('./pages/platform/TrainingPage'))
 const ModelsPage = lazy(() => import('./pages/platform/ModelsPage'))
+const EvaluationPage = lazy(() => import('./pages/platform/EvaluationPage'))
 const InferencePage = lazy(() => import('./pages/platform/InferencePage'))
 const AiConnectionsPage = lazy(() => import('./pages/platform/AiConnectionsPage'))
 const AnnotationPage = lazy(() => import('./pages/annotation/AnnotationPage'))
@@ -485,6 +486,7 @@ function View(props: {
   if (props.view === 'dashboard') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><PlatformDashboardPage onNavigate={props.onNavigate} initialData={props.overview ? dashboardDataFromOverview(props.overview) : undefined} /></Suspense>
   if (props.view === 'training') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><TrainingPage /></Suspense>
   if (props.view === 'models') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><ModelsPage /></Suspense>
+  if (props.view === 'evaluation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><EvaluationPage /></Suspense>
   if (props.view === 'inference') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><InferencePage /></Suspense>
   if (props.view === 'annotation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><AnnotationPage tasks={props.tasks} onNavigate={props.onNavigate} refreshDashboard={props.refreshDashboard} /></Suspense>
   if (props.view === 'ai') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><AiConnectionsPage /></Suspense>

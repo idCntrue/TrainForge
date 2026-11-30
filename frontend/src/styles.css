@@ -291,6 +291,9 @@ button, input { font: inherit; }
 .inference-confidence-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .inference-confidence-heading > div { display: flex; flex-direction: column; gap: 2px; }
 .inference-confidence-value { min-width: 48px; padding: 4px 8px; border-radius: 4px; background: #e7f1ed; color: #126e5b; font-size: 13px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.inference-threshold-hint { margin: -8px 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #126e5b; font-size: 12px; }
+.inference-threshold-hint.is-muted { color: #74817d; }
+.inference-threshold-hint .ant-btn { padding: 0 4px; height: auto; font-size: 12px; }
 .inference-submit-bar { padding-top: 4px; }
 .inference-submit-bar .ant-btn { min-height: 44px; }
 .inference-import-modal .ant-upload-list { margin-top: 8px; }
@@ -1364,3 +1367,21 @@ button, input { font: inherit; }
 .ai-review-finding em { flex: none; color: #8a958f; font-style: normal; font-size: 11px; }
 .ai-review-empty,
 .ai-review-dropped { margin: 10px 0 0; color: #7b8884; font-size: 11px; }
+
+/* 模型评估：阈值推荐与误报测试 */
+.evaluation-grid { display: grid; grid-template-columns: minmax(360px, 420px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.evaluation-result-stack { display: flex; flex-direction: column; gap: 16px; }
+.evaluation-best { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; padding: 14px 16px; border: 1px solid #e3e8e6; border-radius: 6px; background: #fafcfb; }
+.evaluation-best .ant-statistic-title { font-size: 12px; color: #74817d; }
+.evaluation-best .ant-statistic-content { font-size: 22px; color: #126e5b; font-variant-numeric: tabular-nums; }
+.evaluation-frame-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.evaluation-frame { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid #d8dfdc; border-radius: 6px; background: #fff; cursor: pointer; }
+.evaluation-frame.is-selected { border-color: #126e5b; box-shadow: 0 0 0 2px rgba(18,110,91,.16); }
+.evaluation-frame img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 4px; background: #eef2f0; }
+.evaluation-frame-placeholder { display: grid; place-items: center; aspect-ratio: 16 / 9; border-radius: 4px; background: #eef2f0; color: #7b8884; font-size: 12px; }
+.evaluation-frame-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: #3c4a45; }
+.evaluation-frame-meta small { color: #7b8884; font-size: 11px; }
+
+@media (max-width: 1100px) {
+  .evaluation-grid { grid-template-columns: 1fr; }
+}

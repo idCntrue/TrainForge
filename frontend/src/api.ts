@@ -933,6 +933,115 @@ export interface CreateInferenceRunApiRequest {
   confidence: number
 }
 
+/** 置信度曲线上的一个点：阈值 t 下保留 conf >= t 的预测后的 P/R/F1。 */
+export interface ThresholdPoint {
+  threshold: number
+  precision: number
+  recall: number
+  f1: number
+  true_positive?: number
+  false_positive?: number
+  false_negative?: number
+}
+
+export interface ThresholdPerClass {
+  class_id: number
+  class_name: string
+  support: number
+  best: ThresholdPoint | null
+}
+
+export interface ThresholdResult {
+  kind: 'threshold'
+  split?: string
+  class_names?: string[]
+  sample_count: number
+  prediction_count?: number
+  ground_truth_count?: number
+  curve: ThresholdPoint[]
+  best: ThresholdPoint | null
+  per_class: ThresholdPerClass[]
+}
+
+export interface FalseAlarmFrame {
+  frame_index: number
+  timestamp_ms: number
+  class_id: number
+  class_name: string
+  confidence: number
+  detection_count?: number
+  image_path?: string
+}
+
+export interface FalseAlarmPerClass {
+  class_id: number
+  class_name: string
+  alarms: number
+  frames_detected: number
+  detections: number
+}
+
+export interface FalseAlarmResult {
+  kind: 'false_alarm'
+  video: { fps: number; frame_count: number; duration_seconds: number }
+  totals: { alarms: number; alarms_per_hour: number | null; frames_with_detections: number }
+  per_class: FalseAlarmPerClass[]
+  alarm_frames: FalseAlarmFrame[]
+  alarm_frames_truncated?: boolean
+}
+
+/** `GET/POST /api/evaluations`：阈值推荐或误报测试的一次运行。 */
+export interface EvaluationRunApiResponse {
+  id: string
+  kind: 'threshold' | 'false_alarm'
+  model_version_id: string | null
+  inference_run_id: string | null
+  dataset_release_id: string | null
+  config: Record<string, unknown>
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+  progress: number
+  message: string
+  run_directory: string | null
+  output_directory: string | null
+  result_path: string | null
+  result: ThresholdResult | FalseAlarmResult | null
+  created_at: string
+  updated_at: string
+  finished_at: string | null
+}
+
+export interface CreateEvaluationRunApiRequest {
+  kind: 'threshold' | 'false_alarm'
+  model_version_id?: string
+  inference_run_id?: string
+  split?: 'val' | 'test'
+  max_images?: number
+  confidence?: number
+  consecutive?: number
+  cooldown_seconds?: number
+  alarm_frame_limit?: number
+  save_frame_limit?: number
+}
+
+export interface ThresholdRecommendationApiResponse {
+  available: boolean
+  evaluation_id?: string | null
+  split?: string | null
+  best?: ThresholdPoint | null
+  per_class?: ThresholdPerClass[]
+  generated_at?: string | null
+  reason?: string | null
+}
+
+export interface NegativeSampleApiResponse {
+  evaluation_id: string
+  batch_id: string
+  collection_id: string
+  imported_count: number
+  frame_ids: string[]
+  annotation_synced: boolean
+}
+
 export interface ImportedModelApiResponse {
   id: string
   name: string
@@ -1470,6 +1579,31 @@ export const api = {
   refreshInferenceRun: (id: string, signal?: AbortSignal) => postJson<InferenceRunApiResponse>(`/inference-runs/${id}/refresh`, {}, signal),
   cancelInferenceRun: (id: string) => postJson<InferenceRunApiResponse>(`/inference-runs/${id}/cancel`, {}),
   deleteInferenceRun: (id: string, deleteArtifacts = false) => deleteResource(`/inference-runs/${id}?delete_artifacts=${deleteArtifacts}`),
+  // 评估（阈值推荐 / 误报测试）：历史列表默认不内联结果，单条详情才带。
+  listEvaluations: (
+    params: { kind?: 'threshold' | 'false_alarm'; status?: string; model_version_id?: string; inference_run_id?: string; include_results?: boolean; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ) => {
+    const query = new URLSearchParams()
+    if (params.kind) query.set('kind', params.kind)
+    if (params.status) query.set('status', params.status)
+    if (params.model_version_id) query.set('model_version_id', params.model_version_id)
+    if (params.inference_run_id) query.set('inference_run_id', params.inference_run_id)
+    if (params.include_results === false) query.set('include_results', 'false')
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    if (params.offset !== undefined) query.set('offset', String(params.offset))
+    const suffix = query.toString()
+    return getJson<EvaluationRunApiResponse[]>(`/evaluations${suffix ? `?${suffix}` : ''}`, signal)
+  },
+  getEvaluation: (id: string) => getJson<EvaluationRunApiResponse>(`/evaluations/${encodeURIComponent(id)}`),
+  createEvaluation: (input: CreateEvaluationRunApiRequest) => postJson<EvaluationRunApiResponse>('/evaluations', input),
+  refreshEvaluation: (id: string, signal?: AbortSignal) => postJson<EvaluationRunApiResponse>(`/evaluations/${encodeURIComponent(id)}/refresh`, {}, signal),
+  cancelEvaluation: (id: string) => postJson<EvaluationRunApiResponse>(`/evaluations/${encodeURIComponent(id)}/cancel`, {}),
+  deleteEvaluation: (id: string, deleteArtifacts = false) => deleteResource(`/evaluations/${encodeURIComponent(id)}?delete_artifacts=${deleteArtifacts}`),
+  createNegativeSamples: (id: string, input: { task_id: string; frame_indices?: number[] }) =>
+    postJson<NegativeSampleApiResponse>(`/evaluations/${encodeURIComponent(id)}/negative-samples`, input),
+  getThresholdRecommendation: (modelId: string) =>
+    getJson<ThresholdRecommendationApiResponse>(`/model-versions/${encodeURIComponent(modelId)}/threshold-recommendation`),
   syncAnnotationImages: (taskId: string) => postJson<AnnotationSyncApiResponse>('/annotation-images/sync', { task_id: taskId }),
   listAnnotationImages: (taskId?: string, status?: AnnotationStatus, page = 1, pageSize = 30) => {
     const params = new URLSearchParams()
