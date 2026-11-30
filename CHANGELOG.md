@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 0.4.0 - 2026-11-30
 
 - Fix threshold evaluation comparing normalized YOLO labels with pixel-space detections. `parse_label_text` returns boxes in 0..1 while `OnnxDetector.detect` returns pixels clipped to the source image; the runner matched them as-is, so a real val run on the floor-slab model produced 205 predictions against 86 labels and zero true positives, and the API reported "no best threshold" while every unit test (both sides built in the same units) stayed green. `_scale_ground_truth` now converts labels with the image size before matching, and a regression test pins the normalized-vs-pixel mismatch together with its fix.
 

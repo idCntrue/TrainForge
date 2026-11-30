@@ -1,4 +1,4 @@
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # Release version surfaced to users (API metadata and per-version feedback boards).
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
