@@ -170,6 +170,18 @@ def test_docker_environment_documents_training_resource_limits() -> None:
     assert "client_max_body_size 20g;" in _text("docker/nginx.tls.conf")
 
 
+def test_delivery_report_route_is_framable_same_origin() -> None:
+    # The report page previews the document in a same-origin iframe. nginx's
+    # server-wide X-Frame-Options: DENY would block it, so this route needs a
+    # location that does not add that header; the API sends SAMEORIGIN itself.
+    # Sending both DENY and SAMEORIGIN makes browsers refuse the frame.
+    for name in ("docker/nginx.conf", "docker/nginx.tls.conf"):
+        nginx = _text(name)
+        assert "location ^~ /api/delivery-reports/document {" in nginx
+        location = nginx.split("location ^~ /api/delivery-reports/document {", 1)[1].split("}", 1)[0]
+        assert "X-Frame-Options" not in location
+
+
 def test_release_version_metadata_is_consistent() -> None:
     assert 'version = "0.4.1"' in _text("pyproject.toml")
     assert '"version": "0.4.1"' in _text("frontend/package.json")
