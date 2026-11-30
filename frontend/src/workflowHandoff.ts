@@ -25,10 +25,19 @@ export function annotationHandoffSearch(taskId: string): string {
   return '?' + new URLSearchParams({ task_id: taskId, sync: '1' }).toString()
 }
 
-export function parseAnnotationHandoff(search: string): { taskId: string | undefined; autoSync: boolean } {
+/** Deep link from an evaluation error straight to the frame to fix. */
+export function annotationFrameSearch(taskId: string, frameId: string): string {
+  return '?' + new URLSearchParams({ task_id: taskId, frame_id: frameId }).toString()
+}
+
+export function parseAnnotationHandoff(search: string): { taskId: string | undefined; autoSync: boolean; frameId: string | undefined } {
   const params = new URLSearchParams(search)
   const taskId = params.get('task_id') || undefined
-  return { taskId, autoSync: Boolean(taskId && params.get('sync') === '1') }
+  return {
+    taskId,
+    autoSync: Boolean(taskId && params.get('sync') === '1'),
+    frameId: params.get('frame_id') || undefined,
+  }
 }
 
 export async function saveAndHandoff(save: () => Promise<void>, navigate: () => void): Promise<void> {

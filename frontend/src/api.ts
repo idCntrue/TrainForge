@@ -427,6 +427,34 @@ export interface DatasetReleaseSummary {
   grouping_strategy: string | null
 }
 
+export interface DatasetComparisonSample {
+  image_name: string
+  frame_id: string | null
+  split: string
+  box_count: number
+  class_counts: Array<{ class_id: number; class_name: string; boxes: number }>
+  base_box_count?: number
+  target_box_count?: number
+  base_split?: string
+  target_split?: string
+}
+
+export interface DatasetReleaseComparison {
+  schema_version: number
+  base: { id: string; version: string; display_name: string; task_id: string; created_at: string | null; sample_count: number; split_counts: Record<string, number>; missing_labels: number }
+  target: { id: string; version: string; display_name: string; task_id: string; created_at: string | null; sample_count: number; split_counts: Record<string, number>; missing_labels: number }
+  summary: { added: number; removed: number; image_changed: number; label_changed: number; split_changed: number; unchanged: number }
+  split_summary: Array<{ split: string; base_images: number; target_images: number; added: number; removed: number }>
+  classes: Array<{ class_id: number; class_name: string; base_boxes: number; target_boxes: number; delta: number }>
+  class_names_changed: boolean
+  added: DatasetComparisonSample[]
+  removed: DatasetComparisonSample[]
+  image_changed: DatasetComparisonSample[]
+  label_changed: DatasetComparisonSample[]
+  split_changed: DatasetComparisonSample[]
+  truncated: Record<string, boolean>
+}
+
 export interface DatasetReconciliationFinding {
   key: string
   release_id: string | null
@@ -951,6 +979,17 @@ export interface ThresholdPerClass {
   best: ThresholdPoint | null
 }
 
+export interface ThresholdErrorSummary {
+  threshold: number
+  image_count: number
+  false_positive: number
+  false_negative: number
+  wrong_class: number
+  file: string
+  truncated: boolean
+  task_id?: string | null
+}
+
 export interface ThresholdResult {
   kind: 'threshold'
   split?: string
@@ -961,6 +1000,44 @@ export interface ThresholdResult {
   curve: ThresholdPoint[]
   best: ThresholdPoint | null
   per_class: ThresholdPerClass[]
+  task_id?: string | null
+  errors?: ThresholdErrorSummary
+}
+
+export interface EvaluationErrorBox {
+  class_id: number
+  class_name: string
+  confidence?: number
+  box: [number, number, number, number]
+  wrong_class_of?: string | null
+}
+
+export interface EvaluationErrorImage {
+  image_name: string
+  image_relpath: string
+  frame_id: string | null
+  /** False when the release outlived its frames; the API fills this in. */
+  frame_available?: boolean
+  width: number | null
+  height: number | null
+  true_positive: number
+  false_positive: number
+  false_negative: number
+  wrong_class: number
+  false_positives: EvaluationErrorBox[]
+  false_negatives: EvaluationErrorBox[]
+}
+
+export interface EvaluationErrorReport {
+  schema_version: number
+  evaluation_id: string | null
+  task_id: string | null
+  threshold: number
+  iou: number
+  class_names: string[]
+  counts: { error_images: number; false_positive: number; false_negative: number; wrong_class: number }
+  images: EvaluationErrorImage[]
+  truncated: boolean
 }
 
 export interface FalseAlarmFrame {
@@ -1034,6 +1111,50 @@ export interface ThresholdRecommendationApiResponse {
   default_confidence?: number
   generated_at?: string | null
   reason?: string | null
+}
+
+
+export interface DeliveryReportQuery {
+  release_id: string
+  training_run_id?: string | null
+  model_id?: string | null
+  evaluation_id?: string | null
+}
+
+export interface DeliveryReportCheck {
+  key: string
+  label: string
+  passed: boolean
+  note: string
+  action: string
+}
+
+export type DeliveryReportStatus = 'ready' | 'trial' | 'insufficient'
+
+export interface DeliveryReportSummary {
+  schema_version: number
+  report_id: string
+  generated_at: string
+  title: string
+  subtitle: string
+  filename: string
+  evidence_count: number
+  project: { task_id: string; task_name: string; task_type: string; classes: string[]; display_names: Record<string, string> }
+  selection: { release_id: string; training_run_id: string | null; model_id: string | null; evaluation_id: string | null }
+  verdict: { status: DeliveryReportStatus; headline: string; checks: DeliveryReportCheck[] }
+  warnings: string[]
+  dataset: { id: string; version: string; sample_count: number; split_images: Record<string, number> }
+  training: { run_id: string; name: string; status: string; best_epoch: number | null } | null
+  model: { model_id: string; name: string; version: string; status: string } | null
+  evaluation: { evaluation_id: string; split: string | null; best: ThresholdPoint | null } | null
+}
+
+function deliveryReportQueryString(query: DeliveryReportQuery): string {
+  const params = new URLSearchParams({ release_id: query.release_id })
+  if (query.training_run_id) params.set('training_run_id', query.training_run_id)
+  if (query.model_id) params.set('model_id', query.model_id)
+  if (query.evaluation_id) params.set('evaluation_id', query.evaluation_id)
+  return params.toString()
 }
 
 export interface NegativeSampleApiResponse {
@@ -1275,10 +1396,25 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return response.json() as Promise<T>
 }
 
+// RFC 5987: filename* carries the UTF-8 name (e.g. 交付报告-….zip); the plain
+// filename is only an ASCII fallback and would lose the Chinese title.
+export function filenameFromContentDisposition(disposition: string | null | undefined): string | undefined {
+  if (!disposition) return undefined
+  const utf8 = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8)
+    } catch {
+      // Malformed percent-encoding: fall back to the ASCII name below.
+    }
+  }
+  return disposition.match(/filename="([^"]+)"/)?.[1]
+}
+
 async function downloadBlob(path: string): Promise<{ blob: Blob; filename?: string }> {
   const response = await apiRequest(path)
   if (!response.ok) throw new Error(errorDetail(await response.text().catch(() => '')) || `API request failed: HTTP ${response.status}`)
-  const filename = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1]
+  const filename = filenameFromContentDisposition(response.headers.get('content-disposition'))
   return { blob: await response.blob(), filename }
 }
 
@@ -1486,6 +1622,9 @@ export const api = {
     getJson<VideoCollectionContents>(`/video-collections/${encodeURIComponent(id)}/contents?asset_page=${page}&asset_page_size=${pageSize}`),
   getFrameThumbnailUrl: (frameId: string) => `${API_BASE_URL}/frame-assets/${encodeURIComponent(frameId)}/thumbnail`,
   releases: () => getJson<DatasetReleaseSummary[]>('/dataset-releases'),
+  compareDatasetReleases: (baseId: string, targetId: string) => getJson<DatasetReleaseComparison>(
+    `/dataset-releases/compare?base_id=${encodeURIComponent(baseId)}&target_id=${encodeURIComponent(targetId)}`,
+  ),
   reconcileDatasetReleases: () => getJson<DatasetReconciliationFinding[]>('/dataset-releases/reconciliation'),
   registerReconciledDatasetRelease: (releasePath: string) => postJson<DatasetReleaseSummary>('/dataset-releases/reconciliation/register', { release_path: releasePath }),
   health: () => getJson<HealthStatus>('/health'),
@@ -1599,6 +1738,7 @@ export const api = {
     return getJson<EvaluationRunApiResponse[]>(`/evaluations${suffix ? `?${suffix}` : ''}`, signal)
   },
   getEvaluation: (id: string) => getJson<EvaluationRunApiResponse>(`/evaluations/${encodeURIComponent(id)}`),
+  getEvaluationErrors: (id: string) => getJson<EvaluationErrorReport>(`/evaluations/${encodeURIComponent(id)}/errors`),
   createEvaluation: (input: CreateEvaluationRunApiRequest) => postJson<EvaluationRunApiResponse>('/evaluations', input),
   refreshEvaluation: (id: string, signal?: AbortSignal) => postJson<EvaluationRunApiResponse>(`/evaluations/${encodeURIComponent(id)}/refresh`, {}, signal),
   cancelEvaluation: (id: string) => postJson<EvaluationRunApiResponse>(`/evaluations/${encodeURIComponent(id)}/cancel`, {}),
@@ -1607,6 +1747,12 @@ export const api = {
     postJson<NegativeSampleApiResponse>(`/evaluations/${encodeURIComponent(id)}/negative-samples`, input),
   getThresholdRecommendation: (modelId: string) =>
     getJson<ThresholdRecommendationApiResponse>(`/model-versions/${encodeURIComponent(modelId)}/threshold-recommendation`),
+  deliveryReportSummary: (query: DeliveryReportQuery, signal?: AbortSignal) =>
+    getJson<DeliveryReportSummary>(`/delivery-reports/summary?${deliveryReportQueryString(query)}`, signal),
+  deliveryReportDocumentUrl: (query: DeliveryReportQuery) =>
+    `${API_BASE_URL}/delivery-reports/document?${deliveryReportQueryString(query)}`,
+  downloadDeliveryReport: (query: DeliveryReportQuery) =>
+    downloadBlob(`/delivery-reports/package?${deliveryReportQueryString(query)}`),
   syncAnnotationImages: (taskId: string) => postJson<AnnotationSyncApiResponse>('/annotation-images/sync', { task_id: taskId }),
   listAnnotationImages: (taskId?: string, status?: AnnotationStatus, page = 1, pageSize = 30) => {
     const params = new URLSearchParams()

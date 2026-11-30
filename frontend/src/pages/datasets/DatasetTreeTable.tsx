@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Dropdown, Empty, Modal, Pagination, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs from 'dayjs'
-import { Database, Eye, MoreHorizontal, Trash2 } from 'lucide-react'
+import { Database, Eye, GitCompare, MoreHorizontal, Trash2 } from 'lucide-react'
 import { api, type DatasetReleaseSummary, type TaskSummary } from '../../api'
 import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
@@ -21,6 +21,7 @@ interface DatasetTreeTableProps {
   tasks?: TaskSummary[]
   refreshDashboard?: () => void
   onBrowse?: (release: DatasetReleaseSummary) => void
+  onCompare?: (release: DatasetReleaseSummary) => void
 }
 
 function statusColor(status: string): string {
@@ -42,7 +43,7 @@ function imageCountLabel(release: DatasetReleaseSummary): string {
 
 const PAGE_SIZE = 10
 
-export default function DatasetTreeTable({ data, tasks = [], refreshDashboard, onBrowse }: DatasetTreeTableProps) {
+export default function DatasetTreeTable({ data, tasks = [], refreshDashboard, onBrowse, onCompare }: DatasetTreeTableProps) {
   const isMobile = useMobileViewport()
   const [page, setPage] = useState(1)
   const groups = buildDatasetGroups(data)
@@ -99,7 +100,7 @@ export default function DatasetTreeTable({ data, tasks = [], refreshDashboard, o
             metadata={[['数据划分', formatReleaseSplit(release)], ['图片数', imageCountLabel(release)], ['发布时间', dayjs(release.created_at).format('YYYY-MM-DD')]]}
             metric={release.release_path}
             onClick={() => onBrowse?.(release)}
-            actions={<><Button size="small" icon={<Eye size={13} />} disabled={!onBrowse} onClick={() => onBrowse?.(release)}>查看图片</Button><Dropdown trigger={['click']} menu={{ items: [{ key: 'record', label: '删除版本记录', danger: true }, { key: 'artifacts', label: '删除版本和目录', danger: true }, { key: 'cascade', label: '级联删除全部下游', danger: true }], onClick: ({ key }) => deleteRelease(release, key as DeleteMode) }}><Button size="small" danger icon={<MoreHorizontal size={13} />}>删除与清理</Button></Dropdown></>}
+            actions={<><Button size="small" icon={<Eye size={13} />} disabled={!onBrowse} onClick={() => onBrowse?.(release)}>查看图片</Button><Button size="small" icon={<GitCompare size={13} />} disabled={!onCompare} onClick={() => onCompare?.(release)}>对比</Button><Dropdown trigger={['click']} menu={{ items: [{ key: 'record', label: '删除版本记录', danger: true }, { key: 'artifacts', label: '删除版本和目录', danger: true }, { key: 'cascade', label: '级联删除全部下游', danger: true }], onClick: ({ key }) => deleteRelease(release, key as DeleteMode) }}><Button size="small" danger icon={<MoreHorizontal size={13} />}>删除与清理</Button></Dropdown></>}
           />)}
         </div>
       </details>)}
@@ -183,6 +184,7 @@ export default function DatasetTreeTable({ data, tasks = [], refreshDashboard, o
         ? <Button size="small" icon={<Eye size={13} />} disabled={!onBrowse} onClick={() => onBrowse?.(row.group.latest)}>查看最新</Button>
         : <Space>
             {onBrowse && <Button size="small" icon={<Eye size={13} />} onClick={() => onBrowse(row.release)}>查看图片</Button>}
+            {onCompare && <Button size="small" icon={<GitCompare size={13} />} onClick={() => onCompare(row.release)}>对比</Button>}
             <Tooltip title="删除版本记录，保留数据文件"><Button danger size="small" icon={<Trash2 size={13} />} onClick={() => deleteRelease(row.release, 'record')} /></Tooltip>
             <Tooltip title="删除版本并清理发布目录"><Button danger size="small" icon={<Trash2 size={13} />} onClick={() => deleteRelease(row.release, 'artifacts')} /></Tooltip>
             <Tooltip title="删除该版本及其训练、模型、推理历史和全部产物"><Button danger size="small" type="primary" icon={<Trash2 size={13} />} onClick={() => deleteRelease(row.release, 'cascade')} /></Tooltip>

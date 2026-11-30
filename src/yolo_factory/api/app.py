@@ -14,7 +14,7 @@ from datetime import datetime
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from PIL import Image, ImageOps
 from sqlalchemy import delete, func, select
 
@@ -121,6 +121,7 @@ from yolo_factory.training.recovery import plan_safe_retry, resume_point
 from yolo_factory.training.presets import resolve_training_preset
 from yolo_factory.datasets.quality import analyze_dataset_quality
 from yolo_factory.datasets.reconciliation import DatasetReconciliationError, register_orphan_release, scan_dataset_releases
+from yolo_factory.datasets.release_diff import DatasetReleaseComparisonError, compare_dataset_releases
 from yolo_factory.models.domain import ModelVersionSpec
 from yolo_factory.models.executor import LocalModelGateExecutor, ModelGateCancelled, ModelGateError
 from yolo_factory.models.repository import DuplicateModelRegistration, InvalidModelTransition, ModelVersionRepository, PublishedModelDeletion, ReferencedModelDeletion
@@ -133,6 +134,14 @@ from yolo_factory.inference.executor import InferenceExecutionError, LocalInfere
 from yolo_factory.inference.repository import ActiveInferenceRunDeletion, InferenceRunRepository
 from yolo_factory.evaluation.executor import EvaluationExecutionError, LocalEvaluationExecutor
 from yolo_factory.evaluation.repository import ActiveEvaluationRunDeletion, EvaluationRunRepository
+from yolo_factory.reports import (
+    DeliveryReportError,
+    build_delivery_report,
+    build_report_package,
+    content_disposition,
+    render_report_html,
+    summarize_report,
+)
 from yolo_factory.common.defaults import DEFAULT_INFERENCE_CONFIDENCE
 from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard, LANE_IO
 from yolo_factory.common.path_safety import UnsafePathError, validate_path_component
@@ -1617,6 +1626,16 @@ def create_app(
             raise HTTPException(status_code=status_code, detail=detail) from exc
         return next(item for item in list_dataset_releases(registry, root) if item.id == release.id)
 
+    @app.get("/api/dataset-releases/compare")
+    def compare_dataset_release_versions(
+        base_id: str = Query(min_length=1, max_length=200),
+        target_id: str = Query(min_length=1, max_length=200),
+    ) -> dict:
+        try:
+            return compare_dataset_releases(registry, root, base_id=base_id, target_id=target_id)
+        except DatasetReleaseComparisonError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
     @app.get("/api/dataset-releases/{release_id}/quality")
     def dataset_release_quality(release_id: str) -> dict:
         with session_scope(registry) as session:
@@ -2879,6 +2898,9 @@ def create_app(
             "split": split,
             "split_dir": str(split_dir),
             "labels_dir": str(labels_dir),
+            "release_root": str(release_dir),
+            "split_index_file": str(release_dir / "split-index.json"),
+            "task_id": task.id,
             "model_classes": list(model.spec.selected_classes),
             "task_classes": list(task_classes),
             "class_aliases": dict(model.spec.class_aliases or {}),
@@ -2990,6 +3012,39 @@ def create_app(
             return _evaluation_response(evaluation_repository.get_required(run_id))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="evaluation run not found") from exc
+
+    @app.get("/api/evaluations/{run_id}/errors")
+    def evaluation_errors(run_id: str) -> dict:
+        try:
+            run = evaluation_repository.get_required(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="evaluation run not found") from exc
+        if run["kind"] != "threshold":
+            raise HTTPException(status_code=409, detail="只有阈值评估有逐图错例")
+        if run["status"] != "completed" or not run.get("output_directory"):
+            raise HTTPException(status_code=409, detail="阈值评估尚未完成")
+        path = Path(run["output_directory"]) / "threshold-errors.json"
+        if not path.is_file():
+            raise HTTPException(status_code=409, detail="这次评估没有逐图错例（旧版本结果），请重新运行阈值评估")
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=409, detail="错例文件无法读取") from exc
+        images = payload.get("images") or []
+        frame_ids = [image.get("frame_id") for image in images if image.get("frame_id")]
+        if frame_ids:
+            with session_scope(registry) as session:
+                existing = {
+                    row[0]
+                    for row in session.execute(select(FrameAsset.id).where(FrameAsset.id.in_(frame_ids)))
+                }
+            # A release can outlive the frames it was built from (cleanup,
+            # storage rebuild). Tell the UI which frames can still be opened so
+            # it does not offer a 去标注 button that leads to a 404.
+            for image in images:
+                if image.get("frame_id"):
+                    image["frame_available"] = image["frame_id"] in existing
+        return payload
 
     @app.post("/api/evaluations/{run_id}/refresh", response_model=EvaluationRunResponse)
     def refresh_evaluation_run(run_id: str) -> EvaluationRunResponse:
@@ -3165,6 +3220,74 @@ def create_app(
             per_class=result.get("per_class") or [],
             baseline=baseline,
             generated_at=run.get("finished_at"),
+        )
+
+    def _delivery_report(
+        release_id: str,
+        training_run_id: str | None,
+        model_id: str | None,
+        evaluation_id: str | None,
+    ) -> dict:
+        try:
+            return build_delivery_report(
+                registry,
+                root,
+                release_id=release_id,
+                training_run_id=training_run_id,
+                model_id=model_id,
+                evaluation_id=evaluation_id,
+            )
+        except DeliveryReportError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.get("/api/delivery-reports/summary")
+    def delivery_report_summary(
+        release_id: str = Query(min_length=1, max_length=200),
+        training_run_id: str | None = Query(default=None, max_length=200),
+        model_id: str | None = Query(default=None, max_length=200),
+        evaluation_id: str | None = Query(default=None, max_length=200),
+    ) -> dict:
+        report = _delivery_report(release_id, training_run_id, model_id, evaluation_id)
+        return summarize_report(report)
+
+    @app.get("/api/delivery-reports/document")
+    def delivery_report_document(
+        release_id: str = Query(min_length=1, max_length=200),
+        training_run_id: str | None = Query(default=None, max_length=200),
+        model_id: str | None = Query(default=None, max_length=200),
+        evaluation_id: str | None = Query(default=None, max_length=200),
+    ) -> HTMLResponse:
+        report = _delivery_report(release_id, training_run_id, model_id, evaluation_id)
+        # The report is same-origin content previewed in the builder page, so it
+        # opts out of the platform-wide ``X-Frame-Options: DENY`` (setdefault in
+        # AuthSecurityMiddleware keeps this explicit value).
+        return HTMLResponse(
+            render_report_html(report),
+            headers={
+                "X-Frame-Options": "SAMEORIGIN",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/delivery-reports/package")
+    def delivery_report_package(
+        release_id: str = Query(min_length=1, max_length=200),
+        training_run_id: str | None = Query(default=None, max_length=200),
+        model_id: str | None = Query(default=None, max_length=200),
+        evaluation_id: str | None = Query(default=None, max_length=200),
+    ) -> Response:
+        report = _delivery_report(release_id, training_run_id, model_id, evaluation_id)
+        try:
+            payload = build_report_package(report, root)
+        except DeliveryReportError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return Response(
+            content=payload,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": content_disposition(report["filename"]),
+                "Cache-Control": "no-store",
+            },
         )
 
     @app.get("/api/artifacts")

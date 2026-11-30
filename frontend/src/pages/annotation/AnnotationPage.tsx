@@ -41,6 +41,7 @@ type StatusFilter = AnnotationStatus | undefined
 
 export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: { tasks: TaskSummary[]; onNavigate: WorkflowNavigate; refreshDashboard: () => void }) {
   const [handoff] = useState(() => parseAnnotationHandoff(window.location.search))
+  const pendingFrameRef = useRef(handoff.frameId)
   const [taskId, setTaskId] = useState<string | undefined>(handoff.taskId)
   const [status, setStatus] = useState<StatusFilter>(handoff.autoSync ? 'pending' : undefined)
   const [autoSyncPending, setAutoSyncPending] = useState(handoff.autoSync)
@@ -123,17 +124,32 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
         setCurrent(preferredDetail)
         return
       }
-      const selectedFrameId = next.items.some((item) => item.frame_id === preferredFrameId)
-        ? preferredFrameId
-        : next.items[0]?.frame_id
+      // A handoff frame (evaluation error -> annotation) may sit on another
+      // page of the queue; open it anyway instead of silently selecting the
+      // first image of page 1.
+      const selectedFrameId = preferredFrameId || next.items[0]?.frame_id
       if (!selectedFrameId) {
         setCurrent(undefined)
         return
       }
-      const detail = await api.getAnnotationImage(selectedFrameId)
+      let detail
+      try {
+        detail = await api.getAnnotationImage(selectedFrameId)
+      } catch (reason) {
+        // The frame can be gone between the evaluation and the click
+        // (cleanup or storage rebuild). Fall back to the queue instead of
+        // leaving an empty canvas.
+        const fallback = next.items[0]?.frame_id
+        if (!preferredFrameId || !fallback) throw reason
+        detail = await api.getAnnotationImage(fallback)
+        message.warning('目标帧已不在标注队列，已显示当前队列第一张')
+      }
       if (requestId === queueRequestId.current) setCurrent(detail)
     } finally {
       if (requestId === queueRequestId.current) setQueueLoading(false)
+      // The newest load that tried the handoff frame owns the ref from now on;
+      // later filter/page loads should fall back to normal queue selection.
+      if (preferredFrameId && requestId === queueRequestId.current) pendingFrameRef.current = undefined
     }
   }
 
@@ -172,7 +188,11 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
     return () => { active = false }
   }, [taskId, autoSyncPending, synchronizeHandoff, tasks, handoff.taskId])
   useEffect(() => {
-    if (!autoSyncPending) void load(page).catch((reason) => message.error(reason.message))
+    if (autoSyncPending) return
+    // Keep the handoff frame until a load actually opens it: under
+    // StrictMode the effect runs twice, and clearing it up front made the
+    // second run select the first image of the queue instead of the target.
+    void load(page, pendingFrameRef.current).catch((reason) => message.error(reason.message))
   }, [taskId, status, page, autoSyncPending])
   useEffect(() => {
     dispatchInteraction({ type: 'image-change', classCount: current?.classes.length ?? 0, readonly: current?.status === 'reviewed' })

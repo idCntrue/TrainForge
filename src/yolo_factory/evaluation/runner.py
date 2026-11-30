@@ -18,10 +18,15 @@ from pathlib import Path
 
 import numpy as np
 
+from yolo_factory.evaluation.errors import image_errors
 from yolo_factory.evaluation.false_alarm import analyze_alarms, iter_result_items
 from yolo_factory.evaluation.thresholds import build_threshold_recommendation, parse_label_text
 
 IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".webp", ".tif", ".tiff"}
+# Enough for an operator to work through a bad split without turning the
+# evaluation payload into a second copy of the dataset.  Totals are counted
+# over every error image; only this many are listed.
+ERROR_IMAGE_LIMIT = 300
 
 
 def _emit(path: Path, status: str, progress: float, message: str) -> None:
@@ -51,6 +56,39 @@ def _image_files(directory: Path) -> list[Path]:
         path for path in directory.iterdir()
         if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
     )
+
+
+def _frame_id_map(split_index_file: str | None) -> dict[str, str]:
+    """Map release image names back to annotation frames for the error gallery.
+
+    Only the explicit ``split-index.json`` is read.  Legacy releases without it
+    cannot be mapped, and re-deriving hashes for them belongs to the release
+    tooling, not to every evaluation run.
+    """
+    if not split_index_file:
+        return {}
+    try:
+        payload = json.loads(Path(split_index_file).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    mapping: dict[str, str] = {}
+    for sample in payload.get("samples") or []:
+        if not isinstance(sample, dict):
+            continue
+        name = sample.get("image_name")
+        frame_id = sample.get("frame_id")
+        if name and frame_id and not str(frame_id).startswith("legacy:"):
+            mapping[str(name)] = str(frame_id)
+    return mapping
+
+
+def _relative_to(path: Path, root: Path | None) -> str:
+    if root is not None:
+        try:
+            return path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            pass
+    return path.name
 
 
 def _scale_ground_truth(ground_truth: list[dict], width: int, height: int) -> list[dict]:
@@ -98,6 +136,9 @@ def _run_threshold(manifest: dict, progress_path: Path, output_directory: Path) 
     if limit:
         images = images[: int(limit)]
 
+    frame_ids = _frame_id_map(manifest.get("split_index_file"))
+    release_root = Path(manifest["release_root"]).resolve() if manifest.get("release_root") else None
+
     _emit(progress_path, "running", 3, f"Loading ONNX model; {len(images)} image(s) to evaluate")
     engine = OnnxDetector(manifest["artifact_path"], conf=float(manifest.get("conf_floor", 0.01)))
     conf_floor = float(manifest.get("conf_floor", 0.01))
@@ -141,7 +182,15 @@ def _run_threshold(manifest: dict, progress_path: Path, output_directory: Path) 
             }
             for detection in detections
         ]
-        samples.append({"predictions": predictions, "ground_truth": ground_truth})
+        samples.append({
+            "predictions": predictions,
+            "ground_truth": ground_truth,
+            "image_name": image_path.name,
+            "image_relpath": _relative_to(image_path, release_root),
+            "frame_id": frame_ids.get(image_path.name),
+            "width": width,
+            "height": height,
+        })
         if processed % 10 == 0 or processed == len(images):
             _emit(progress_path, "running", min(95.0, 5 + 90 * processed / len(images)), f"Processed {processed}/{len(images)} image(s)")
 
@@ -165,10 +214,107 @@ def _run_threshold(manifest: dict, progress_path: Path, output_directory: Path) 
     }
     recommendation["model_version_id"] = manifest.get("model_version_id")
     recommendation["artifact_path"] = manifest.get("artifact_path")
+    error_summary = _write_error_images(
+        samples,
+        recommendation,
+        output_directory,
+        class_names=model_classes,
+        iou=float(manifest.get("iou", 0.5)),
+        evaluation_id=manifest.get("evaluation_id"),
+        task_id=manifest.get("task_id"),
+    )
+    if error_summary is not None:
+        recommendation["errors"] = error_summary
     (output_directory / "threshold-recommendation.json").write_text(
         json.dumps(recommendation, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return recommendation
+
+
+def _write_error_images(
+    samples: list[dict],
+    recommendation: dict,
+    output_directory: Path,
+    *,
+    class_names: list[str],
+    iou: float,
+    evaluation_id: str | None,
+    task_id: str | None,
+) -> dict | None:
+    """List images that are wrong at the recommended threshold.
+
+    The gallery is what makes the threshold number actionable: each entry can
+    be opened in the annotation page when ``split-index.json`` maps the release
+    image back to a frame.  Full box details are written to a separate file so
+    ``result.json`` (embedded in list responses) stays small.
+    """
+    best = recommendation.get("best")
+    if not best:
+        return None
+    threshold = float(best["threshold"])
+    entries: list[dict] = []
+    error_images = 0
+    total_false_positive = 0
+    total_false_negative = 0
+    total_wrong_class = 0
+    for sample in samples:
+        detail = image_errors(
+            sample["predictions"],
+            sample["ground_truth"],
+            threshold=threshold,
+            iou=iou,
+            class_names=class_names,
+        )
+        total_false_positive += detail["false_positive"]
+        total_false_negative += detail["false_negative"]
+        total_wrong_class += detail["wrong_class"]
+        if not (detail["false_positive"] or detail["false_negative"] or detail["wrong_class"]):
+            continue
+        error_images += 1
+        entries.append({
+            "image_name": sample["image_name"],
+            "image_relpath": sample["image_relpath"],
+            "frame_id": sample.get("frame_id"),
+            "width": sample.get("width"),
+            "height": sample.get("height"),
+            **detail,
+        })
+    entries.sort(
+        key=lambda item: (
+            -(item["false_positive"] + item["false_negative"] + item["wrong_class"]),
+            item["image_name"],
+        )
+    )
+    listed = entries[:ERROR_IMAGE_LIMIT]
+    report = {
+        "schema_version": 1,
+        "evaluation_id": evaluation_id,
+        "task_id": task_id,
+        "threshold": threshold,
+        "iou": iou,
+        "class_names": list(class_names),
+        "counts": {
+            "error_images": error_images,
+            "false_positive": total_false_positive,
+            "false_negative": total_false_negative,
+            "wrong_class": total_wrong_class,
+        },
+        "images": listed,
+        "truncated": len(entries) > len(listed),
+    }
+    (output_directory / "threshold-errors.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return {
+        "threshold": threshold,
+        "image_count": error_images,
+        "false_positive": total_false_positive,
+        "false_negative": total_false_negative,
+        "wrong_class": total_wrong_class,
+        "file": "threshold-errors.json",
+        "truncated": report["truncated"],
+        "task_id": task_id,
+    }
 
 
 def _save_alarm_frames(

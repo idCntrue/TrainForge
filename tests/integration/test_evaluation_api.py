@@ -9,7 +9,8 @@ from tests.integration.test_inference_api import PassingInference, _published_mo
 from tests.integration.test_model_api import PassingGates, _storage
 from yolo_factory.api.app import create_app
 from yolo_factory.evaluation.repository import EvaluationRunRepository
-from yolo_factory.registry.database import create_registry
+from yolo_factory.registry.database import create_registry, session_scope
+from yolo_factory.registry.models import FrameAsset, FrameBatch, VideoAsset, VideoCollection
 
 THRESHOLD_RESULT = {
     "schema_version": 1,
@@ -29,9 +30,11 @@ THRESHOLD_RESULT = {
 class FakeEvaluation:
     """Completes synchronously and writes the runner's result layout."""
 
-    def __init__(self, storage: Path, *, alarm_images: bool = False) -> None:
+    def __init__(self, storage: Path, *, alarm_images: bool = False, error_frames: list[str] | None = None) -> None:
         self.storage = storage
         self.alarm_images = alarm_images
+        # ``None`` mimics a result produced before the error gallery existed.
+        self.error_frames = error_frames
         self.started: dict[str, dict] = {}
         self.repository = EvaluationRunRepository(create_registry(storage / "registry" / "factory.db"))
 
@@ -41,6 +44,38 @@ class FakeEvaluation:
         directory.mkdir(parents=True)
         if manifest["kind"] == "threshold":
             result = dict(THRESHOLD_RESULT)
+            if self.error_frames is not None:
+                images = [
+                    {
+                        "image_name": f"{frame}.jpg",
+                        "image_relpath": f"val/images/{frame}.jpg",
+                        "frame_id": frame,
+                        "width": 640,
+                        "height": 480,
+                        "true_positive": 0,
+                        "false_positive": index,
+                        "false_negative": 1,
+                        "wrong_class": 0,
+                        "false_positives": [],
+                        "false_negatives": [{"class_id": 0, "class_name": "light", "box": [1.0, 2.0, 30.0, 40.0]}],
+                    }
+                    for index, frame in enumerate(self.error_frames)
+                ]
+                (directory / "threshold-errors.json").write_text(
+                    json.dumps({
+                        "schema_version": 1,
+                        "evaluation_id": run_id,
+                        "task_id": manifest.get("task_id"),
+                        "threshold": 0.42,
+                        "iou": 0.5,
+                        "class_names": ["light"],
+                        "counts": {"error_images": len(images), "false_positive": sum(i["false_positive"] for i in images),
+                                   "false_negative": len(images), "wrong_class": 0},
+                        "images": images,
+                        "truncated": False,
+                    }),
+                    encoding="utf-8",
+                )
         else:
             frames = []
             if self.alarm_images:
@@ -148,6 +183,58 @@ def test_threshold_evaluation_feeds_the_inference_form(tmp_path: Path) -> None:
         assert refreshed.json()["status"] == "completed"
         cancelled = client.post(f"/api/evaluations/{run['id']}/cancel")
         assert cancelled.json()["status"] == "cancelled"
+
+
+def _registered_frames(storage: Path, frame_ids: list[str]) -> None:
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(VideoCollection(id="collection", task_id="lights"))
+    with session_scope(registry) as session:
+        session.add(VideoAsset(id="video", collection_id="collection", original_name="clip.mp4",
+                               stored_path="raw/clip.mp4", sha256="a" * 64, size_bytes=1))
+        session.add(FrameBatch(id="batch", collection_id="collection", manifest_path="frames/manifest.yaml"))
+    for index, frame_id in enumerate(frame_ids):
+        with session_scope(registry) as session:
+            session.add(FrameAsset(id=frame_id, batch_id="batch", video_id="video",
+                                   stored_path=f"frames/{frame_id}.jpg", sha256=f"{index:064d}",
+                                   timestamp_ms=index, frame_index=index, status="selected"))
+
+
+def test_error_gallery_lists_per_image_errors_and_frame_availability(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    _threshold_split(storage)
+    _registered_frames(storage, ["frame-alive"])
+    executor = FakeEvaluation(storage, error_frames=["frame-alive", "frame-gone"])
+    with TestClient(_app(storage, executor)) as client:
+        model_id = _published_model(client)
+        run = client.post("/api/evaluations", json={"kind": "threshold", "model_version_id": model_id}).json()
+
+        response = client.get(f"/api/evaluations/{run['id']}/errors")
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["threshold"] == 0.42
+        assert payload["iou"] == 0.5
+        assert payload["counts"]["error_images"] == 2
+        by_frame = {image["frame_id"]: image for image in payload["images"]}
+        # A release can outlive its frames; the endpoint keeps the 去标注 action
+        # honest by saying which frames can still be opened.
+        assert by_frame["frame-alive"]["frame_available"] is True
+        assert by_frame["frame-gone"]["frame_available"] is False
+        assert by_frame["frame-gone"]["image_relpath"] == "val/images/frame-gone.jpg"
+
+        assert client.get("/api/evaluations/missing-run/errors").status_code == 404
+
+
+def test_error_gallery_asks_for_a_rerun_when_the_result_predates_it(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    _threshold_split(storage)
+    executor = FakeEvaluation(storage)
+    with TestClient(_app(storage, executor)) as client:
+        model_id = _published_model(client)
+        run = client.post("/api/evaluations", json={"kind": "threshold", "model_version_id": model_id}).json()
+        response = client.get(f"/api/evaluations/{run['id']}/errors")
+        assert response.status_code == 409
+        assert "重新运行" in response.json()["detail"]
 
 
 def test_threshold_evaluation_requires_onnx_and_a_labelled_split(tmp_path: Path) -> None:

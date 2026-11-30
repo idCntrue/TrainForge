@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   Alert,
   Button,
@@ -8,8 +8,10 @@ import {
   Form,
   InputNumber,
   message,
+  Segmented,
   Select,
   Slider,
+  Spin,
   Statistic,
   Table,
   Tabs,
@@ -22,17 +24,22 @@ import { ClipboardCheck, Play, RefreshCw, ShieldAlert } from 'lucide-react'
 import { api } from '../../api'
 import type {
   CreateEvaluationRunApiRequest,
+  EvaluationErrorImage,
+  EvaluationErrorReport,
   EvaluationRunApiResponse,
   FalseAlarmFrame,
   FalseAlarmResult,
   InferenceRunApiResponse,
   TaskSummary,
+  ThresholdErrorSummary,
   ThresholdPerClass,
   ThresholdResult,
 } from '../../api'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { platformRepository } from '../../platform/repository'
 import type { ModelArtifact } from '../../platform/types'
+import { annotationFrameSearch, type WorkflowNavigate } from '../../workflowHandoff'
+import { ERROR_FILTER_OPTIONS, errorJumpNote, matchesErrorFilter, type ErrorFilter } from './thresholdErrorPresentation'
 
 const POLL_MS = 2000
 const statusColors: Record<string, string> = {
@@ -43,7 +50,11 @@ const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { 
 const formatSeconds = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`
 
 /** Polls one active evaluation until it reaches a terminal status. */
-function useEvaluationPolling(run: EvaluationRunApiResponse | null, setRun: (run: EvaluationRunApiResponse) => void) {
+function useEvaluationPolling(
+  run: EvaluationRunApiResponse | null,
+  setRun: (run: EvaluationRunApiResponse) => void,
+  onSettled?: (run: EvaluationRunApiResponse) => void,
+) {
   const active = run?.status === 'queued' || run?.status === 'running'
   const runId = run?.id
   useEffect(() => {
@@ -51,15 +62,19 @@ function useEvaluationPolling(run: EvaluationRunApiResponse | null, setRun: (run
     let cancelled = false
     const timer = window.setInterval(() => {
       void api.refreshEvaluation(runId)
-        .then((next) => { if (!cancelled) setRun(next) })
+        .then((next) => {
+          if (cancelled) return
+          setRun(next)
+          if (next.status !== 'queued' && next.status !== 'running') onSettled?.(next)
+        })
         .catch(() => undefined)
     }, POLL_MS)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [active, runId, setRun])
+  }, [active, runId, setRun, onSettled])
   return active
 }
 
-export default function EvaluationPage() {
+export default function EvaluationPage({ onNavigate }: { onNavigate?: WorkflowNavigate }) {
   return <div className="platform-stack">
     <PageHeader
       title="模型评估"
@@ -67,14 +82,14 @@ export default function EvaluationPage() {
     />
     <Tabs
       items={[
-        { key: 'threshold', label: '阈值推荐', children: <ThresholdTab /> },
+        { key: 'threshold', label: '阈值推荐', children: <ThresholdTab onNavigate={onNavigate} /> },
         { key: 'false_alarm', label: '误报测试', children: <FalseAlarmTab /> },
       ]}
     />
   </div>
 }
 
-function ThresholdTab() {
+function ThresholdTab({ onNavigate }: { onNavigate?: WorkflowNavigate }) {
   const [form] = Form.useForm()
   const [models, setModels] = useState<ModelArtifact[]>([])
   const [runs, setRuns] = useState<EvaluationRunApiResponse[]>([])
@@ -82,7 +97,13 @@ function ThresholdTab() {
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const modelId = Form.useWatch('modelId', form) as string | undefined
-  const polling = useEvaluationPolling(run, setRun)
+  // Re-list (without stealing the selection) once a run settles, so the history
+  // row stops showing "运行中" and the new run stays the one on screen.
+  const refreshHistory = useCallback(() => {
+    if (modelId) loadHistory(modelId, false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelId])
+  const polling = useEvaluationPolling(run, setRun, refreshHistory)
 
   useEffect(() => {
     platformRepository.listModels({})
@@ -94,11 +115,12 @@ function ThresholdTab() {
       .catch((error) => message.error(error instanceof Error ? error.message : '模型清单加载失败'))
   }, [form])
 
-  const loadHistory = (id: string) => {
+  const loadHistory = (id: string, openLatest = true) => {
     setLoading(true)
     api.listEvaluations({ kind: 'threshold', model_version_id: id, include_results: false, limit: 20 })
       .then((items) => {
         setRuns(items)
+        if (!openLatest) return
         const latest = items.find((item) => item.status === 'completed') ?? items[0]
         if (latest) void openRun(latest.id)
       })
@@ -129,7 +151,9 @@ function ThresholdTab() {
       }
       const created = await api.createEvaluation(input)
       setRun(created)
-      if (modelId) loadHistory(modelId)
+      // Only refresh the table; re-opening the newest *completed* run here
+      // would replace `created` and the poller would watch the old run.
+      if (modelId) loadHistory(modelId, false)
       created.status === 'failed'
         ? message.error(created.message || '阈值评估失败')
         : message.info('阈值评估已提交')
@@ -185,12 +209,12 @@ function ThresholdTab() {
         ? <Empty description="还没有可显示的阈值评估" />
         : !result
           ? <Alert type={run.status === 'failed' ? 'error' : 'info'} showIcon message={run.status === 'failed' ? '评估失败' : '评估进行中'} description={run.message} />
-          : <ThresholdResultView result={result} />}
+          : <ThresholdResultView result={result} runId={run.id} datasetReleaseId={run.dataset_release_id} onNavigate={onNavigate} />}
     </section>
   </div>
 }
 
-function ThresholdResultView({ result }: { result: ThresholdResult }) {
+function ThresholdResultView({ result, runId, datasetReleaseId, onNavigate }: { result: ThresholdResult; runId: string; datasetReleaseId: string | null; onNavigate?: WorkflowNavigate }) {
   const best = result.best
   const perClassColumns: ColumnsType<ThresholdPerClass> = [
     { title: '类别', dataIndex: 'class_name', key: 'name' },
@@ -231,6 +255,117 @@ function ThresholdResultView({ result }: { result: ThresholdResult }) {
       </ResponsiveContainer>
     </div>
     <Table rowKey="class_id" size="small" columns={perClassColumns} dataSource={result.per_class} pagination={false} locale={{ emptyText: '没有类别数据' }} />
+    {result.errors && datasetReleaseId
+      ? <ErrorExamples
+          runId={runId}
+          datasetReleaseId={datasetReleaseId}
+          summary={result.errors}
+          taskId={result.task_id}
+          onNavigate={onNavigate}
+        />
+      : null}
+  </div>
+}
+
+const ERROR_CARD_LIMIT = 60
+
+function ErrorExamples({ runId, datasetReleaseId, summary, taskId, onNavigate }: {
+  runId: string
+  datasetReleaseId: string
+  summary: ThresholdErrorSummary
+  taskId?: string | null
+  onNavigate?: WorkflowNavigate
+}) {
+  const [report, setReport] = useState<EvaluationErrorReport>()
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [filter, setFilter] = useState<ErrorFilter>('all')
+
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    api.getEvaluationErrors(runId)
+      .then((next) => { if (active) { setReport(next); setError('') } })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : '错例加载失败') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [runId])
+
+  const images = (report?.images ?? []).filter((image) => matchesErrorFilter(image, filter))
+  const visible = images.slice(0, ERROR_CARD_LIMIT)
+  return <div className="evaluation-errors">
+    <div className="platform-panel-heading">
+      <div>
+        <h3>错例（阈值 {summary.threshold.toFixed(2)}）</h3>
+        <p>
+          共 {summary.image_count} 张有错 · 误检 {summary.false_positive} · 漏检 {summary.false_negative} · 类别错 {summary.wrong_class}
+          {summary.truncated ? '（错例明细最多保存 300 张）' : ''}
+        </p>
+      </div>
+      <Segmented
+        size="small"
+        value={filter}
+        onChange={(value) => setFilter(value as ErrorFilter)}
+        options={ERROR_FILTER_OPTIONS}
+      />
+    </div>
+    {loading ? <Spin /> : error
+      ? <Alert type="warning" showIcon message="错例明细不可用" description={error} />
+      : !visible.length
+        ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个筛选下没有错例" />
+        : <>
+            <div className="evaluation-error-grid">
+              {visible.map((image) => <ErrorImageCard
+                key={image.image_relpath}
+                image={image}
+                datasetReleaseId={datasetReleaseId}
+                taskId={report?.task_id ?? taskId}
+                onNavigate={onNavigate}
+              />)}
+            </div>
+            {images.length > visible.length && <p className="evaluation-error-note">还有 {images.length - visible.length} 张未显示，先修前 {ERROR_CARD_LIMIT} 张。</p>}
+          </>}
+  </div>
+}
+
+function ErrorImageCard({ image, datasetReleaseId, taskId, onNavigate }: {
+  image: EvaluationErrorImage
+  datasetReleaseId: string
+  taskId?: string | null
+  onNavigate?: WorkflowNavigate
+}) {
+  const width = image.width || 1000
+  const height = image.height || 1000
+  return <div className="evaluation-error-card">
+    <div className="evaluation-error-image">
+      <img src={api.getDatasetReleaseImageUrl(datasetReleaseId, image.image_relpath)} alt={image.image_name} loading="lazy" />
+      <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+        {image.false_positives.map((box, index) => <rect
+          key={`fp-${index}`}
+          x={box.box[0]} y={box.box[1]}
+          width={Math.max(1, box.box[2] - box.box[0])} height={Math.max(1, box.box[3] - box.box[1])}
+          fill="none" stroke={box.wrong_class_of ? '#722ed1' : '#ff4d4f'} strokeWidth={3} vectorEffect="non-scaling-stroke"
+        />)}
+        {image.false_negatives.map((box, index) => <rect
+          key={`fn-${index}`}
+          x={box.box[0]} y={box.box[1]}
+          width={Math.max(1, box.box[2] - box.box[0])} height={Math.max(1, box.box[3] - box.box[1])}
+          fill="none" stroke="#faad14" strokeDasharray="6 4" strokeWidth={3} vectorEffect="non-scaling-stroke"
+        />)}
+      </svg>
+    </div>
+    <div className="evaluation-error-meta">
+      <strong title={image.image_name}>{image.image_name}</strong>
+      <span className="evaluation-error-badges">
+        {image.false_negative > 0 && <Tag color="gold">漏检 {image.false_negative}</Tag>}
+        {image.false_positive > 0 && <Tag color="red">误检 {image.false_positive}</Tag>}
+        {image.wrong_class > 0 && <Tag color="purple">类别错 {image.wrong_class}</Tag>}
+      </span>
+      {onNavigate && taskId && image.frame_id && image.frame_available !== false
+        ? <Button size="small" onClick={() => onNavigate('annotation', { search: annotationFrameSearch(taskId, image.frame_id!) })}>去标注</Button>
+        : <small className="evaluation-error-note">{errorJumpNote(image, Boolean(taskId))}</small>}
+    </div>
+    <span className="evaluation-error-legend"><i className="is-false-positive" />误检 <i className="is-false-negative" />漏检 <i className="is-wrong-class" />类别错</span>
   </div>
 }
 

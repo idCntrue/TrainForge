@@ -1,5 +1,7 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
+from yolo_factory.api import jobs as jobs_module
 from yolo_factory.api.jobs import JobTracker
 from yolo_factory.registry.database import create_registry
 
@@ -40,3 +42,18 @@ def test_lists_jobs_with_status_limit_and_offset(tmp_path: Path) -> None:
     listed = tracker.list_jobs(status="pending", limit=2, offset=1)
 
     assert [job.id for job in listed] == [ids[1], ids[0]]
+
+
+def test_creation_order_survives_a_frozen_clock(tmp_path: Path, monkeypatch) -> None:
+    tracker = JobTracker(create_registry(tmp_path / "factory.db"))
+    frozen = datetime(2026, 1, 1, 8, 0, 0, tzinfo=timezone.utc)
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(jobs_module, "datetime", FrozenClock)
+    ids = [tracker.create_job(f"job {index}") for index in range(4)]
+
+    assert [job.id for job in tracker.list_jobs()] == list(reversed(ids))

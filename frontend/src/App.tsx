@@ -83,6 +83,8 @@ import { useMobileViewport } from './responsive/useMobileViewport'
 import {
   api,
   type DashboardSummary,
+  type DatasetComparisonSample,
+  type DatasetReleaseComparison,
   type DatasetReleaseSummary,
   type DatasetReconciliationFinding,
   type FrameAssetSummary,
@@ -105,6 +107,7 @@ const TrainingPage = lazy(() => import('./pages/platform/TrainingPage'))
 const ModelsPage = lazy(() => import('./pages/platform/ModelsPage'))
 const EvaluationPage = lazy(() => import('./pages/platform/EvaluationPage'))
 const InferencePage = lazy(() => import('./pages/platform/InferencePage'))
+const DeliveryReportPage = lazy(() => import('./pages/platform/DeliveryReportPage'))
 const AiConnectionsPage = lazy(() => import('./pages/platform/AiConnectionsPage'))
 const AnnotationPage = lazy(() => import('./pages/annotation/AnnotationPage'))
 const HelpCenterPage = lazy(() => import('./pages/help/HelpCenterPage'))
@@ -486,8 +489,9 @@ function View(props: {
   if (props.view === 'dashboard') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><PlatformDashboardPage onNavigate={props.onNavigate} initialData={props.overview ? dashboardDataFromOverview(props.overview) : undefined} /></Suspense>
   if (props.view === 'training') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><TrainingPage /></Suspense>
   if (props.view === 'models') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><ModelsPage /></Suspense>
-  if (props.view === 'evaluation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><EvaluationPage /></Suspense>
+  if (props.view === 'evaluation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><EvaluationPage onNavigate={props.onNavigate} /></Suspense>
   if (props.view === 'inference') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><InferencePage /></Suspense>
+  if (props.view === 'report') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><DeliveryReportPage /></Suspense>
   if (props.view === 'annotation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><AnnotationPage tasks={props.tasks} onNavigate={props.onNavigate} refreshDashboard={props.refreshDashboard} /></Suspense>
   if (props.view === 'ai') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><AiConnectionsPage /></Suspense>
   if (props.view === 'help') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><HelpCenterPage /></Suspense>
@@ -1699,6 +1703,7 @@ function DatasetWorkspace({ data, tasks, refreshDashboard, onNavigate }: { data:
   const [reconciliationFindings, setReconciliationFindings] = useState<DatasetReconciliationFinding[]>([])
   const [reconciliationLoading, setReconciliationLoading] = useState(false)
   const [registeringPath, setRegisteringPath] = useState<string>()
+  const [compareTarget, setCompareTarget] = useState<DatasetReleaseSummary>()
 
   const browse = async (release: DatasetReleaseSummary) => {
     setBrowseRelease(release); setBrowsing(true)
@@ -1756,7 +1761,7 @@ function DatasetWorkspace({ data, tasks, refreshDashboard, onNavigate }: { data:
   }
 
   return <div className="stack">
-    <section className="panel table-panel"><div className="panel-heading"><div><h2>数据集</h2><p>按数据集分组，展开查看各版本；版本发布后不可变</p></div><Space wrap><Button className="dataset-reconciliation-trigger" icon={<ScanSearch size={15}/>} loading={reconciliationLoading} onClick={() => void scanReleases()}>检查存储一致性</Button><Button type="primary" icon={<Upload size={15} />} onClick={() => setUploadOpen(true)}>上传图片</Button></Space></div><DatasetTreeTable data={data} tasks={tasks} refreshDashboard={refreshDashboard} onBrowse={browse} /></section>
+    <section className="panel table-panel"><div className="panel-heading"><div><h2>数据集</h2><p>按数据集分组，展开查看各版本；版本发布后不可变</p></div><Space wrap><Button className="dataset-reconciliation-trigger" icon={<ScanSearch size={15}/>} loading={reconciliationLoading} onClick={() => void scanReleases()}>检查存储一致性</Button><Button type="primary" icon={<Upload size={15} />} onClick={() => setUploadOpen(true)}>上传图片</Button></Space></div><DatasetTreeTable data={data} tasks={tasks} refreshDashboard={refreshDashboard} onBrowse={browse} onCompare={setCompareTarget} /></section>
     <Drawer className="dataset-reconciliation-drawer" title="数据集存储一致性" open={reconciliationOpen} width="min(680px, 100vw)" onClose={() => setReconciliationOpen(false)} extra={<Button icon={<RefreshCw size={14}/>} loading={reconciliationLoading} onClick={() => void scanReleases(false)}>重新检查</Button>}>
       <Alert type="info" showIcon message="检查只读取数据库和发布目录" description="不会自动删除、覆盖或从数据库生成图片。目录缺失时，请从云端、DVC 或备份恢复。" />
       <div className="dataset-reconciliation-summary">
@@ -1780,6 +1785,136 @@ function DatasetWorkspace({ data, tasks, refreshDashboard, onNavigate }: { data:
     <Modal title={browseRelease ? `${formatDatasetReleaseLabel(browseRelease)} · ${releaseImages.length} 张图片` : '数据集图片'} open={Boolean(browseRelease)} footer={null} width="min(1100px, 92vw)" onCancel={() => { setBrowseRelease(undefined); setReleaseImages([]) }}>
       {browsing ? <Spin /> : releaseImages.length === 0 ? <Empty description="该版本未发现图片" /> : <div className="dataset-image-grid">{releaseImages.map((image) => <a key={image.path} href={api.getDatasetReleaseImageUrl(browseRelease!.id, image.path)} target="_blank" rel="noreferrer"><img src={api.getDatasetReleaseImageUrl(browseRelease!.id, image.path)} alt={image.name} loading="lazy" /><span>{image.name}</span><small>{formatBytes(image.size_bytes)}</small></a>)}</div>}
     </Modal>
+    <ReleaseCompareModal target={compareTarget} releases={data} onClose={() => setCompareTarget(undefined)} />
+  </div>
+}
+
+function ReleaseCompareModal({ target, releases, onClose }: { target?: DatasetReleaseSummary; releases: DatasetReleaseSummary[]; onClose: () => void }) {
+  const [baseId, setBaseId] = useState<string>()
+  const [comparison, setComparison] = useState<DatasetReleaseComparison>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const candidates = useMemo(() => target
+    ? releases
+        .filter((release) => release.task_id === target.task_id && release.id !== target.id && release.status === 'published')
+        .sort((left, right) => dayjs(right.created_at).valueOf() - dayjs(left.created_at).valueOf())
+    : [], [target, releases])
+
+  const load = async (baseReleaseId: string, targetReleaseId: string) => {
+    setLoading(true); setError('')
+    try { setComparison(await api.compareDatasetReleases(baseReleaseId, targetReleaseId)) }
+    catch (reason) { setComparison(undefined); setError(reason instanceof Error ? reason.message : '版本对比失败') }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => {
+    if (!target) return
+    const baseline = candidates[0]
+    setBaseId(baseline?.id)
+    setComparison(undefined)
+    setError('')
+    if (baseline) void load(baseline.id, target.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target?.id])
+
+  return <Modal
+    title={target ? `版本对比 · v${target.version}` : '版本对比'}
+    open={Boolean(target)}
+    footer={null}
+    width="min(1020px, 96vw)"
+    onCancel={onClose}
+  >
+    {!candidates.length
+      ? <Empty description="这个任务只有一个已发布版本，没有可对比的基线" />
+      : <>
+          <div className="release-compare-toolbar">
+            <span>基线版本</span>
+            <Select
+              style={{ minWidth: 260 }}
+              value={baseId}
+              options={candidates.map((release) => ({ value: release.id, label: `v${release.version} · ${formatDatasetReleaseLabel(release)}` }))}
+              onChange={(value) => { setBaseId(value); if (target) void load(value, target.id) }}
+            />
+            <span className="release-compare-arrow">→ 目标 v{target?.version}</span>
+          </div>
+          {loading ? <div className="release-compare-loading"><Spin /><span>正在比对两个版本的图片与标注…</span></div>
+            : error ? <Alert type="error" showIcon message="对比失败" description={error} />
+            : comparison ? <ReleaseComparisonBody comparison={comparison} />
+            : null}
+        </>
+    }
+  </Modal>
+}
+
+function ReleaseComparisonBody({ comparison }: { comparison: DatasetReleaseComparison }) {
+  const summary = comparison.summary
+  const changed = summary.added + summary.removed + summary.image_changed + summary.label_changed + summary.split_changed
+  const delta = (value: number) => value === 0
+    ? <span className="release-compare-delta">0</span>
+    : <span className={`release-compare-delta ${value > 0 ? 'is-positive' : 'is-negative'}`}>{value > 0 ? `+${value}` : value}</span>
+  const sampleNames = (items: DatasetComparisonSample[], truncated?: boolean) => items.length === 0
+    ? <span className="release-compare-empty">无</span>
+    : <div className="release-compare-names">{items.slice(0, 20).map((item) => <Tag key={item.image_name}>{item.image_name}</Tag>)}{items.length > 20 && <span className="release-compare-more">还有 {items.length - 20} 张</span>}{truncated && <span className="release-compare-more">（列表已截断）</span>}</div>
+
+  return <div className="release-compare-body">
+    <Descriptions size="small" bordered column={4}>
+      <Descriptions.Item label="样本数">{comparison.base.sample_count} → {comparison.target.sample_count}</Descriptions.Item>
+      <Descriptions.Item label="新增图片">{summary.added}</Descriptions.Item>
+      <Descriptions.Item label="移出图片">{summary.removed}</Descriptions.Item>
+      <Descriptions.Item label="图片内容变了">{summary.image_changed}</Descriptions.Item>
+      <Descriptions.Item label="标注改了">{summary.label_changed}</Descriptions.Item>
+      <Descriptions.Item label="划分变了">{summary.split_changed}</Descriptions.Item>
+      <Descriptions.Item label="未变化">{summary.unchanged}</Descriptions.Item>
+      <Descriptions.Item label="缺失标签">{comparison.base.missing_labels} → {comparison.target.missing_labels}</Descriptions.Item>
+    </Descriptions>
+    {comparison.class_names_changed && <Alert className="release-compare-alert" type="warning" showIcon message="两个版本的类别定义不同" description="类别数量或名称有变化，下表按 class_id 对齐统计，请确认类别顺序一致。" />}
+    {changed === 0 && <Alert className="release-compare-alert" type="info" showIcon message="两个版本内容一致" description="图片集合、图片内容、标注和划分都没有变化。" />}
+
+    <div className="release-compare-grid">
+      <section>
+        <h4>各划分变化</h4>
+        <Table
+          rowKey="split"
+          size="small"
+          pagination={false}
+          dataSource={comparison.split_summary}
+          columns={[
+            { title: '划分', dataIndex: 'split' },
+            { title: '基线', dataIndex: 'base_images', width: 70 },
+            { title: '目标', dataIndex: 'target_images', width: 70 },
+            { title: '新增', key: 'added', width: 70, render: (_, row) => delta(row.added) },
+            { title: '移出', key: 'removed', width: 70, render: (_, row) => delta(-row.removed) },
+          ]}
+        />
+      </section>
+      <section>
+        <h4>各类别标注框数</h4>
+        <Table
+          rowKey="class_id"
+          size="small"
+          pagination={false}
+          dataSource={comparison.classes}
+          columns={[
+            { title: '类别', dataIndex: 'class_name' },
+            { title: '基线', dataIndex: 'base_boxes', width: 80 },
+            { title: '目标', dataIndex: 'target_boxes', width: 80 },
+            { title: '变化', key: 'delta', width: 80, render: (_, row) => delta(row.delta) },
+          ]}
+        />
+      </section>
+    </div>
+
+    <div className="release-compare-changes">
+      <div><h4>新增图片（{summary.added}）</h4>{sampleNames(comparison.added, comparison.truncated.added)}</div>
+      <div><h4>移出图片（{summary.removed}）</h4>{sampleNames(comparison.removed, comparison.truncated.removed)}</div>
+      <div><h4>图片内容变了（{summary.image_changed}）</h4>{sampleNames(comparison.image_changed, comparison.truncated.image_changed)}</div>
+      <div>
+        <h4>标注改了（{summary.label_changed}）</h4>
+        {comparison.label_changed.length === 0
+          ? <span className="release-compare-empty">无</span>
+          : <div className="release-compare-names">{comparison.label_changed.slice(0, 20).map((item) => <Tag key={item.image_name}>{item.image_name}（{item.base_box_count} → {item.target_box_count} 框）</Tag>)}{comparison.label_changed.length > 20 && <span className="release-compare-more">还有 {comparison.label_changed.length - 20} 张</span>}</div>}
+      </div>
+    </div>
   </div>
 }
 

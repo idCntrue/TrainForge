@@ -27,6 +27,7 @@ class JobTracker:
         self._registry = registry
         self._jobs: dict[str, JobStatus] = {}
         self._lock = threading.Lock()
+        self._last_created_at: datetime | None = None
 
     def create_job(self, message: str = "任务排队中") -> str:
         job_id = str(uuid.uuid4())
@@ -34,13 +35,23 @@ class JobTracker:
             with self._lock:
                 self._jobs[job_id] = JobStatus(id=job_id, status="pending", progress=0.0, message=message)
             return job_id
+        # The wall clock on Windows can return the same microsecond for jobs
+        # created back to back; list_jobs orders by created_at, so stamping
+        # strictly increasing values keeps jobs in creation order (uuid4 ids
+        # would otherwise decide the order at random).
+        with self._lock:
+            created_at = datetime.now(timezone.utc)
+            if self._last_created_at is not None and created_at <= self._last_created_at:
+                created_at = self._last_created_at + timedelta(microseconds=1)
+            self._last_created_at = created_at
         with session_scope(self._registry) as session:
             session.add(BackgroundJobRecord(
                 id=job_id,
                 status="pending",
                 progress=0.0,
                 message=message,
-                heartbeat_at=datetime.now(timezone.utc),
+                heartbeat_at=created_at,
+                created_at=created_at,
             ))
         return job_id
 
