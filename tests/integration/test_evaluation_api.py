@@ -130,6 +130,11 @@ def test_threshold_evaluation_feeds_the_inference_form(tmp_path: Path) -> None:
         assert recommendation["available"] is True
         assert recommendation["best"]["threshold"] == 0.42
         assert recommendation["per_class"][0]["class_name"] == "light"
+        # The model card compares the recommendation against the same split's
+        # curve at the product default, not against a hard-coded number.
+        assert recommendation["default_confidence"] == 0.25
+        assert recommendation["baseline"]["threshold"] == 0.25
+        assert recommendation["baseline"]["f1"] == 0.667
 
         # Confidence omitted -> the server takes the recommended value and
         # records it on the run so the result stays reproducible.

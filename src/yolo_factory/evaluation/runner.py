@@ -53,6 +53,29 @@ def _image_files(directory: Path) -> list[Path]:
     )
 
 
+def _scale_ground_truth(ground_truth: list[dict], width: int, height: int) -> list[dict]:
+    """Map normalized YOLO label boxes onto the image's pixel space.
+
+    ``parse_label_text`` returns ``[x1, y1, x2, y2]`` in 0..1, while
+    ``OnnxDetector.detect`` returns boxes clipped to the original image in
+    pixels.  Matching the two without this conversion yields zero IoU for every
+    pair, which looks like "the model detects nothing" on a val set full of
+    predictions.
+    """
+    return [
+        {
+            "class_id": item["class_id"],
+            "box": [
+                item["box"][0] * width,
+                item["box"][1] * height,
+                item["box"][2] * width,
+                item["box"][3] * height,
+            ],
+        }
+        for item in ground_truth
+    ]
+
+
 def _run_threshold(manifest: dict, progress_path: Path, output_directory: Path) -> dict:
     from yolo_factory.inference.onnx_engine import OnnxDetector
 
@@ -107,6 +130,8 @@ def _run_threshold(manifest: dict, progress_path: Path, output_directory: Path) 
             if processed % 10 == 0 or processed == len(images):
                 _emit(progress_path, "running", min(95.0, 5 + 90 * processed / len(images)), f"Processed {processed}/{len(images)} image(s)")
             continue
+        height, width = image.shape[:2]
+        ground_truth = _scale_ground_truth(ground_truth, width, height)
         detections, _ = engine.detect(image, conf=conf_floor)
         predictions = [
             {

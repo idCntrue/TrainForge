@@ -3,7 +3,7 @@ import { Button, Descriptions, Drawer, Dropdown, message, Modal, Select, Space, 
 import { Archive, Box, CheckCircle2, Copy, Download, FileCode2, MoreHorizontal, Play, Send, ShieldCheck, Square } from 'lucide-react'
 
 import { api } from '../../api'
-import type { ModelGateReportApiResponse, ModelGateRunApiResponse } from '../../api'
+import type { ModelGateReportApiResponse, ModelGateRunApiResponse, ThresholdRecommendationApiResponse } from '../../api'
 import { MetricStrip } from '../../components/platform/MetricStrip'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { StatusTag } from '../../components/platform/StatusTag'
@@ -16,6 +16,7 @@ import { publicationPresentation } from './modelsPresentation'
 import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
 import { ModelGateDiagnosticsPanel } from './ModelGateDiagnosticsPanel'
+import { ModelThresholdEvaluationPanel } from './ModelThresholdEvaluationPanel'
 import { gateCompletionFeedback } from './modelGateDiagnostics'
 import { formatGateBytes, ModelGateHistoryPanel } from './ModelGateHistoryPanel'
 
@@ -25,6 +26,7 @@ export default function ModelsPage() {
   const [loading, setLoading] = useState(true)
   const [gateReport, setGateReport] = useState<ModelGateReportApiResponse>(), [gateReportLoading, setGateReportLoading] = useState(false)
   const [gateRuns, setGateRuns] = useState<ModelGateRunApiResponse[]>([]), [gateRunsLoading, setGateRunsLoading] = useState(false)
+  const [thresholdRecommendation, setThresholdRecommendation] = useState<ThresholdRecommendationApiResponse>(), [thresholdLoading, setThresholdLoading] = useState(false)
   // Gates run in the API process for up to 20 minutes behind one long request.
   // The state is server-side, so it has to be polled instead of inferred from
   // this browser's own button state: another member may have started or
@@ -42,12 +44,18 @@ export default function ModelsPage() {
   }, [task, status])
   useEffect(() => { void load().catch((error)=>message.error(error.message)) }, [load])
   useEffect(() => {
-    if (!selected) { setGateReport(undefined); setGateRuns([]); return }
+    if (!selected) { setGateReport(undefined); setGateRuns([]); setThresholdRecommendation(undefined); return }
     let active = true
     setGateReport(undefined)
     setGateRuns([])
+    setThresholdRecommendation(undefined)
     setGateReportLoading(true)
     setGateRunsLoading(true)
+    setThresholdLoading(true)
+    void api.getThresholdRecommendation(selected.id)
+      .then((recommendation) => { if (active) setThresholdRecommendation(recommendation) })
+      .catch(() => { if (active) setThresholdRecommendation(undefined) })
+      .finally(() => { if (active) setThresholdLoading(false) })
     void api.getModelGateReport(selected.id)
       .then((report) => { if (active) setGateReport(report) })
       .catch(() => { if (active) message.warning('门禁诊断详情读取失败，可重新运行门禁后再试。') })
@@ -234,6 +242,7 @@ export default function ModelsPage() {
     <Drawer className="mobile-fullscreen-drawer model-detail-drawer" width={isMobile ? '100%' : 'min(920px, calc(100vw - 32px))'} title={selected ? `${selected.name} v${selected.version}` : ''} open={Boolean(selected)} onClose={() => setSelected(undefined)} extra={selected && <Space>{gateRunning && <Button danger loading={gateCancelling} icon={<Square size={15}/>} onClick={()=>void cancelGates()}>取消门禁</Button>}{!gateRunning && ['candidate','blocked'].includes(selected.status) && <Button loading={busy} disabled={busy} icon={<Play size={15}/>} onClick={()=>void action('gates')}>运行门禁</Button>}{selected.status === 'candidate' && selected.gates.every((gate)=>gate.advisory || gate.status==='passed') && <Button loading={busy} disabled={busy} type="primary" icon={<Send size={15}/>} onClick={()=>void action('publish')}>发布</Button>}{selected.status === 'published' && <Button loading={busy} disabled={busy} icon={<Archive size={15}/>} onClick={()=>void action('archive')}>归档</Button>}<Dropdown trigger={['click']} menu={{ items: [...(selected.status !== 'published' ? [{ key:'record',label:'仅删除模型记录' },{ key:'artifacts',label:'删除记录并清理制品',danger:true }] : []),{ key:'cascade',label:'级联删除模型与推理历史',danger:true }], onClick:({key})=>deleteModel(key!=='record',key==='cascade') }}><Button disabled={busy} icon={<MoreHorizontal size={15}/>}>删除与清理</Button></Dropdown></Space>}>
       {selected && <div className="model-detail-shell"><div className="detail-status"><TaskTag task={selected.task} /><StatusTag status={selected.status} /><strong>{selected.primaryMetricLabel} {selected.primaryMetric.toFixed(3)}</strong>{['published','archived'].includes(selected.status) && <Button size="small" loading={busy} icon={<Download size={14}/>} onClick={()=>void exportModel()}>导出发布包</Button>}</div>
         <Descriptions size="small" column={1} bordered items={[{key:'dataset',label:'数据集版本',children:selected.datasetName},{key:'run',label:'训练运行',children:selected.trainingRunId},{key:'env',label:'运行环境',children:selected.environment},...artifactRows]} />
+        <ModelThresholdEvaluationPanel recommendation={thresholdRecommendation} loading={thresholdLoading} />
         <ModelGateDiagnosticsPanel model={selected} report={gateReport} loading={gateReportLoading} />
         <ModelGateHistoryPanel runs={gateRuns} loading={gateRunsLoading} mobile={true} modelStatus={selected.status} busy={busy} onDelete={deleteGateRun} />
       </div>}

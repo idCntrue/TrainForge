@@ -1029,6 +1029,9 @@ export interface ThresholdRecommendationApiResponse {
   split?: string | null
   best?: ThresholdPoint | null
   per_class?: ThresholdPerClass[]
+  /** 同划分曲线上产品默认置信度处的点，用于「推荐值 vs 默认值」的对比。 */
+  baseline?: ThresholdPoint | null
+  default_confidence?: number
   generated_at?: string | null
   reason?: string | null
 }

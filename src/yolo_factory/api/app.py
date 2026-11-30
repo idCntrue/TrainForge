@@ -133,6 +133,7 @@ from yolo_factory.inference.executor import InferenceExecutionError, LocalInfere
 from yolo_factory.inference.repository import ActiveInferenceRunDeletion, InferenceRunRepository
 from yolo_factory.evaluation.executor import EvaluationExecutionError, LocalEvaluationExecutor
 from yolo_factory.evaluation.repository import ActiveEvaluationRunDeletion, EvaluationRunRepository
+from yolo_factory.common.defaults import DEFAULT_INFERENCE_CONFIDENCE
 from yolo_factory.common.operation_guard import ActiveHeavyOperationError, HeavyOperationGuard, LANE_IO
 from yolo_factory.common.path_safety import UnsafePathError, validate_path_component
 from yolo_factory.common.process_identity import ProcessOwnershipError
@@ -3148,12 +3149,21 @@ def create_app(
                 reason="还没有完成的阈值推荐；请先在模型评估页运行一次。",
             )
         run, result = found["run"], found["result"]
+        baseline = next(
+            (
+                entry
+                for entry in result.get("curve") or []
+                if abs(float(entry.get("threshold", -1)) - DEFAULT_INFERENCE_CONFIDENCE) < 1e-6
+            ),
+            None,
+        )
         return ThresholdRecommendationResponse(
             available=True,
             evaluation_id=run["id"],
             split=result.get("split"),
             best=result.get("best"),
             per_class=result.get("per_class") or [],
+            baseline=baseline,
             generated_at=run.get("finished_at"),
         )
 

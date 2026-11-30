@@ -117,3 +117,11 @@ curl -X POST http://127.0.0.1:8000/api/evaluations \
 - 分割任务按包围盒匹配，不看 mask IoU——阈值控制的是分类分数，mask 质量由发布门禁管。
 - 负样本只收图片、不生成 `.txt` 空标签文件；导出走既有标注导出链路，空标注即负样本。
 - 下一步：在真实 val 集上跑一次，把 best threshold 与生产 0.25 的同条件对比（同划分、同置信度、同 IoU）写进模型卡。
+
+## 8. 2026-11-30 真实运行补充（本节取代第 5 节里的「未验证」项）
+
+- 在楼板缺板 1.0.0（`model-a60899c6e5bf4f9d9103dc4edd0ff84d`）上跑真实 val（107 张）/ test（85 张），640 输入，纯 `OnnxDetector`。
+- **首轮运行抓到一个真 bug**：标注框是归一化坐标、检测框是像素坐标，`_match` 直接比 IoU 导致 TP 恒为 0（205 预测 / 86 标注）。已修（`runner._scale_ground_truth`）并加回归测试 `tests/unit/evaluation/test_runner.py`。
+- 修复后：val 推荐 0.44（F1 0.910，默认 0.25 为 0.879），test 推荐 0.51（F1 0.979，默认 0.947）；跨划分检验与取舍见报告 `docs/reviews/2026-11-30-floor-slab-threshold-eval.md`，复跑脚本 `scripts/evaluation/run_threshold_eval.py`。
+- 模型卡（模型详情抽屉）新增「置信度评估」块：`GET /api/model-versions/{id}/threshold-recommendation` 增加 `baseline`（默认置信度处的同划分曲线点）与 `default_confidence`，面板展示推荐值 vs 0.25 及 P/R 变化，推荐值更差时提示不要切换。
+- **仍未验证**：误报测试在真实无目标视频上的绝对值（本轮没有真实负样本视频）；其他模型、不同光照/相机、视频流上的阈值表现。

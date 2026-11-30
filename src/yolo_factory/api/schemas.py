@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Any, List, Optional, Dict, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from yolo_factory.common.defaults import DEFAULT_INFERENCE_CONFIDENCE
 from yolo_factory.common.path_safety import SAFE_COMPONENT_RULE
 
 
@@ -625,7 +626,7 @@ class EvaluationRunCreateRequest(BaseModel):
     inference_run_id: str | None = Field(default=None, min_length=1, max_length=160)
     split: Literal["val", "test"] = "val"
     max_images: int | None = Field(default=None, ge=1, le=5000)
-    confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    confidence: float = Field(default=DEFAULT_INFERENCE_CONFIDENCE, ge=0.0, le=1.0)
     consecutive: int = Field(default=3, ge=1, le=100)
     cooldown_seconds: float = Field(default=30.0, ge=0.0, le=3600.0)
     alarm_frame_limit: int = Field(default=200, ge=1, le=1000)
@@ -685,6 +686,11 @@ class ThresholdRecommendationResponse(BaseModel):
     split: str | None = None
     best: dict[str, Any] | None = None
     per_class: list[dict[str, Any]] = []
+    # Same-condition baseline (same split, same IoU, same ONNX graph) at the
+    # confidence the product uses when no recommendation exists.  The model
+    # card shows best vs baseline so "recommended" is a comparison, not a number.
+    baseline: dict[str, Any] | None = None
+    default_confidence: float = DEFAULT_INFERENCE_CONFIDENCE
     generated_at: datetime | None = None
     reason: str | None = None
 
@@ -800,7 +806,7 @@ class NativeAnnotationExportRequest(BaseModel):
 class AnnotationDetectRequest(BaseModel):
     revision: int = Field(ge=0)
     model_source: str
-    confidence: float = Field(0.25, ge=0.01, le=1)
+    confidence: float = Field(DEFAULT_INFERENCE_CONFIDENCE, ge=0.01, le=1)
     iou: float = Field(0.7, ge=0.05, le=1)
 
 
@@ -822,7 +828,7 @@ class AnnotationConfirmAllRequest(BaseModel):
 
 class PrelabelStartRequest(BaseModel):
     model_source: str
-    confidence: float = Field(0.25, ge=0.01, le=1)
+    confidence: float = Field(DEFAULT_INFERENCE_CONFIDENCE, ge=0.01, le=1)
     iou: float = Field(0.7, ge=0.05, le=1)
     overwrite: bool = False
 

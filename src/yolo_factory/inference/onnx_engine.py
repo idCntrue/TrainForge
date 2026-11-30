@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from yolo_factory.common.defaults import DEFAULT_INFERENCE_CONFIDENCE
+
 try:  # OpenCV ships with ultralytics, but keep the import failure readable
     import cv2
 except Exception as exc:  # pragma: no cover - import guard
@@ -124,7 +126,7 @@ def _polygon_from_mask(binary: np.ndarray, width: int, height: int) -> list[floa
 class OnnxDetector:
     """Minimal segment/detect runner around an exported ultralytics ONNX graph."""
 
-    def __init__(self, model_path: str | Path, conf: float = 0.25, iou: float = 0.7) -> None:
+    def __init__(self, model_path: str | Path, conf: float = DEFAULT_INFERENCE_CONFIDENCE, iou: float = 0.7) -> None:
         _require_cv2()
         import onnxruntime as ort
 

@@ -223,6 +223,13 @@ button, input { font: inherit; }
 .metric-inline { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid #e0e6e3; border-radius: 6px; overflow: hidden; }.metric-inline span { display: flex; flex-direction: column; gap: 3px; padding: 12px; color: #687570; font-size: 11px; border-right: 1px solid #e0e6e3; }.metric-inline span:last-child { border-right: 0; }.metric-inline strong { color: #18211f; font-size: 17px; }
 .log-panel { padding: 12px; background: #17221f; border-radius: 6px; color: #d8eee7; display: flex; flex-direction: column; gap: 7px; }.log-panel > div { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; font-size: 12px; }.log-panel code { color: #b7c7c1; font-size: 11px; white-space: pre-wrap; }
 .gate-list { border: 1px solid #e0e6e3; border-radius: 6px; overflow: hidden; }.gate-row { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border-bottom: 1px solid #e0e6e3; }.gate-row:last-child { border-bottom: 0; }.gate-row > div { display: flex; flex-direction: column; gap: 3px; }.gate-row span { color: #687570; font-size: 11px; }
+.model-threshold-panel { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid #e0e6e3; border-radius: 6px; background: #fbfdfc; }
+.model-threshold-heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.model-threshold-heading span { color: #5f6b66; font-size: 12px; }
+.model-threshold-headline { margin: 0; font-size: 15px; }
+.model-threshold-comparison { margin: 0; color: #3d4a44; }
+.model-threshold-detail { color: #6b7772; }
+.model-threshold-warning { margin: 0; color: #b42318; }
 .model-gate-diagnostics { display: flex; flex-direction: column; gap: 12px; }
 .model-gate-loading { padding: 16px; border: 1px solid #e0e6e3; border-radius: 6px; }
 .model-gate-collapse { border-color: #d8dfdc; background: #fff; }
