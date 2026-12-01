@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from collections.abc import Sequence
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import ModelVersionRecord, TrainingRunRecord
@@ -35,6 +35,10 @@ _TRANSITIONS = {
     "cancelled": set(),
     "interrupted": set(),
 }
+
+
+ACTIVE_STATUSES = ("queued", "running", "evaluating", "exporting", "verifying")
+FINISHED_STATUSES = ("completed", "failed", "cancelled", "interrupted")
 
 
 class TrainingRunRepository:
@@ -178,6 +182,30 @@ class TrainingRunRepository:
             TrainingRunRecord.created_at.desc(),
             TrainingRunRecord.id.desc(),
         ).offset(offset).limit(limit)
+        with session_scope(self._registry) as session:
+            return [_to_domain(record) for record in session.scalars(statement)]
+
+    def watch(self, *, finished_since: datetime, limit: int = 50) -> list[TrainingRun]:
+        """Active runs plus the ones that finished inside the notifier window.
+
+        The browser shell polls this to tell the user a run ended while they
+        were on another page. Only runs it could not already have seen are
+        needed, hence the ``finished_since`` bound: a run that completed more
+        than the window ago is old news, not a notification.
+        """
+        statement = (
+            select(TrainingRunRecord)
+            .where(or_(
+                TrainingRunRecord.status.in_(ACTIVE_STATUSES),
+                and_(
+                    TrainingRunRecord.status.in_(FINISHED_STATUSES),
+                    TrainingRunRecord.finished_at.is_not(None),
+                    TrainingRunRecord.finished_at >= finished_since,
+                ),
+            ))
+            .order_by(TrainingRunRecord.updated_at.desc(), TrainingRunRecord.id.desc())
+            .limit(limit)
+        )
         with session_scope(self._registry) as session:
             return [_to_domain(record) for record in session.scalars(statement)]
 

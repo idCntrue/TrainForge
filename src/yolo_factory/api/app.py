@@ -10,7 +10,7 @@ import yaml
 from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -65,6 +65,8 @@ from yolo_factory.api.schemas import (
     TrainingRunPage,
     TrainingRunResponse,
     TrainingRunStatusCounts,
+    TrainingRunWatch,
+    TrainingRunWatchItem,
     ModelVersionCreateRequest,
     ModelVersionResponse,
     ModelGateReportResponse,
@@ -1877,6 +1879,39 @@ def create_app(
                 queued=queued,
             ),
             latest_completed=_training_response(latest) if latest is not None else None,
+        )
+
+    @app.get("/api/training-runs/watch", response_model=TrainingRunWatch)
+    def training_runs_watch(
+        window_minutes: int = Query(default=15, ge=1, le=120),
+    ) -> TrainingRunWatch:
+        """Active runs plus recent completions for the shell's notifier.
+
+        The progress sync matters here: without it a run that ended while the
+        user was on another page would still read "running" in the registry,
+        and the notification would never fire.
+        """
+        sync_active_training_progress()
+        since = datetime.now(timezone.utc) - timedelta(minutes=window_minutes)
+        runs = training_repository.watch(finished_since=since)
+        return TrainingRunWatch(
+            items=[
+                TrainingRunWatchItem(
+                    id=run.id,
+                    name=run.spec.name,
+                    task_type=run.spec.task_type,
+                    status=run.status,
+                    progress=run.progress,
+                    message=run.message,
+                    finished_at=run.finished_at,
+                    epoch=run.epoch,
+                    total_epochs=run.total_epochs,
+                    metrics=run.metrics,
+                    updated_at=run.updated_at,
+                )
+                for run in runs
+            ],
+            window_minutes=window_minutes,
         )
 
     @app.get("/api/training-runs/{run_id}", response_model=TrainingRunResponse)

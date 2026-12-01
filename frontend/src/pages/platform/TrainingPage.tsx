@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Button, Drawer, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Select, Space, Spin, Tabs } from 'antd'
-import { Box, ChevronRight, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Square } from 'lucide-react'
+import { Alert, Button, Drawer, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Select, Space, Spin, Tabs, Tooltip } from 'antd'
+import { Bell, BellOff, Box, ChevronRight, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Square } from 'lucide-react'
 
 import { ApiError, api, type TrainingResourceCleanupResult, type TrainingRunCountsApiResponse, type TrainingRunDetailsApiResponse, type TrainingStorageErrorDetail } from '../../api'
 import { PageHeader } from '../../components/platform/PageHeader'
@@ -90,6 +90,11 @@ export default function TrainingPage() {
   const [noteEditorOpen, setNoteEditorOpen] = useState(false)
   const [noteDraft, setNoteDraft] = useState('')
   const [noteSaving, setNoteSaving] = useState(false)
+  // Training can outlast the time the user spends on this page, so the shell
+  // notifier asks for the browser's permission here, on a click of its own.
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  )
   const [form] = Form.useForm<CreateTrainingRunInput>()
   const [modelForm] = Form.useForm<{ name: string; version: string }>()
   const selectedClasses = Form.useWatch('selectedClasses', { form, preserve: true }) ?? []
@@ -129,6 +134,17 @@ export default function TrainingPage() {
       message.error(error instanceof Error ? error.message : '加载训练运行失败')
     } finally {
       setLoading(false)
+    }
+  }
+  const requestTrainingNotifications = async () => {
+    if (typeof Notification === 'undefined') return
+    try {
+      const permission = await Notification.requestPermission()
+      setNotificationPermission(permission)
+      if (permission === 'granted') message.success('训练完成时会发浏览器通知')
+      else if (permission === 'denied') message.info('浏览器已拒绝通知；可在地址栏左侧的站点设置里允许')
+    } catch {
+      message.error('浏览器不支持通知')
     }
   }
   useEffect(() => {
@@ -415,7 +431,13 @@ export default function TrainingPage() {
 
   return <div className="platform-stack training-page">
     {handoffError && <Alert type="error" showIcon message="无法打开新数据集的训练表单" description={handoffError + ' 请检查发布状态后重新进入此页面；未创建任何训练任务。'} />}
-    <PageHeader title="训练运行" description="从已发布数据集发起训练，盯住进度和指标，训完直接注册模型。" actions={<Space><Button icon={<RefreshCw size={16} />} onClick={() => void refresh()}>刷新</Button><Button type="primary" icon={<Plus size={16} />} onClick={openCreateDrawer}>创建训练</Button></Space>} />
+    <PageHeader title="训练运行" description="从已发布数据集发起训练，盯住进度和指标，训完直接注册模型。" actions={<Space>
+      {notificationPermission === 'default' && <Button icon={<Bell size={16} />} onClick={() => void requestTrainingNotifications()}>训练完成时通知</Button>}
+      {notificationPermission === 'granted' && <Tooltip title="训练完成时会发浏览器通知"><Button icon={<Bell size={16} />} aria-label="训练完成通知已开启" /></Tooltip>}
+      {notificationPermission === 'denied' && <Tooltip title="浏览器已拒绝通知；可在地址栏左侧的站点设置里允许"><Button disabled icon={<BellOff size={16} />} aria-label="训练完成通知未开启" /></Tooltip>}
+      <Button icon={<RefreshCw size={16} />} onClick={() => void refresh()}>刷新</Button>
+      <Button type="primary" icon={<Plus size={16} />} onClick={openCreateDrawer}>创建训练</Button>
+    </Space>} />
 
     <div className="training-overview">
       <button type="button" className={`training-overview-card${filter === 'active' ? ' active' : ''}`} onClick={() => changeFilter('active')}>

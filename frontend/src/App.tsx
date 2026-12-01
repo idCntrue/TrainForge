@@ -80,6 +80,7 @@ import { MobileBottomNavigation } from './components/mobile/MobileBottomNavigati
 import { MobileRecordCard } from './components/mobile/MobileRecordCard'
 import { dashboardDataFromOverview } from './platform/apiPlatformRepository'
 import { useMobileViewport } from './responsive/useMobileViewport'
+import { useTrainingRunNotifications } from './pages/platform/training/useTrainingRunNotifications'
 import {
   api,
   type DashboardSummary,
@@ -251,6 +252,11 @@ function App() {
       onOk: async () => { await guard.save(); commitNavigation(nextView, options) },
     })
   }, [commitNavigation])
+
+  // Training finishes from the shell, not the training page, so the notice
+  // reaches the user wherever they are in the app.
+  const openTrainingPage = useCallback(() => navigate('training'), [navigate])
+  useTrainingRunNotifications(openTrainingPage)
 
   useEffect(() => {
     const initialView = viewFromPath(window.location.pathname)

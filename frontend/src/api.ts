@@ -679,6 +679,25 @@ export interface TrainingRunPageApiResponse {
   latest_completed: TrainingRunApiResponse | null
 }
 
+export interface TrainingRunWatchItemApiResponse {
+  id: string
+  name: string
+  task_type: 'detect' | 'segment'
+  status: TrainingRunStatus
+  progress: number
+  message: string
+  finished_at: string | null
+  updated_at: string
+  epoch: number | null
+  total_epochs: number | null
+  metrics: Record<string, number | null>
+}
+
+export interface TrainingRunWatchApiResponse {
+  items: TrainingRunWatchItemApiResponse[]
+  window_minutes: number
+}
+
 export interface TrainingRunPageQuery {
   group: 'all' | 'active' | 'done' | 'problem'
   taskType?: 'detect' | 'segment'
@@ -810,6 +829,7 @@ export interface CreateTrainingRunApiRequest {
 
 export interface TrainingApiClient {
   listTrainingRuns(): Promise<TrainingRunApiResponse[]>
+  watchTrainingRuns(windowMinutes?: number): Promise<TrainingRunWatchApiResponse>
   listTrainingRunPage(query: TrainingRunPageQuery): Promise<TrainingRunPageApiResponse>
   getTrainingRun(id: string): Promise<TrainingRunApiResponse>
   createTrainingRun(input: CreateTrainingRunApiRequest): Promise<TrainingRunApiResponse>
@@ -1633,6 +1653,7 @@ export const api = {
   createDatabaseBackup: () => postJson<DatabaseBackupInfo>('/operations/database-backups', {}),
   cleanupTrainingResources: () => postJson<TrainingResourceCleanupResult>('/training-resources/cleanup', {}),
   listTrainingRuns: () => getJson<TrainingRunApiResponse[]>('/training-runs'),
+  watchTrainingRuns: (windowMinutes = 15) => getJson<TrainingRunWatchApiResponse>(`/training-runs/watch?window_minutes=${windowMinutes}`),
   listTrainingRunPage: ({ group, taskType, search, limit, offset }: TrainingRunPageQuery) => {
     const params = new URLSearchParams({ group, limit: String(limit), offset: String(offset) })
     if (taskType) params.set('task_type', taskType)

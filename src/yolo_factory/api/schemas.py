@@ -517,6 +517,33 @@ class TrainingRunPage(BaseModel):
     latest_completed: TrainingRunResponse | None = None
 
 
+class TrainingRunWatchItem(BaseModel):
+    """Minimal run state for the shell's completion notifier.
+
+    The browser polls this every 20–60 seconds while training runs. Sending the
+    full TrainingRunResponse (config, artifacts, aliases, ~40 fields) would make
+    a routine poll needlessly heavy, so only the fields the notification text
+    and its next-step buttons need are included.
+    """
+
+    id: str
+    name: str
+    task_type: str
+    status: str
+    progress: float
+    message: str
+    finished_at: datetime | None
+    updated_at: datetime
+    epoch: int | None = None
+    total_epochs: int | None = None
+    metrics: dict[str, float | None] = Field(default_factory=dict)
+
+
+class TrainingRunWatch(BaseModel):
+    items: list[TrainingRunWatchItem]
+    window_minutes: int
+
+
 class ModelVersionCreateRequest(BaseModel):
     training_run_id: str
     name: str = Field(min_length=1, max_length=200)

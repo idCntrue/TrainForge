@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from yolo_factory.api.app import create_app
 from yolo_factory.registry.database import create_registry, session_scope
-from yolo_factory.registry.models import AnnotationExport, DatasetRelease, ImportedModelRecord, Task
+from yolo_factory.registry.models import AnnotationExport, DatasetRelease, ImportedModelRecord, Task, TrainingRunRecord
 from yolo_factory.inference.repository import InferenceRunRepository
 from yolo_factory.training.models import TrainingRunSpec
 from yolo_factory.training.repository import TrainingRunRepository
@@ -148,6 +149,54 @@ def test_training_runs_page_reports_counts_and_paging(tmp_path: Path) -> None:
         assert problem["total"] == 1
         assert [item["id"] for item in problem["items"]] == ["run-1"]
         assert problem["offset"] == 0
+
+
+def test_watch_returns_active_runs_and_only_recent_completions(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation")
+    repository = app.state.training_repository
+    spec = TrainingRunSpec(
+        name="watch run",
+        task_type="detect",
+        dataset_release_id="dataset-lights-1.0.0",
+        base_model="yolo11n.pt",
+        epochs=1,
+        batch=1,
+        image_size=320,
+        device="cpu",
+    )
+    for run_id in ("run-queued", "run-active", "run-finished", "run-old"):
+        repository.create(spec, run_id=run_id)
+    # Runs inserted straight into the registry have no executor process; a real
+    # refresh would mark them interrupted and hide what this test asserts.
+    app.state.training_executor.refresh = lambda run_id: repository.get_required(run_id)
+
+    with TestClient(app) as client:
+        repository.transition("run-active", "running")
+        repository.transition("run-finished", "running")
+        repository.transition("run-finished", "failed")
+        repository.transition("run-old", "running")
+        repository.transition("run-old", "failed")
+        # Completed two hours ago: outside the notifier window, so the browser
+        # must not pop a "training finished" toast when it opens the app.
+        with session_scope(app.state.registry) as session:
+            record = session.get(TrainingRunRecord, "run-old")
+            assert record is not None
+            record.finished_at = datetime.now(timezone.utc) - timedelta(hours=2)
+
+        body = client.get("/api/training-runs/watch").json()
+        assert body["window_minutes"] == 15
+        items = {item["id"]: item for item in body["items"]}
+        assert set(items) == {"run-queued", "run-active", "run-finished"}
+        assert items["run-active"]["status"] == "running"
+        assert items["run-finished"]["status"] == "failed"
+        assert items["run-finished"]["finished_at"] is not None
+        # The poll only needs the fields the notification renders.
+        assert {"id", "name", "status", "finished_at", "metrics"} <= set(items["run-finished"])
+
+        narrow = client.get("/api/training-runs/watch?window_minutes=1").json()
+        assert narrow["window_minutes"] == 1
+        assert {item["id"] for item in narrow["items"]} == {"run-queued", "run-active", "run-finished"}
 
 
 def test_note_endpoint_edits_and_clears_a_finished_run_note(tmp_path: Path) -> None:

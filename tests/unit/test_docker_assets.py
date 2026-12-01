@@ -183,14 +183,15 @@ def test_delivery_report_route_is_framable_same_origin() -> None:
 
 
 def test_release_version_metadata_is_consistent() -> None:
-    assert 'version = "0.4.1"' in _text("pyproject.toml")
-    assert '"version": "0.4.1"' in _text("frontend/package.json")
-    assert '"version": "0.4.1"' in _text("frontend/package-lock.json")
+    assert 'version = "0.4.2"' in _text("pyproject.toml")
+    assert '"version": "0.4.2"' in _text("frontend/package.json")
+    assert '"version": "0.4.2"' in _text("frontend/package-lock.json")
     # The version lives in one constant now; app.py consumes it.
-    assert 'APP_VERSION = "0.4.1"' in _text("src/yolo_factory/__init__.py")
+    assert 'APP_VERSION = "0.4.2"' in _text("src/yolo_factory/__init__.py")
     assert "version=APP_VERSION" in _text("src/yolo_factory/api/app.py")
-    assert "version-0.4.1" in _text("README.md")
-    assert "version-0.4.1" in _text("README_EN.md")
+    assert "version-0.4.2" in _text("README.md")
+    assert "version-0.4.2" in _text("README_EN.md")
+    assert "## 0.4.2 - 2026-12-01" in _text("CHANGELOG.md")
     assert "## 0.4.1 - 2026-11-30" in _text("CHANGELOG.md")
     assert "## 0.2.6-rc.1 - 2026-08-03" in _text("CHANGELOG.md")
 

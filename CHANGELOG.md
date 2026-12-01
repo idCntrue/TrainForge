@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.4.2 - 2026-12-01
+
+- Announce finished training runs from any page. Until now a run's result was only visible by staying on the training page and refreshing; the signed-in shell now checks run state on its own (30 s foreground, 90 s in a hidden tab) and shows a bottom-right notice with a 查看训练结果 button when a run moves from active to completed, failed, cancelled or interrupted. The training page gains a 训练完成时通知 button that asks for the browser's notification permission once, so a run that ends while the user is in another app still produces a system notification. A lightweight `GET /api/training-runs/watch?window_minutes=15` returns only active runs plus those that finished inside the window (no config, artifacts or class aliases) and pulls runner-written progress into the registry on each call, so a run that ends away from the training page is recorded and announced. Each browser remembers the run ids it already announced, so a refresh or two open tabs do not repeat a notice, and the first load only establishes a baseline instead of replaying old completions.
+
 ## 0.4.1 - 2026-11-30
 
 - Fix the blank delivery-report preview. nginx stamped `X-Frame-Options: DENY` on every response, so the browser refused the same-origin iframe and showed "refused to connect". The document route now relies on the API's own `SAMEORIGIN` and the nginx location for that path no longer declares the header, so no conflicting pair can block the frame; every other route keeps `DENY`.
