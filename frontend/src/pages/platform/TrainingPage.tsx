@@ -95,6 +95,18 @@ export default function TrainingPage() {
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   )
+  // The training runs on this machine, so its GPU is what the creation form's
+  // VRAM suggestion has to be based on.
+  const [gpu, setGpu] = useState<{ name: string | null; memoryGb: number | null } | null>(null)
+  useEffect(() => {
+    let alive = true
+    api.health().then((status) => {
+      if (!alive || !status.gpu?.available) return
+      const bytes = status.gpu.memory_bytes
+      setGpu({ name: status.gpu.device, memoryGb: bytes ? bytes / 1024 ** 3 : null })
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [])
   const [form] = Form.useForm<CreateTrainingRunInput>()
   const [modelForm] = Form.useForm<{ name: string; version: string }>()
   const selectedClasses = Form.useWatch('selectedClasses', { form, preserve: true }) ?? []
@@ -578,6 +590,8 @@ export default function TrainingPage() {
       activeTask={activeTask}
       activeDevice={activeDevice}
       activePreset={activePreset}
+      gpuName={gpu?.name}
+      gpuMemoryGb={gpu?.memoryGb}
       useCustomWeight={useCustomWeight}
       customWeightFile={customWeightFile}
       weightUploadProgress={weightUploadProgress}

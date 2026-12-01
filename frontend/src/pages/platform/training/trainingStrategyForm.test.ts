@@ -10,6 +10,12 @@ describe('training strategy form', () => {
     expect(strategyPatchForPreset('gpu-quality', 'segment', '0')).toMatchObject({ epochs: 200, batch: 8, imageSize: 640, patience: 30, closeMosaic: 10, augmentProfile: 'standard' })
   })
 
+  it('uses a measured VRAM batch for the GPU preset when one is supplied', () => {
+    expect(strategyPatchForPreset('gpu-quality', 'detect', 'cuda:0', {}, 16).batch).toBe(16)
+    expect(strategyPatchForPreset('gpu-quality', 'detect', 'cuda:0').batch).toBe(8)
+    expect(strategyPatchForPreset('smoke', 'detect', 'cuda:0', {}, 16).batch).toBe(1)
+  })
+
   it('starts with values matching the CPU balanced preset', () => {
     expect(trainingFormInitialValues).toMatchObject(strategyPatchForPreset('cpu-balanced', 'detect', 'cpu'))
   })

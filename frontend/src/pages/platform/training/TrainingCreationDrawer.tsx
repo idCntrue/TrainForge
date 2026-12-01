@@ -10,6 +10,7 @@ import { buildConfirmationRows, moveWizardStep, trainingCreationSteps } from './
 import { augmentationPatchForProfile, isStrategyField, strategyPatchForPreset, validateCloseMosaic } from './trainingStrategyForm'
 import { cpuTrainingPolicy } from './trainingResourcePolicy'
 import { trainingFormInitialValues } from './trainingFormDefaults'
+import { recommendTrainingSettings, VRAM_MEASUREMENT_BASIS } from './trainingVramRecommendation'
 
 type PresetId = NonNullable<CreateTrainingRunInput['presetId']>
 type WizardTask = { id: string; task_type: TaskType; classes: string[]; class_display_names: Record<string, string> }
@@ -24,6 +25,8 @@ interface ContentProps {
   activeTask: TaskType
   activeDevice: string
   activePreset: PresetId
+  gpuName?: string | null
+  gpuMemoryGb?: number | null
   activeAugmentProfile?: 'conservative' | 'standard'
   useCustomWeight: boolean
   customWeightFile: File | null
@@ -91,6 +94,14 @@ function SectionHeading({ title, hint }: { title: string; hint: string }) {
 export function TrainingCreationWizardContent(props: ContentProps) {
   const policy = cpuTrainingPolicy(props.activeTask)
   const epochs = Form.useWatch('epochs', { form: props.form, preserve: true }) ?? props.form.getFieldValue('epochs')
+  const activeImageSize = Form.useWatch('imageSize', { form: props.form, preserve: true }) ?? props.form.getFieldValue('imageSize')
+  const isGpu = !props.activeDevice.toLowerCase().startsWith('cpu')
+  const recommendFor = (imageSize: number) => recommendTrainingSettings({
+    vramGb: props.gpuMemoryGb,
+    task: props.activeTask,
+    imageSize,
+  })
+  const recommendation = isGpu && props.gpuMemoryGb ? recommendFor(activeImageSize) : null
   const datasetTask = props.tasks.find((item) => item.task_type === props.activeTask)
   const classOptions = (datasetTask?.classes ?? []).map((value) => ({
     value,
@@ -98,7 +109,12 @@ export function TrainingCreationWizardContent(props: ContentProps) {
   }))
   const applyPreset = (presetId: PresetId) => {
     try {
-      props.form.setFieldsValue(strategyPatchForPreset(presetId, props.activeTask, props.activeDevice, props.form.getFieldsValue()))
+      const patch = strategyPatchForPreset(presetId, props.activeTask, props.activeDevice, props.form.getFieldsValue())
+      // The GPU preset's batch is measured against this machine's VRAM instead
+      // of the fixed 8 it falls back to on unmeasured cards.
+      const targetSize = typeof patch.imageSize === 'number' ? patch.imageSize : activeImageSize
+      const rec = presetId === 'gpu-quality' && isGpu ? recommendFor(targetSize) : null
+      props.form.setFieldsValue(rec ? { ...patch, batch: rec.batch } : patch)
     } catch {
       props.form.setFieldValue('presetId', 'custom')
     }
@@ -151,6 +167,16 @@ export function TrainingCreationWizardContent(props: ContentProps) {
         <Form.Item name="device" label="训练设备" extra={props.activeDevice === 'cpu' ? `CPU 安全模式：Batch 上限 ${policy.maxBatch}，图像尺寸上限 ${policy.maxImageSize}。` : '使用本机显卡训练，通常比 CPU 快一到两个数量级。'}>
           <Select options={[{ value: 'cpu', label: 'CPU（安全，但慢）' }, { value: 'cuda:0', label: 'GPU 0（推荐）' }]} />
         </Form.Item>
+        {isGpu && props.gpuMemoryGb ? (recommendation
+          ? <Alert
+            className="training-vram-hint"
+            type={recommendation.fits ? 'info' : 'warning'}
+            showIcon
+            message={`按本机显存推荐：${recommendation.model} · batch ${recommendation.batch}${recommendation.fits ? '' : '（可能超出显存）'}`}
+            description={`${props.gpuName ?? '本机显卡'} 显存 ${props.gpuMemoryGb.toFixed(1)} GB，该配置实测峰值 ${recommendation.peakGb} GB。依据：${VRAM_MEASUREMENT_BASIS}。`}
+            action={<Button size="small" onClick={() => props.form.setFieldsValue({ baseModel: recommendation.model, batch: recommendation.batch })}>应用建议</Button>}
+          />
+          : <Alert type="info" showIcon message="当前输入尺寸没有实测显存数据" description="已实测 640 和 1280 两种输入尺寸，其他尺寸请参考实测值保守设置 batch。" />) : null}
         <Form.Item name="presetId" label="训练方案"><Segmented block onChange={(value) => applyPreset(value as PresetId)} options={availablePresets} /></Form.Item>
         <p className="training-preset-hint">{presetHints[props.activePreset]}</p>
         <div className="form-grid">

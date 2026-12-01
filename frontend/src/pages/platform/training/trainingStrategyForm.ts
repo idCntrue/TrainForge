@@ -15,11 +15,13 @@ const presetValues = {
   'gpu-quality': { epochs: 200, imageSize: 640, patience: 30, optimizer: 'auto', closeMosaic: 10, augmentProfile: 'standard', augmentation: standard },
 } as const
 
-export function strategyPatchForPreset(presetId: PresetId, task: TaskType, device: string, current: Partial<CreateTrainingRunInput> = {}): Partial<CreateTrainingRunInput> {
+export function strategyPatchForPreset(presetId: PresetId, task: TaskType, device: string, current: Partial<CreateTrainingRunInput> = {}, gpuBatch?: number): Partial<CreateTrainingRunInput> {
   if (presetId === 'custom') return { ...current, presetId }
   const isCpu = device.toLowerCase().startsWith('cpu')
   if (presetId === 'gpu-quality' && isCpu) throw new Error('GPU 高质量预设需要 CUDA 设备')
-  const batch = presetId === 'smoke' ? 1 : isCpu ? (task === 'segment' ? 1 : 2) : 8
+  // The GPU batch comes from a VRAM measurement when one is available; 8 stays
+  // the fallback for cards we have not measured.
+  const batch = presetId === 'smoke' ? 1 : isCpu ? (task === 'segment' ? 1 : 2) : (gpuBatch ?? 8)
   return { presetId, batch, ...presetValues[presetId], augmentation: { ...presetValues[presetId].augmentation } }
 }
 

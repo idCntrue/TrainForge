@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.4.3 - 2026-12-01
+
+- Recommend a model and batch from this machine's VRAM on the training creation form. The page reads GPU memory from `/api/health` and, when a GPU is selected, shows a one-click suggestion (model + batch + measured peak) backed by measurements on the user's RTX 4060 Laptop 8 GB: 640 input suggests yolo26s batch 16 (4.26 GB peak), 1280 suggests yolo26s batch 4 (4.65 GB); segment at 640 suggests yolo26s-seg batch 8 (2.78 GB). Only combinations that were actually measured are suggested (no interpolation), the budget is 65% of total VRAM, and unmeasured image sizes say so instead of showing a made-up number. The GPU-quality preset now takes its batch from the same measurement instead of the fixed 8.
+
 ## 0.4.2 - 2026-12-01
 
 - Announce finished training runs from any page. Until now a run's result was only visible by staying on the training page and refreshing; the signed-in shell now checks run state on its own (30 s foreground, 90 s in a hidden tab) and shows a bottom-right notice with a 查看训练结果 button when a run moves from active to completed, failed, cancelled or interrupted. The training page gains a 训练完成时通知 button that asks for the browser's notification permission once, so a run that ends while the user is in another app still produces a system notification. A lightweight `GET /api/training-runs/watch?window_minutes=15` returns only active runs plus those that finished inside the window (no config, artifacts or class aliases) and pulls runner-written progress into the registry on each call, so a run that ends away from the training page is recorded and announced. Each browser remembers the run ids it already announced, so a refresh or two open tabs do not repeat a notice, and the first load only establishes a baseline instead of replaying old completions.

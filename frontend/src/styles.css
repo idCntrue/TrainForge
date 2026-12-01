@@ -906,6 +906,7 @@ button, input { font: inherit; }
 .training-wizard-section-head p { margin: 3px 0 0; color: #7b8884; font-size: 12px; line-height: 1.6; }
 .training-wizard-step-content .training-wizard-section-head:not(:first-child) { margin-top: 20px; }
 .training-preset-hint { margin: -6px 0 16px; padding: 8px 11px; border-radius: 6px; background: #f3f7f5; color: #5d6f67; font-size: 12px; line-height: 1.6; }
+.training-vram-hint { margin: -8px 0 16px; }
 .training-class-select-actions { display: flex; align-items: center; gap: 4px; margin: -10px 0 12px; color: #7b8884; font-size: 11.5px; }
 .training-class-select-actions .ant-btn { padding: 0 4px; font-size: 11.5px; }
 .training-wizard-advanced { margin: 0 0 14px; border: 1px dashed #dfe6e3; border-radius: 6px; }

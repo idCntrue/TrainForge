@@ -12,9 +12,10 @@ const props = {
   onWeightFileChange: () => undefined, onStorageFailureClose: () => undefined,
 }
 
-function Harness({ step, initialValues }: { step: number; initialValues?: Record<string, unknown> }) {
+function Harness({ step, initialValues, overrides }: { step: number; initialValues?: Record<string, unknown>; overrides?: Record<string, unknown> }) {
   const [form] = Form.useForm()
-  return <Form form={form} initialValues={initialValues}><TrainingCreationWizardContent {...props} form={form} step={step} /></Form>
+  const merged = { ...props, ...overrides } as typeof props
+  return <Form form={form} initialValues={initialValues}><TrainingCreationWizardContent {...merged} form={form} step={step} /></Form>
 }
 
 describe('TrainingCreationDrawer', () => {
@@ -42,6 +43,36 @@ describe('TrainingCreationDrawer', () => {
     const html = renderToStaticMarkup(<Harness step={3} />)
     expect(html).toContain('training-wizard-body')
     expect(html).toContain('启动前确认')
+  })
+
+  it('suggests a measured model and batch when a GPU is selected', () => {
+    const html = renderToStaticMarkup(<Harness
+      step={1}
+      initialValues={{ task: 'detect', device: 'cuda:0', imageSize: 640, batch: 8 }}
+      overrides={{ activeTask: 'detect', activeDevice: 'cuda:0', gpuName: 'NVIDIA GeForce RTX 4060 Laptop GPU', gpuMemoryGb: 8 }}
+    />)
+    expect(html).toContain('按本机显存推荐：yolo26s.pt · batch 16')
+    expect(html).toContain('4.26 GB')
+    expect(html).toContain('应用建议')
+  })
+
+  it('says so instead of guessing when the image size was never measured', () => {
+    const html = renderToStaticMarkup(<Harness
+      step={1}
+      initialValues={{ task: 'detect', device: 'cuda:0', imageSize: 1024, batch: 8 }}
+      overrides={{ activeTask: 'detect', activeDevice: 'cuda:0', gpuMemoryGb: 8 }}
+    />)
+    expect(html).toContain('当前输入尺寸没有实测显存数据')
+    expect(html).not.toContain('按本机显存推荐')
+  })
+
+  it('shows no VRAM suggestion on the CPU device', () => {
+    const html = renderToStaticMarkup(<Harness
+      step={1}
+      initialValues={{ task: 'detect', device: 'cpu', imageSize: 640, batch: 2 }}
+      overrides={{ activeTask: 'detect', activeDevice: 'cpu', gpuMemoryGb: 8 }}
+    />)
+    expect(html).not.toContain('按本机显存推荐')
   })
 
   it('summarizes preserved values from fields that are no longer mounted', () => {
