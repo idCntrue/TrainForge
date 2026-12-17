@@ -31,6 +31,7 @@ import {
   usagePercent,
 } from './systemPresentation'
 import type { DiagnosticState } from './systemPresentation'
+import './systemPage.css'
 
 const AUTO_REFRESH_KEY = 'trainforge.system.autoRefresh'
 const AUTO_REFRESH_OPTIONS = [
@@ -260,11 +261,11 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
         />
       </section>
 
-      <div className="platform-split-grid system-split">
-        <section className="platform-panel">
+      <div className="system-dashboard-grid">
+        <section className="platform-panel system-dashboard-panel" tabIndex={0} aria-labelledby="system-storage-heading">
           <div className="platform-panel-heading">
             <div>
-              <h3>存储与数据库</h3>
+              <h3 id="system-storage-heading">存储与数据库</h3>
               <p>训练产物、数据集与注册表都落在同一块盘上</p>
             </div>
           </div>
@@ -327,10 +328,10 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
           </div>
         </section>
 
-        <section className="platform-panel">
+        <section className="platform-panel system-dashboard-panel" tabIndex={0} aria-labelledby="system-compute-heading">
           <div className="platform-panel-heading">
             <div>
-              <h3>计算资源</h3>
+              <h3 id="system-compute-heading">计算资源</h3>
               <p>推理与训练共享这台机器的 CPU 和内存</p>
             </div>
           </div>
@@ -385,13 +386,10 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
             </div>
           </div>
         </section>
-      </div>
-
-      <div className="platform-split-grid system-split">
-        <section className="platform-panel">
+        <section className="platform-panel system-dashboard-panel" tabIndex={0} aria-labelledby="system-checks-heading">
           <div className="platform-panel-heading">
             <div>
-              <h3>体检清单</h3>
+              <h3 id="system-checks-heading">体检清单</h3>
               <p>一眼看出哪一项需要处理</p>
             </div>
           </div>
@@ -409,10 +407,10 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
           </ul>
         </section>
 
-        <section className="platform-panel">
+        <section className="platform-panel system-dashboard-panel" tabIndex={0} aria-labelledby="system-environment-heading">
           <div className="platform-panel-heading">
             <div>
-              <h3>运行环境</h3>
+              <h3 id="system-environment-heading">运行环境</h3>
               <p>{`${window.location.origin}/api`}</p>
             </div>
           </div>

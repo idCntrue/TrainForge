@@ -1,0 +1,79 @@
+/* System dashboard: all visual treatments are scoped to this page. */
+.system-page {
+  min-width: 0;
+  gap: 12px;
+}
+
+.system-page .system-summary,
+.system-page .system-tile,
+.system-page .system-dashboard-panel {
+  border-color: #d8e9e7;
+  border-radius: 10px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, .97), rgba(242, 250, 249, .95));
+  box-shadow: 0 5px 20px rgba(31, 99, 92, .05), inset 0 1px 0 #fff;
+}
+
+.system-page .system-summary {
+  border-left-width: 3px;
+  border-left-color: #2f855a;
+  background: linear-gradient(100deg, #f0faf6, #f5fafc 65%, #fff);
+}
+.system-page .system-summary.warn { border-left-color: #d18b1f; background: linear-gradient(100deg, #fff9ef, #fff); }
+.system-page .system-summary.error { border-left-color: #c53b32; background: linear-gradient(100deg, #fff4f2, #fff); }
+.system-page .system-summary.unknown { border-left-color: #9aa5a1; }
+.system-page .system-tile { min-width: 0; }
+.system-page .system-tile strong,
+.system-page .system-bar-label strong,
+.system-page .system-job strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.025em;
+}
+.system-page .system-tile small { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.system-page .system-dashboard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+.system-page .system-dashboard-panel { min-width: 0; }
+.system-page .system-dashboard-panel:focus-visible { outline: 2px solid #278f7b; outline-offset: 2px; }
+.system-page .system-dashboard-panel .platform-panel-heading h3 { color: #164d47; }
+.system-page .system-dashboard-panel .platform-panel-heading p { overflow-wrap: anywhere; }
+.system-page .system-kv-list { border-top-color: #dcece9; }
+.system-page .system-kv { border-bottom-color: #e7f0ee; }
+.system-page .system-check-list li,
+.system-page .system-job,
+.system-page .system-backup-list li { border-color: #dfede9; background: rgba(247, 252, 250, .85); }
+.system-page .system-backup-list small { white-space: normal; overflow-wrap: anywhere; }
+
+@media (min-width: 1201px) {
+  .content:has(.system-page) { overflow: hidden; padding-bottom: 18px; }
+  .system-page { height: 100%; min-height: 0; }
+  .system-page > .platform-page-header,
+  .system-page > .system-summary,
+  .system-page > .system-metric-grid { flex: 0 0 auto; }
+  .system-page > .ant-alert { flex: 0 1 auto; min-height: 0; max-height: 95px; overflow-y: auto; }
+  .system-page .system-summary { padding: 10px 14px; gap: 8px 12px; }
+  .system-page .system-summary-checks { gap: 5px; }
+  .system-page .system-chip { padding: 2px 7px; }
+  .system-page .system-metric-grid { gap: 12px; }
+  .system-page .system-tile { min-height: 82px; padding: 12px 14px; }
+  .system-page .system-dashboard-grid { flex: 1 1 0; min-height: 0; grid-template-columns: 1.1fr 1.1fr 1fr 1fr; }
+  .system-page .system-dashboard-panel { min-height: 0; overflow: auto; padding: 15px; scrollbar-width: thin; overscroll-behavior: contain; }
+  .system-page .system-dashboard-panel .platform-panel-heading { margin-bottom: 12px; }
+  .system-page .system-kv { grid-template-columns: 78px minmax(0, 1fr); gap: 8px; padding: 7px 0; }
+  .system-page .system-jobs { grid-template-columns: 1fr; gap: 6px; }
+  .system-page .system-job { flex-direction: row; align-items: center; }
+  .system-page .system-job > div { gap: 12px; }
+}
+
+@media (max-width: 1200px) and (min-width: 768px) {
+  .system-page .system-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 767px) {
+  .system-page .system-metric-grid,
+  .system-page .system-dashboard-grid { grid-template-columns: minmax(0, 1fr); }
+  .system-page .system-summary { align-items: flex-start; }
+  .system-page .system-summary-checks { width: 100%; }
+  .system-page .system-dashboard-panel { padding: 16px; }
+  .system-page .system-job .ant-btn { min-height: 44px; padding-inline: 8px; }
+  .system-page .system-backup-heading .ant-btn { min-height: 44px; }
+  .system-page .platform-page-actions .ant-select-selector { min-height: 44px; align-items: center; }
+}
