@@ -1,3 +1,4 @@
+import copy
 import json
 import zipfile
 from pathlib import Path
@@ -248,6 +249,79 @@ def test_report_html_is_standalone_and_escaped(tmp_path: Path) -> None:
     # The document must be openable from disk with no platform assets.
     assert 'src="http' not in html
     assert "url(http" not in html
+
+
+def test_reader_page_explains_metrics_without_losing_technical_evidence(tmp_path: Path) -> None:
+    storage, registry = _fixture(tmp_path)
+    report = build_delivery_report(registry, storage, release_id="dataset-lights-1.0.0", model_id="model-001")
+    report["project"]["display_names"] = {"light": "缺板"}
+    html = render_report_html(report)
+    reader = html[html.index('<section class="sheet reader-sheet">'):html.index('技术附录：交付结论')]
+    assert "一页看懂" in reader
+    assert "找的是：缺板" in reader
+    assert "42.0%" in reader and "置信度不是准确概率" in reader
+    assert "90.0%" in reader and "95.0%" in reader and "92.0%" in reader
+    assert "阈值评估（test 集）" in reader
+    assert "误报 1，漏掉 1" in reader
+    assert "交付基线" in reader
+    for title in ("数据集", "训练过程", "模型验收", "独立评估", "风险与局限", "证据清单", "术语小词典"):
+        assert title in html
+    assert "0.9000" in html and "test-0.jpg" in html and "b" * 64 in html
+
+
+@pytest.mark.parametrize("status, expected", [
+    ("trial", "可以先试用"),
+    ("insufficient", "现有证据不足"),
+])
+def test_reader_page_follows_verdict_and_handles_missing_evidence(tmp_path: Path, status: str, expected: str) -> None:
+    storage, registry = _fixture(tmp_path)
+    report = copy.deepcopy(build_delivery_report(registry, storage, release_id="dataset-lights-1.0.0", model_id="model-001"))
+    report["verdict"]["status"] = status
+    report["evaluation"] = None
+    report["training"]["test_metrics"] = None
+    report["training"]["quality_report"] = None
+    report["training"]["image_size"] = None
+    report["project"]["task_type"] = "segment"
+    report["training"]["selected_classes"] = ["light", "<object>"]
+    html = render_report_html(report)
+    reader = html[html.index('<section class="sheet reader-sheet">'):html.index('技术附录：交付结论')]
+    assert expected in reader
+    assert "标出目标的具体轮廓" in reader
+    assert "light、&lt;object&gt;" in reader
+    assert "尚无可用的推荐阈值" in reader
+    assert "没有可用的评估数据" in reader
+    assert "没有可用的错例统计" in reader
+    assert "训练输入尺寸未记录" in reader
+
+
+def test_reader_page_uses_test_metrics_with_explicit_source_when_threshold_missing(tmp_path: Path) -> None:
+    storage, registry = _fixture(tmp_path)
+    report = build_delivery_report(registry, storage, release_id="dataset-lights-1.0.0", model_id="model-001")
+    report["evaluation"] = None
+    html = render_report_html(report)
+    reader = html[html.index('<section class="sheet reader-sheet">'):html.index('技术附录：交付结论')]
+    assert "独立测试集 · recall：0.9000" in reader
+    assert "独立测试集 · precision：0.9500" in reader
+    assert "独立测试集 · map50_95：0.6000" in reader
+    assert "尚无可用的推荐阈值" in reader
+
+
+def test_reader_page_with_dataset_only_and_invalid_threshold(tmp_path: Path) -> None:
+    storage, registry = _fixture(tmp_path)
+    report = build_delivery_report(registry, storage, release_id="dataset-lights-2.0.0")
+    html = render_report_html(report)
+    reader = html[html.index('<section class="sheet reader-sheet">'):html.index('技术附录：交付结论')]
+    assert "数据集列出的对象：light" in reader
+    assert "现有证据不足" in reader
+    assert "没有可用的评估数据" in reader
+    assert "训练输入尺寸未记录" in reader
+
+    report = build_delivery_report(registry, storage, release_id="dataset-lights-1.0.0", model_id="model-001")
+    report["evaluation"]["best"]["threshold"] = None
+    report["evaluation"]["best"]["precision"] = None
+    html = render_report_html(report)
+    assert "尚无可用的推荐阈值" in html
+    assert "独立测试集 · precision：0.9500" in html
     assert "<link" not in html
 
 

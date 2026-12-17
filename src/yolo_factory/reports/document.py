@@ -12,6 +12,7 @@ so the HTML file can be emailed and opened without the platform running.
 from __future__ import annotations
 
 from html import escape as _e
+from math import isfinite
 
 from yolo_factory.reports.charts import format_value, line_chart, stacked_bars
 
@@ -256,6 +257,118 @@ def _cover(report: dict) -> str:
 """
 
 
+def _fraction(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if isfinite(number) and 0 <= number <= 1 else None
+
+
+def _plain_metric(label: str, value, description: str, source: str, raw_label: str) -> str:
+    number = _fraction(value)
+    if number is None:
+        return (f'<div class="plain-metric"><strong>{_e(label)}</strong><b>—</b>'
+                f'<p>{_e(description)}</p><small>没有可用的评估数据 · {_e(raw_label)}：—</small></div>')
+    return (f'<div class="plain-metric"><strong>{_e(label)}</strong><b>{_pct(number)}</b>'
+            f'<div class="plain-bar"><span style="width:{number * 100:.1f}%"></span></div>'
+            f'<p>{_e(description)}</p><small>{_e(source)} · {_e(raw_label)}：{_num(number, 4)}</small></div>')
+
+
+def _reader_section(report: dict) -> str:
+    project = report.get("project") or {}
+    dataset = report.get("dataset") or {}
+    training = report.get("training") or {}
+    evaluation = report.get("evaluation") or {}
+    best = evaluation.get("best") or {}
+    overall = (training.get("test_metrics") or {}).get("overall") or {}
+    verdict = report["verdict"]
+    status = verdict.get("status")
+    conclusion = {
+        "ready": "已满足本报告的交付验收条件，可作为交付基线。使用前仍需在实际现场验证。",
+        "trial": "可以先试用，但还有验收条件未满足；正式使用前请处理后文列出的事项。",
+        "insufficient": "现有证据不足，暂不能作为交付验收版本；请先补齐后文列出的检查和评估。",
+    }.get(status, "现有信息不足以判断是否适合交付，请查看后文的验收依据。")
+    task = project.get("task_type")
+    capability = {
+        "detect": "在图片或视频画面中寻找目标，并用框标出位置。",
+        "segment": "在图片或视频画面中寻找目标，并标出目标的具体轮廓。",
+    }.get(task, "未记录可说明的模型任务类型。")
+    if not training:
+        capability = "当前没有训练记录。数据集的任务设定：" + capability
+    raw_names = (dataset.get("data_yaml") or {}).get("names") or dataset.get("class_names") or []
+    if isinstance(raw_names, dict):
+        raw_names = list(raw_names.values())
+    if not isinstance(raw_names, list):
+        raw_names = []
+    selected = training.get("selected_classes") or raw_names
+    display_names = project.get("display_names") or {}
+    names = [str(display_names.get(str(name)) or name) for name in selected if name is not None]
+    objects = ("找的是：" + "、".join(names)) if names else "识别对象：未记录类别。"
+    if not training:
+        objects = ("数据集列出的对象：" + "、".join(names)) if names else "数据集类别未记录。"
+    size = training.get("image_size")
+    size_text = f"训练输入尺寸为 {_int(size)} 像素。" if _int(size) != "—" else "训练输入尺寸未记录。"
+    threshold = _fraction(best.get("threshold"))
+    threshold_text = (f"建议阈值 {_pct(threshold)}：只保留置信度达到这个值的检测结果；置信度不是准确概率。"
+                      if threshold is not None else "尚无可用的推荐阈值，请先完成阈值评估。")
+    split = str(evaluation.get("split") or "未知")
+    source = f"阈值评估（{split} 集）"
+    def rate(key: str) -> tuple[object, str, str]:
+        if _fraction(best.get(key)) is not None:
+            return best[key], source, key.title()
+        suffix = "mask" if task == "segment" else "box"
+        for candidate in (f"{key}_{suffix}", f"{suffix}_{key}", key):
+            if _fraction(overall.get(candidate)) is not None:
+                return overall[candidate], "独立测试集", candidate
+        return None, source, key.title()
+
+    recall_value, recall_source, recall_label = rate("recall")
+    precision_value, precision_source, precision_label = rate("precision")
+    combined_value, combined_source, combined_label = best.get("f1"), source, "F1"
+    combined_description = "综合考虑找得全和报得准，不能单独代表现场效果。"
+    if _fraction(combined_value) is None:
+        suffix = "mask" if task == "segment" else "box"
+        for candidate in (f"map50_95_{suffix}", "map50_95"):
+            if _fraction(overall.get(candidate)) is not None:
+                combined_value, combined_source, combined_label = overall[candidate], "独立测试集", candidate
+                combined_description = "在不同严格程度下综合衡量识别和位置贴合标注的表现。"
+                break
+    # Never mix scores from different evaluations without identifying their source.
+    metric_cards = "".join([
+        _plain_metric("找得全不全", recall_value, "在评估标注中真实存在的目标里，找出了多少。", recall_source, recall_label),
+        _plain_metric("报得准不准", precision_value, "在模型报出的目标里，有多少与标注相符。", precision_source, precision_label),
+        _plain_metric("综合表现", combined_value, combined_description, combined_source, combined_label),
+    ])
+    quality = (training.get("quality_report") or {}).get("verdict")
+    quality_note = f'训练质量结论：{_e(_quality_text(quality))}。' if quality else "没有记录训练质量结论。"
+    warnings = report.get("warnings") or []
+    warning_items = "".join(f'<li>{_e(str(item))}</li>' for item in warnings[:3])
+    risk = f'<ul>{warning_items}</ul>' if warning_items else '<p>未记录具体风险提示；这不代表现场使用没有风险。</p>'
+    if len(warnings) > 3:
+        risk += f'<p>另有 {len(warnings) - 3} 条提示，详见后面的风险与局限。</p>'
+    pending = [check for check in verdict.get("checks", []) if not check.get("passed")]
+    if pending and pending[0].get("action"):
+        risk += f'<p>建议先做：{_e(str(pending[0]["action"]))}。其他待办见后文。</p>'
+    errors = evaluation.get("errors") or {}
+    counts = errors.get("counts") or {}
+    if errors.get("available") and any(counts.get(key) is not None for key in ("false_positive", "false_negative", "wrong_class")):
+        error_text = (f'已记录错例：误报 {_int(counts.get("false_positive"))}，漏掉 {_int(counts.get("false_negative"))}，'
+                      f'类别报错 {_int(counts.get("wrong_class"))}；这些是本次评估中的数量。')
+    else:
+        error_text = "没有可用的错例统计，无法判断误报或漏报的规律。"
+    body = f"""
+<div class="verdict-box {_STATUS_CLASS.get(status, 'bad')}"><div class="verdict-title"><strong>{_e(conclusion)}</strong></div>
+<p class="verdict-meta">{_e(str(verdict.get('headline') or ''))} {quality_note}</p></div>
+<div class="plain-capabilities"><div><strong>模型能做什么</strong><p>{_e(capability)}</p><p>{_e(objects)}</p></div>
+<div><strong>怎么使用</strong><p>输入：图片或视频。{_e(size_text)}</p><p>{_e(threshold_text)}</p></div></div>
+<h3 class="sub-head">效果怎么样</h3><div class="plain-metrics">{metric_cards}</div>
+<p class="fineprint">以上效果仅对应标注数据和各卡片所示的评估来源，计算口径可能不同，不保证现场效果。独立测试集指标与逐类数据见技术附录。</p>
+<h3 class="sub-head">使用时要知道的</h3><div class="plain-risks">{risk}<p>{_e(error_text)}</p><p>更换现场、输入尺寸或设备后，请重新验证效果和延迟。</p></div>
+"""
+    return _section("01", "一页看懂", "模型能做什么、效果怎么样、使用时要注意什么", body, sheet_class="reader-sheet")
+
+
 def _summary_section(report: dict) -> str:
     verdict = report["verdict"]
     training = report.get("training") or {}
@@ -297,7 +410,7 @@ def _summary_section(report: dict) -> str:
 <ol class="checklist">{checks}</ol>
 <p class="fineprint">指标口径：mAP 与 Precision/Recall 取自训练完成时冻结的独立测试集评估（test-metrics.json）；推荐阈值与对应 Precision/Recall 来自阈值评估记录。两者数据集划分不同时会分别标注。</p>
 """
-    return _section("01", "交付结论", "一页看清能不能用、依据是什么", body)
+    return _section("02", "技术附录：交付结论", "验收条件与原始指标", body)
 
 
 def _dataset_section(report: dict) -> str:
@@ -339,7 +452,7 @@ def _dataset_section(report: dict) -> str:
     chart_rows.sort(key=lambda item: -sum(item[1]))
     class_chart = _figure(
         stacked_bars(chart_rows, [("train", "#245c4f"), ("val", "#8a6a2f"), ("test", "#a2432f")], title="各类别标注实例数（按划分）"),
-        "图 2-1　类别实例分布。仅按标注计数，不代表样本质量。",
+        "图 3-1　类别实例分布。仅按标注计数，不代表样本质量。",
     ) if chart_rows else ""
 
     manifest = dataset.get("manifest") or {}
@@ -382,7 +495,7 @@ def _dataset_section(report: dict) -> str:
 {issues_html}
 <p class="fineprint">空标注文件 {_int(len(quality.get("empty_label_files") or []))} 个（通常为背景帧），缺失标注 {_int(len(quality.get("missing_label_files") or []))} 个。类别不平衡比：{_num(quality.get("imbalance_ratio"), 2)}。</p>
 """
-    return _section("02", "数据集", "训练实际使用的数据版本与分布", body)
+    return _section("03", "数据集", "训练实际使用的数据版本与分布", body)
 
 
 def _metric_rows(metrics: dict) -> list[list[str]]:
@@ -397,7 +510,7 @@ def _training_section(report: dict) -> str:
     training = report.get("training")
     if not training:
         body = '<p class="empty-note">这个数据集版本还没有训练记录。</p>'
-        return _section("03", "训练过程", "训练配置与逐轮表现", body)
+        return _section("04", "训练过程", "训练配置与逐轮表现", body)
 
     config_rows = [
         ["基础模型", _e(training["base_model"])],
@@ -443,8 +556,8 @@ def _training_section(report: dict) -> str:
         ]
         charts = (
             '<div class="grid2 charts">'
-            + _figure(line_chart(quality_series, title="验证集指标 / epoch", height=240), "图 3-1　验证集 mAP 与 P/R 随轮次变化。")
-            + _figure(line_chart(loss_series, title="box loss / epoch", height=240), "图 3-2　训练与验证损失。")
+            + _figure(line_chart(quality_series, title="验证集指标 / epoch", height=240), "图 4-1　验证集 mAP 与 P/R 随轮次变化。")
+            + _figure(line_chart(loss_series, title="box loss / epoch", height=240), "图 4-2　训练与验证损失。")
             + "</div>"
         )
 
@@ -476,8 +589,8 @@ def _training_section(report: dict) -> str:
     confusion = images.get("ultralytics/confusion_matrix.png")
     if curve_image or confusion:
         figures = '<div class="grid2 figures">' + "".join(filter(None, [
-            _figure(curve_image, "图 3-3　Ultralytics 训练结果总览。", image=True) if curve_image else "",
-            _figure(confusion, "图 3-4　验证集混淆矩阵（绝对计数）。", image=True) if confusion else "",
+            _figure(curve_image, "图 4-3　Ultralytics 训练结果总览。", image=True) if curve_image else "",
+            _figure(confusion, "图 4-4　验证集混淆矩阵（绝对计数）。", image=True) if confusion else "",
         ])) + "</div>"
 
     body = f"""
@@ -492,14 +605,14 @@ def _training_section(report: dict) -> str:
 {per_class_table}
 {figures}
 """
-    return _section("03", "训练过程", "配置、收敛过程与独立测试结果", body)
+    return _section("04", "训练过程", "配置、收敛过程与独立测试结果", body)
 
 
 def _model_section(report: dict) -> str:
     model = report.get("model")
     if not model:
         body = '<p class="empty-note">这份报告未关联模型版本，只覆盖数据集与训练记录。</p>'
-        return _section("04", "模型验收", "导出产物与一致性门禁", body)
+        return _section("05", "模型验收", "导出产物与一致性门禁", body)
 
     gate_rows = [
         [_e(_GATE_LABELS.get(key, key)), "通过" if value else "未通过"]
@@ -562,7 +675,7 @@ def _model_section(report: dict) -> str:
 {('<h3 class="sub-head">PT / ONNX 一致性</h3>' + consistency_html) if consistency_html else ''}
 {('<h3 class="sub-head">导出环境</h3>' + env_table) if env_table else ''}
 """
-    return _section("04", "模型验收", "导出产物、门禁结论与推理一致性", body)
+    return _section("05", "模型验收", "导出产物、门禁结论与推理一致性", body)
 
 
 def _evaluation_section(report: dict) -> str:
@@ -572,7 +685,7 @@ def _evaluation_section(report: dict) -> str:
             '<p class="empty-note">尚未运行阈值评估，本章不提供推荐置信度与逐类精确率/召回率。</p>'
             '<p class="fineprint">在「模型评估」页选择该模型、运行一次阈值推荐即可补齐本章。</p>'
         )
-        return _section("05", "独立评估", "推荐阈值、逐类指标与错例", body)
+        return _section("06", "独立评估", "推荐阈值、逐类指标与错例", body)
 
     best = evaluation.get("best") or {}
     counts = (evaluation.get("errors") or {}).get("counts") or {}
@@ -600,7 +713,7 @@ def _evaluation_section(report: dict) -> str:
             })
         curve_figure = _figure(
             line_chart(series, y_min=0.0, y_max=1.0, x_label="confidence threshold", height=280),
-            "图 5-1　不同置信度阈值下的 Precision / Recall / F1。",
+            "图 6-1　不同置信度阈值下的 Precision / Recall / F1。",
         )
 
     per_class_rows = []
@@ -663,7 +776,7 @@ def _evaluation_section(report: dict) -> str:
 {per_class_table}
 {errors_html}
 """
-    return _section("05", "独立评估", "在什么阈值下、每类错在哪", body)
+    return _section("06", "独立评估", "在什么阈值下、每类错在哪", body)
 
 
 def _risk_section(report: dict) -> str:
@@ -693,7 +806,7 @@ def _risk_section(report: dict) -> str:
 <h3 class="sub-head">使用边界</h3>
 <p class="fineprint">本报告只描述所列数据集版本、训练运行与模型版本；换数据集、换输入尺寸或换部署硬件后，指标不自动成立。若用于现场告警，请按部署环境实测延迟与误报率后再调整置信度阈值。</p>
 """
-    return _section("06", "风险与局限", "把不确定性写清楚", body)
+    return _section("07", "风险与局限", "把不确定性写清楚", body)
 
 
 def _evidence_section(report: dict) -> str:
@@ -714,7 +827,23 @@ def _evidence_section(report: dict) -> str:
 {table}
 <p class="fineprint">复现说明：训练记录中的数据集版本、随机种子、训练参数与完整命令（args.yaml）随包提供；评估使用同一模型与同一划分，阈值扫描范围与 IoU 规则见 threshold-result.json 的 method 字段。</p>
 """
-    return _section("07", "附录：证据清单", "可核对、可复现的文件与哈希", body)
+    return _section("08", "附录：证据清单", "可核对、可复现的文件与哈希", body)
+
+
+def _glossary_section() -> str:
+    entries = [
+        ("检测与分割", "检测用矩形框标出对象的位置；分割进一步标出对象的轮廓和区域。"),
+        ("置信度阈值", "模型为每个结果给出置信度分数，低于设定阈值的结果会被过滤。分数并不等于结果真实正确的概率。"),
+        ("Precision（精确率）", "模型报出的结果中，与标注相符的比例；误报多时通常会降低。"),
+        ("Recall（召回率）", "标注中真实存在的目标里被找到的比例；漏检多时通常会降低。"),
+        ("F1", "精确率和召回率的调和平均，用于同时观察误报和漏报的平衡。"),
+        ("mAP50", "IoU 衡量预测位置与标注重叠的程度。mAP50 在 IoU 0.50 的匹配标准下汇总各类别表现，数值越高表示该评估集上整体表现越好。"),
+        ("mAP50-95", "在多个从宽到严的位置匹配标准下取平均，更关注定位或分割区域是否贴合标注。"),
+        ("TP、误检、漏检", "TP 是与标注正确匹配的结果；误检是报出但未匹配的结果，漏检是标注中存在却没有匹配到的目标。"),
+        ("门禁、PT 与 ONNX 一致性", "门禁是交付前的一组检查。PT 和 ONNX 是模型文件格式；一致性检查比较两种格式在抽样数据上的输出，并不保证所有现场输入都相同。"),
+    ]
+    body = '<dl class="glossary">' + ''.join(f'<div><dt>{_e(term)}</dt><dd>{_e(explanation)}</dd></div>' for term, explanation in entries) + '</dl>'
+    return _section("09", "术语小词典", "报告中常见说法的简单解释", body)
 
 
 _CSS = """
@@ -812,6 +941,17 @@ table.evidence td:nth-child(3){white-space:nowrap;}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:6mm;}
 .grid2.kv-small{grid-template-columns:1fr 1fr;}
 .charts,.figures{margin-top:4mm;}
+.plain-capabilities{display:grid;grid-template-columns:1fr 1fr;gap:4mm;}
+.plain-capabilities>div,.plain-metric{padding:3mm 4mm;border:1px solid var(--rule);background:#faf8f2;}
+.plain-capabilities strong,.plain-metric strong{font-size:9.5pt;color:var(--sea);}
+.plain-capabilities p,.plain-metric p,.plain-risks p{margin:1mm 0;font-size:9pt;line-height:1.5;}
+.plain-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:3mm;}
+.plain-metric b{display:block;font-family:var(--mono);font-size:17pt;line-height:1.3;}
+.plain-metric small{display:block;font-size:7.5pt;color:var(--muted);line-height:1.4;}
+.plain-bar{height:2mm;background:#e6e0d3;margin:2mm 0;}.plain-bar span{display:block;height:100%;background:var(--sea);}
+.plain-risks{font-size:9pt;line-height:1.5;}.plain-risks ul{margin:0;padding-left:5mm;}.plain-risks li{margin:1mm 0;overflow-wrap:anywhere;}
+.reader-sheet .sec-head{margin-bottom:4mm;}.reader-sheet h3.sub-head{margin:4mm 0 2mm;}.reader-sheet .verdict-box{margin-bottom:4mm;padding:3mm 4mm;}.reader-sheet .sheet-foot{padding-top:3mm;}
+.glossary{margin:0;}.glossary>div{padding:3mm 0;border-bottom:1px solid var(--rule);break-inside:avoid;}.glossary dt{font-weight:700;color:var(--sea);}.glossary dd{margin:1mm 0 0;}
 figure.figure{margin:4mm 0;break-inside:avoid;}
 figure.figure svg{width:100%;height:auto;display:block;}
 figure.figure img{width:100%;height:auto;display:block;border:1px solid var(--rule);}
@@ -824,7 +964,7 @@ figcaption{margin-top:1.6mm;font-size:7.8pt;color:var(--muted);letter-spacing:.0
   .sheet::before{display:none;}
   .sheet:last-of-type{break-after:auto;}
   .sheet-foot{border-top:1px solid var(--rule);}
-  table.data,.facts,figure.figure,.checklist li,.verdict-box{break-inside:avoid;}
+  table.data,.facts,figure.figure,.checklist li,.verdict-box,.plain-metric,.plain-capabilities>div{break-inside:avoid;}
   a{color:inherit;text-decoration:none;}
 }
 """
@@ -833,6 +973,7 @@ figcaption{margin-top:1.6mm;font-size:7.8pt;color:var(--muted);letter-spacing:.0
 def render_report_html(report: dict) -> str:
     title = report["title"]
     sections = "".join([
+        _reader_section(report),
         _summary_section(report),
         _dataset_section(report),
         _training_section(report),
@@ -840,6 +981,7 @@ def render_report_html(report: dict) -> str:
         _evaluation_section(report),
         _risk_section(report),
         _evidence_section(report),
+        _glossary_section(),
     ])
     return f"""<!doctype html>
 <html lang="zh-CN">
