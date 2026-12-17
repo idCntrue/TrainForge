@@ -1005,6 +1005,13 @@ button, input { font: inherit; }
   .training-list-done .training-card-progress, .training-list-done .training-card-caption, .training-list-done .training-card-note { grid-column: 1; }
 }
 .training-augment-group + .training-augment-group { margin-top: 14px; }
+/* Keep segmented labels legible as panels narrow; scroll only the control on small screens. */
+.inference-page .ant-segmented-item-label, .training-creation-drawer .ant-segmented-item-label, .training-detail-panel .ant-segmented-item-label { padding-inline: 6px; font-size: 12px; white-space: nowrap; }
+.inference-page .ant-segmented-item, .training-creation-drawer .ant-segmented-item, .training-detail-panel .ant-segmented-item { min-width: max-content; }
+.inference-controls .ant-form-item-control-input-content, .training-creation-drawer .ant-form-item-control-input-content { min-width: 0; }
+.training-creation-drawer .ant-form-item-control-input-content:has(.ant-segmented) { overflow-x: auto; }
+.training-creation-drawer .ant-segmented { min-width: max-content; }
+.training-detail-panel .training-class-tags .ant-tag { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 @media (min-width: 1200px) and (min-height: 780px) {
   .content:has(.inference-page) { overflow: hidden; padding-bottom: 18px; }
   .inference-page { height: 100%; min-height: 0; gap: 12px; }
@@ -1015,7 +1022,7 @@ button, input { font: inherit; }
   .inference-control-heading { margin-bottom: 4px; }
   .inference-control-section .ant-form-item { margin-bottom: 5px; }
   .inference-control-section .ant-form-item-label { padding-bottom: 1px; }
-  .inference-control-section:first-child { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .inference-control-section:first-child { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 0 10px; }
   .inference-control-section:first-child > .inference-control-heading, .inference-control-section:first-child > .inference-model-picker-row, .inference-control-section:first-child > .inference-test-notice { grid-column: 1 / -1; }
   .inference-model-picker-row > .ant-btn { margin-bottom: 5px; }
   .inference-control-section .ant-upload-wrapper .ant-upload-drag { min-height: 50px; padding: 2px; }
@@ -1033,6 +1040,7 @@ button, input { font: inherit; }
   .inference-result-media, .inference-result-media img, .inference-result-media video { max-height: 38vh; }
 }
 @media (max-width: 1199px) { .inference-output-tabs > .ant-tabs-content-holder { min-width: 0; } }
+@media (max-width: 1199px) { .inference-page .ant-segmented { max-width: 100%; overflow-x: auto; } }
 @media (max-width: 900px) { .training-wizard-layout { display: flex; flex-direction: column; overflow-y: auto; }.training-wizard-step-content { flex: none; overflow: visible; }.training-wizard-summary { overflow: visible; border-left: 0; border-top: 1px solid #e1eae5; }.training-detail-drawer > .ant-tabs > .ant-tabs-nav { top: -14px; } }
 :root { --mobile-navigation-height: 68px; }
 .mobile-bottom-navigation { display: none; }
