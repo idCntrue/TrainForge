@@ -129,6 +129,7 @@ export function TrainingCreationWizardContent(props: ContentProps) {
   return <div className="training-wizard-body">
     <Steps className="training-wizard-steps" current={props.step} responsive={false} items={trainingCreationSteps.map(({ title }) => ({ title }))} />
     <div className="training-wizard-step-content">
+      <div className="training-wizard-current">第 {props.step + 1} / {trainingCreationSteps.length} 步 · {trainingCreationSteps[props.step].title}</div>
       {props.step === 0 && <>
         <SectionHeading title="先选这次要训练的数据" hint="选一个已发布的数据集版本，任务类型和类别会自动带出；名称留空时会按数据集自动生成。" />
         <div className="form-grid">

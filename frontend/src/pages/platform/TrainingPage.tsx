@@ -603,7 +603,7 @@ export default function TrainingPage() {
       onClose={closeCreateDrawer}
       onSubmit={(values) => void createRun(values)}
     />
-    <Drawer className="mobile-fullscreen-drawer" width={isMobile ? '100%' : 'min(1080px, 94vw)'} title={selected?.name} open={Boolean(selected)} onClose={() => setSelected(undefined)} extra={drawerActions}>
+    <Drawer className="training-detail-panel mobile-fullscreen-drawer" width={isMobile ? '100%' : 'min(1080px, 94vw)'} title={selected?.name} open={Boolean(selected)} onClose={() => setSelected(undefined)} extra={drawerActions}>
       {selected && verdict && <div className="training-detail-drawer">
         <section className={`training-detail-hero ${verdict.tone}`} aria-label="运行结论">
           <div className="training-detail-hero-copy">

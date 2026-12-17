@@ -917,6 +917,54 @@ button, input { font: inherit; }
 .training-augment-group .form-grid { margin-bottom: 0; }
 .training-confirm-note { margin-top: 16px; display: flex; align-items: center; gap: 8px; color: #5d6f67; font-size: 12px; }
 .training-confirm-note .ant-tag { margin: 0; }
+
+/* Training workspace: give status, progress and actions distinct visual zones. */
+.training-overview { gap: 12px; overflow: visible; border: 0; background: transparent; }
+.training-overview-card { min-height: 116px; padding: 17px 19px; border: 1px solid #dfe8e3; border-radius: 10px; box-shadow: 0 2px 8px rgba(30, 65, 50, .04); transition: border-color .15s, box-shadow .15s, background .15s; }
+.training-overview-card:hover, .training-overview-card.active { border-color: #8bbfa9; background: #f6fbf8; }
+.training-overview-card.active { box-shadow: inset 0 -3px 0 #126e5b, 0 2px 8px rgba(30, 65, 50, .05); }
+.training-overview-card span { font-size: 13px; font-weight: 600; color: #4f6259; }
+.training-overview-card strong { font-size: 28px; }
+.training-overview-card small { font-size: 12px; }
+.training-toolbar { align-items: center; }
+.training-panel { padding: 22px; }
+.training-card-list { gap: 12px; }
+.training-card { align-items: stretch; gap: 24px; padding: 18px 20px; border-radius: 10px; }
+.training-card-main { gap: 10px; }
+.training-card-head strong { font-size: 15px; }
+.training-card-meta, .training-card-caption { font-size: 12px; line-height: 1.5; }
+.training-card-progress { max-width: 760px; }
+.training-card-side { justify-content: space-between; gap: 12px; width: 200px; padding-left: 20px; border-left: 1px solid #edf1ef; }
+.training-card-metric strong { font-size: 23px; }
+.training-card-actions { flex-wrap: wrap; justify-content: flex-end; }
+.training-detail-panel .ant-drawer-body { background: #f7f9f8; }
+.training-detail-drawer { gap: 18px; }
+.training-detail-hero { padding: 22px; border-radius: 10px; }
+.training-detail-hero-facts { gap: 24px; }
+.training-detail-note { margin-top: 0; padding: 14px 18px; border-radius: 8px; }
+.training-detail-drawer > .ant-tabs { min-width: 0; padding: 0 20px 20px; border: 1px solid #e2e9e5; border-radius: 10px; background: #fff; }
+.training-detail-drawer > .ant-tabs > .ant-tabs-nav { margin-bottom: 22px; }
+.training-detail-stack { gap: 20px; }
+.training-creation-drawer .ant-drawer-header { padding: 20px 24px; }
+.training-wizard-steps { padding: 22px 28px; background: #f7faf8; }
+.training-wizard-step-content { padding: 26px 32px 40px; }
+.training-wizard-current { margin-bottom: 18px; color: #126e5b; font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+.training-wizard-section-head { margin-bottom: 16px; }
+.training-wizard-section-head h3 { font-size: 16px; }
+.training-wizard-section-head p { color: #5f7169; font-size: 13px; }
+.training-wizard-step-content .training-wizard-section-head:not(:first-child) { margin-top: 28px; padding-top: 22px; border-top: 1px solid #e7edeb; }
+.training-wizard-advanced { border-style: solid; background: #f8faf9; }
+.training-augment-group { padding: 18px 18px 4px; border-radius: 8px; }
+.training-wizard-confirm dl { overflow: hidden; border: 1px solid #e3e9e6; border-radius: 8px; }
+.training-wizard-confirm dl > div { padding: 12px 16px; }
+.training-wizard-confirm dl > div:last-child { border-bottom: 0; }
+@media (max-width: 900px) {
+  .training-card-side { width: 100%; padding: 12px 0 0; border-left: 0; border-top: 1px solid #edf1ef; }
+  .training-card-actions { justify-content: flex-start; }
+  .training-detail-drawer > .ant-tabs { padding: 0 12px 16px; }
+  .training-wizard-step-content { padding: 18px 14px 28px; }
+  .training-wizard-steps { padding: 13px 10px 10px; }
+}
 :root { --mobile-navigation-height: 68px; }
 .mobile-bottom-navigation { display: none; }
 .mobile-navigation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
