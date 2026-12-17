@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tag, Tooltip, Upload as AntUpload } from 'antd'
+import { Alert, Button, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tabs, Tag, Tooltip, Upload as AntUpload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { FileImage, Images, Plus, Play, RefreshCw, Square, Trash2, Upload, Video } from 'lucide-react'
 
@@ -46,6 +46,7 @@ export default function InferencePage() {
   const [importOpen, setImportOpen] = useState(false)
   const [importing, setImporting] = useState(false)
   const [running, setRunning] = useState(false)
+  const [workspaceTab, setWorkspaceTab] = useState('result')
   const [run, setRun] = useState<InferenceRun>()
   const [historyRows, setHistoryRows] = useState<InferenceRunApiResponse[]>([])
   const [historyTotal, setHistoryTotal] = useState(0)
@@ -159,6 +160,7 @@ export default function InferencePage() {
     try {
       const values = await form.validateFields()
       if (!sourceFiles.length) return message.warning(mode === 'video' ? '请选择一个视频文件' : '请选择图片文件')
+      setWorkspaceTab('result')
       setRunning(true); setRun(undefined)
       setUploadProgress(0)
       const response = await api.uploadInferenceRun(sourceKind === 'imported'
@@ -201,6 +203,7 @@ export default function InferencePage() {
   // 历史列表只带摘要（结果可能上百 MB），打开某条记录时再单独拉完整结果。
   // 视频的逐帧明细不下发，只要帧数/目标数和标注视频。
   const openRun = async (item: { id: string; mode: InferenceMode; status: string }) => {
+    setWorkspaceTab('result')
     setDetailError(undefined)
     setRun((current) => current?.id === item.id ? current : undefined)
     if (item.status !== 'completed') {
@@ -466,7 +469,9 @@ export default function InferencePage() {
         </Form>
       </div>
 
-      <div className="platform-panel inference-preview">
+      <div className="inference-output">
+      <Tabs className="inference-output-tabs" activeKey={workspaceTab} onChange={setWorkspaceTab} items={[
+        { key: 'result', label: '结果预览', children: <div className="platform-panel inference-preview">
         <div className="platform-panel-heading">
           <div><h3>结果预览</h3><p>检测明细与标注媒体来自独立推理 Runner</p></div>
           {run && <span className="inference-preview-status">
@@ -485,10 +490,11 @@ export default function InferencePage() {
                 : detailError
                   ? <Alert type="error" showIcon message="推理结果加载失败" description={detailError} action={<Button size="small" onClick={() => void openRun(run)}>重试</Button>} />
                   : <InferenceResultViewer run={run} showStructuredMasks={showStructuredMasks} onStructuredMasksChange={setShowStructuredMasks} />}
+      </div> },
+        { key: 'history', label: '推理历史', children: historyPanel },
+      ]} />
       </div>
     </section>
-
-    {historyPanel}
 
     <Modal className="inference-import-modal" title="导入新模型" open={importOpen} okText="上传并纳入测试" cancelText="取消" confirmLoading={importing} okButtonProps={{ disabled: !modelFile }} onOk={() => void importModel()} onCancel={() => { if (!importing) setImportOpen(false) }} destroyOnHidden>
       <p className="inference-import-hint">导入当前 {task.toUpperCase()} 任务使用的 .pt 或 .onnx 模型。导入成功后将自动选中。</p>

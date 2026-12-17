@@ -80,5 +80,7 @@ describe('TrainingCreationDrawer', () => {
     expect(html).toContain('已填写训练')
     expect(html).toContain('数据集 A')
     expect(html).toContain('AdamW')
+    expect(html).toContain('本次训练摘要')
+    expect(html).toContain('数据增强')
   })
 })

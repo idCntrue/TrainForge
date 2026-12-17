@@ -965,6 +965,75 @@ button, input { font: inherit; }
   .training-wizard-step-content { padding: 18px 14px 28px; }
   .training-wizard-steps { padding: 13px 10px 10px; }
 }
+/* Training and inference workspaces */
+.training-list-group + .training-list-group { margin-top: 24px; }
+.training-list-group-heading { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; }
+.training-list-group-heading h4 { margin: 0; font-size: 14px; color: #253b32; }
+.training-list-group-heading span { color: #687b72; font-size: 12px; }
+.training-list-group-items { display: grid; gap: 10px; }
+.training-list-active .training-card { background: #f8fbff; }
+.training-list-problem .training-card { background: #fffaf8; }
+.training-card.is-selected { border-color: #126e5b; box-shadow: 0 0 0 2px rgba(18,110,91,.15); }
+.training-list-done .training-list-group-items { gap: 0; overflow: hidden; border: 1px solid #e1e9e5; border-radius: 9px; }
+.training-list-done .training-card { border: 0; border-left: 3px solid #83b9a1; border-radius: 0; padding: 12px 16px; }
+.training-list-done .training-card + .training-card { border-top: 1px solid #e8eeeb; }
+.training-list-done .training-card-main { gap: 5px; }
+.training-list-done .training-card-progress { max-width: 350px; }
+.training-list-done .training-card-side { width: 190px; }
+.training-overview-card.action { background: #f4faf7; border-color: #cce2d7; }
+.training-overview-card.danger { background: #fffaf8; }
+.training-detail-panel .ant-drawer-header { box-shadow: 0 3px 12px rgba(30,65,50,.06); z-index: 2; }
+.training-detail-drawer > .ant-tabs > .ant-tabs-nav { position: sticky; top: -24px; z-index: 1; background: #fff; }
+.training-wizard-layout { display: grid; grid-template-columns: minmax(0, 1fr) 260px; flex: 1; min-height: 0; }
+.training-wizard-step-content { min-width: 0; }
+.training-wizard-form-group { padding: 18px 20px 2px; border: 1px solid #e2ebe6; border-radius: 9px; background: #fff; }
+.training-wizard-form-group + .training-wizard-form-group { margin-top: 14px; }
+.training-wizard-summary { overflow-y: auto; padding: 26px 20px; border-left: 1px solid #e1eae5; background: #f7faf8; }
+.training-wizard-summary h3 { margin: 0 0 5px; color: #253b32; font-size: 15px; }
+.training-wizard-summary p { color: #64766d; font-size: 12px; line-height: 1.6; }
+.training-wizard-summary dl { margin: 18px 0; }
+.training-wizard-summary dl > div { display: flex; flex-direction: column; gap: 3px; padding: 10px 0; border-bottom: 1px solid #e2ebe6; }
+.training-wizard-summary dt { color: #71817a; font-size: 11px; }
+.training-wizard-summary dd { margin: 0; color: #253b32; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.training-summary-vram { padding: 12px; border-radius: 7px; background: #e9f4ee; }
+.training-confirm-group { margin-top: 20px; }
+.training-confirm-group h4 { margin: 0 0 8px; font-size: 13px; color: #3c574a; }
+@media (min-width: 1200px) {
+  .training-list-done .training-card-main { display: grid; grid-template-columns: minmax(210px, 1fr) minmax(210px, 1fr); gap: 5px 22px; align-items: center; }
+  .training-list-done .training-card-head { grid-column: 1; }
+  .training-list-done .training-card-meta { grid-column: 2; grid-row: 1 / span 2; flex-direction: column; gap: 2px; }
+  .training-list-done .training-card-progress, .training-list-done .training-card-caption, .training-list-done .training-card-note { grid-column: 1; }
+}
+.training-augment-group + .training-augment-group { margin-top: 14px; }
+@media (min-width: 1200px) and (min-height: 780px) {
+  .content:has(.inference-page) { overflow: hidden; padding-bottom: 18px; }
+  .inference-page { height: 100%; min-height: 0; gap: 12px; }
+  .inference-workspace { flex: 1; min-height: 0; grid-template-columns: minmax(410px, 460px) minmax(0, 1fr); align-items: stretch; gap: 14px; }
+  .inference-controls { min-height: 0; padding: 14px 16px; }
+  .inference-controls .ant-form { height: 100%; min-height: 0; }
+  .inference-control-section { padding: 0 0 8px; }
+  .inference-control-heading { margin-bottom: 4px; }
+  .inference-control-section .ant-form-item { margin-bottom: 5px; }
+  .inference-control-section .ant-form-item-label { padding-bottom: 1px; }
+  .inference-control-section:first-child { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .inference-control-section:first-child > .inference-control-heading, .inference-control-section:first-child > .inference-model-picker-row, .inference-control-section:first-child > .inference-test-notice { grid-column: 1 / -1; }
+  .inference-model-picker-row > .ant-btn { margin-bottom: 5px; }
+  .inference-control-section .ant-upload-wrapper .ant-upload-drag { min-height: 50px; padding: 2px; }
+  .inference-control-section .ant-upload-drag p { display: inline-block; margin: 2px 5px; vertical-align: middle; }
+  .inference-control-section .ant-upload-list { max-height: 72px; overflow-y: auto; }
+  .inference-threshold-hint { margin: -4px 0 6px; }
+  .inference-submit-bar { margin-top: auto; padding-top: 8px; }
+  .inference-output { min-width: 0; min-height: 0; }
+  .inference-output-tabs { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .inference-output-tabs > .ant-tabs-nav { flex: none; margin: 0; padding: 0 16px; border: 1px solid #e1e9e5; border-bottom: 0; border-radius: 9px 9px 0 0; background: #fff; }
+  .inference-output-tabs > .ant-tabs-content-holder, .inference-output-tabs > .ant-tabs-content-holder > .ant-tabs-content, .inference-output-tabs .ant-tabs-tabpane-active { flex: 1; min-height: 0; height: 100%; }
+  .inference-output-tabs .ant-tabs-tabpane-active { overflow: auto; }
+  .inference-preview, .inference-history { min-height: 100%; border-radius: 0 0 9px 9px; }
+  .inference-history .ant-table-wrapper { overflow-x: auto; }
+  .inference-result-media, .inference-result-media img, .inference-result-media video { max-height: 38vh; }
+}
+@media (max-width: 1199px) { .inference-output-tabs > .ant-tabs-content-holder { min-width: 0; } }
+@media (max-width: 900px) { .training-wizard-layout { display: flex; flex-direction: column; overflow-y: auto; }.training-wizard-step-content { flex: none; overflow: visible; }.training-wizard-summary { overflow: visible; border-left: 0; border-top: 1px solid #e1eae5; }.training-detail-drawer > .ant-tabs > .ant-tabs-nav { top: -14px; } }
 :root { --mobile-navigation-height: 68px; }
 .mobile-bottom-navigation { display: none; }
 .mobile-navigation-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

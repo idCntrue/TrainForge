@@ -19,6 +19,13 @@ export function trainingStatusGroup(status: TrainingStatus): TrainingStatusGroup
   return groupByStatus[status] ?? 'problem'
 }
 
+export function groupVisibleTrainingRuns(runs: TrainingRun[]) {
+  return (['active', 'problem', 'done'] as const).map((group) => ({
+    group,
+    runs: runs.filter((run) => trainingStatusGroup(run.status) === group),
+  })).filter(({ runs: items }) => items.length > 0)
+}
+
 const orderByStatus: Record<TrainingStatus, number> = {
   running: 0,
   evaluating: 1,

@@ -4,6 +4,7 @@ import type { TrainingRun, TrainingStatus } from '../../../platform/types'
 import {
   countTrainingRuns,
   filterTrainingRuns,
+  groupVisibleTrainingRuns,
   progressSummary,
   sortTrainingRuns,
   summarizeTrainingRuns,
@@ -47,6 +48,13 @@ function run(id: string, status: TrainingStatus, overrides: Partial<TrainingRun>
 }
 
 describe('trainingQueuePresentation', () => {
+  it('prioritizes active and problem runs while preserving every visible run and its group order', () => {
+    const groups = groupVisibleTrainingRuns([run('done', 'completed'), run('failed', 'failed'), run('active', 'running'), run('interrupted', 'interrupted')])
+    expect(groups.map(({ group, runs }) => [group, runs.map(({ id }) => id)])).toEqual([
+      ['active', ['active']], ['problem', ['failed', 'interrupted']], ['done', ['done']],
+    ])
+    expect(groupVisibleTrainingRuns([])).toEqual([])
+  })
   it('maps statuses into active, done and problem groups', () => {
     expect(trainingStatusGroup('running')).toBe('active')
     expect(trainingStatusGroup('queued')).toBe('active')

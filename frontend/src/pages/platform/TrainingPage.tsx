@@ -28,6 +28,7 @@ import { startAdaptivePolling } from '../../polling'
 import {
   metricText,
   progressSummary,
+  groupVisibleTrainingRuns,
   trainingStatusGroup,
   type TrainingFilterKey,
 } from './training/trainingQueuePresentation'
@@ -508,11 +509,14 @@ export default function TrainingPage() {
           : pageData.items.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的训练，换个筛选看看。" />
             : <>
               <div className="training-card-list">
-                {pageData.items.map((run) => {
+                {groupVisibleTrainingRuns(pageData.items).map(({ group, runs }) => {
+                  return <section className={`training-list-group training-list-${group}`} key={group}>
+                    <div className="training-list-group-heading"><h4>{group === 'active' ? '进行中' : group === 'problem' ? '需要处理' : '已完成'}</h4><span>{runs.length} 条</span></div>
+                    <div className="training-list-group-items">{runs.map((run) => {
                   const actions = cardActions(run)
                   return <article
                     key={run.id}
-                    className={`training-card group-${trainingStatusGroup(run.status)}`}
+                    className={`training-card group-${trainingStatusGroup(run.status)}${selected?.id === run.id ? ' is-selected' : ''}`}
                     role="button"
                     tabIndex={0}
                     onClick={() => setSelected(run)}
@@ -562,6 +566,8 @@ export default function TrainingPage() {
                       </div>
                     </div>
                   </article>
+                    })}</div>
+                  </section>
                 })}
               </div>
               {pageData.total > PAGE_SIZE && <div className="training-pagination">

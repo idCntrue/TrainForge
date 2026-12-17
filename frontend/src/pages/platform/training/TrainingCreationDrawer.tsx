@@ -128,15 +128,18 @@ export function TrainingCreationWizardContent(props: ContentProps) {
 
   return <div className="training-wizard-body">
     <Steps className="training-wizard-steps" current={props.step} responsive={false} items={trainingCreationSteps.map(({ title }) => ({ title }))} />
+    <div className="training-wizard-layout">
     <div className="training-wizard-step-content">
       <div className="training-wizard-current">第 {props.step + 1} / {trainingCreationSteps.length} 步 · {trainingCreationSteps[props.step].title}</div>
       {props.step === 0 && <>
+        <section className="training-wizard-form-group">
         <SectionHeading title="先选这次要训练的数据" hint="选一个已发布的数据集版本，任务类型和类别会自动带出；名称留空时会按数据集自动生成。" />
         <div className="form-grid">
           <Form.Item name="name" label="这次训练叫什么" rules={[{ required: true, message: '给这次训练起个名字，方便以后查找' }]}><Input placeholder="例如：门板缺陷检测 v4" /></Form.Item>
           <Form.Item name="datasetReleaseId" label="数据集版本" rules={[{ required: true, message: '先选择一个已发布的数据集版本' }]} extra={`任务类型：${props.activeTask === 'segment' ? '实例分割' : '目标检测'}（随数据集自动确定）`}><Select popupMatchSelectWidth={520} placeholder="选择已发布的数据集版本" options={props.releases.map((item) => ({ value: item.id, label: item.label }))} onChange={props.onDatasetChange} /></Form.Item>
         </div>
-
+        </section>
+        <section className="training-wizard-form-group">
         <SectionHeading title="训练哪些类别" hint="默认选中数据集里的全部类别。取消勾选会把该类从本次训练中排除，不会修改数据集本身。" />
         <Form.Item name="selectedClasses" rules={[{ required: true, message: '至少选择一个已标注的类别' }]}>
           <Select mode="multiple" placeholder={classOptions.length ? '选择要训练的类别' : '先选择数据集版本'} options={classOptions} maxTagCount="responsive" />
@@ -154,15 +157,18 @@ export function TrainingCreationWizardContent(props: ContentProps) {
             <div className="class-alias-grid">{props.selectedClasses.map((name) => <Form.Item key={name} name={['classAliases', name]} label={`${name} 的显示别名`}><Input placeholder="例如：门板划伤" /></Form.Item>)}</div>
           </>,
         }]} />}
-
+        </section>
+        <section className="training-wizard-form-group">
         <SectionHeading title="从哪个权重开始训练" hint="官方预训练权重最省心；只有需要接着自己的模型继续训练时才上传 .pt。" />
         <Form.Item label="权重来源"><Segmented block value={props.useCustomWeight ? 'custom' : 'preset'} onChange={(value) => props.onWeightModeChange(value === 'custom')} options={[{ label: '官方 YOLO 预训练权重', value: 'preset' }, { label: '上传自己的 .pt', value: 'custom' }]} /></Form.Item>
         {!props.useCustomWeight
           ? <Form.Item name="baseModel" label="官方基础模型" rules={[{ required: true, message: '请选择官方基础模型' }]} extra="n 最轻最快，s/m/l 依次更准也更慢；先用 n 跑通流程通常最划算。"><AutoComplete allowClear placeholder="输入或选择，例如 yolo11n.pt" options={modelPresets[props.activeTask as 'detect' | 'segment'].map((value) => ({ value }))} /></Form.Item>
           : <Form.Item label="自定义 PyTorch 权重" required><AntUpload.Dragger accept=".pt" maxCount={1} beforeUpload={(file) => { props.onWeightFileChange(file); return false }} onRemove={() => { props.onWeightFileChange(null); return true }} fileList={props.customWeightFile ? [props.customWeightFile as any] : []}><p><Upload size={24} /></p><p>点击或拖拽一个 .pt 权重文件</p></AntUpload.Dragger>{props.weightUploadProgress > 0 && props.weightUploadProgress < 100 && <Progress percent={props.weightUploadProgress} size="small" />}</Form.Item>}
+        </section>
       </>}
 
       {props.step === 1 && <>
+        <section className="training-wizard-form-group">
         <SectionHeading title="训练设置" hint="不确定就用推荐方案，它会自动带好下面的参数；需要精细控制时再切到「自定义」。" />
         {props.storageFailure && <Alert type="error" showIcon closable onClose={props.onStorageFailureClose} message="训练磁盘空间不足" description={props.storageFailure.message} />}
         <Form.Item name="device" label="训练设备" extra={props.activeDevice === 'cpu' ? `CPU 安全模式：Batch 上限 ${policy.maxBatch}，图像尺寸上限 ${policy.maxImageSize}。` : '使用本机显卡训练，通常比 CPU 快一到两个数量级。'}>
@@ -194,6 +200,7 @@ export function TrainingCreationWizardContent(props: ContentProps) {
             <Form.Item name="closeMosaic" label="最后几轮关闭 Mosaic" dependencies={['epochs']} extra="收尾阶段关闭组合增强，让模型适应真实图片；0 表示全程开启。" rules={[({ getFieldValue }) => ({ validator(_, value) { const error = validateCloseMosaic(getFieldValue('epochs'), value); return error ? Promise.reject(new Error(error)) : Promise.resolve() } })]}><InputNumber min={0} max={epochs ?? 1000} /></Form.Item>
           </div>,
         }]} />
+        </section>
       </>}
 
       {props.step === 2 && <>
@@ -214,10 +221,21 @@ export function TrainingCreationWizardContent(props: ContentProps) {
         return <section className="training-wizard-confirm">
           <h3>启动前确认</h3>
           <p>加入队列后开始排队；训练期间可以离开页面。提前停止属于正常完成，候选模型始终使用 best.pt。</p>
-          <dl>{buildConfirmationRows(values, release?.label).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
+          {[['数据与模型', 0, 4], ['训练设置', 4, 12], ['数据增强', 12, 13]].map(([title, start, end]) => <section className="training-confirm-group" key={title}><h4>{title}</h4><dl>{buildConfirmationRows(values, release?.label).slice(Number(start), Number(end)).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></section>)}
           <div className="training-confirm-note"><Tag color="blue">下一步</Tag><span>训练完成后回到列表点「注册模型」，再在模型中心通过门禁后发布。</span></div>
         </section>
       }}</Form.Item>}
+    </div>
+    <aside className="training-wizard-summary" aria-label="本次训练摘要">
+      <h3>本次训练摘要</h3>
+      <p>填写时随设置更新，启动前可再次核对。</p>
+      <Form.Item noStyle shouldUpdate>{({ getFieldsValue }) => {
+        const values = getFieldsValue(true) as Partial<CreateTrainingRunInput>
+        const release = props.releases.find((item) => item.id === values.datasetReleaseId)
+        return <dl>{buildConfirmationRows(values, release?.label).slice(0, 9).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
+      }}</Form.Item>
+      {props.gpuMemoryGb && isGpu ? <p className="training-summary-vram">{props.gpuName ?? '本机显卡'} · 显存 {props.gpuMemoryGb.toFixed(1)} GB{recommendation ? ` · 推荐 ${recommendation.model} / batch ${recommendation.batch}${recommendation.fits ? '' : '（可能超出显存）'}` : ' · 当前输入尺寸没有实测显存数据'}</p> : null}
+    </aside>
     </div>
   </div>
 }
@@ -247,7 +265,7 @@ export function TrainingCreationDrawer(props: DrawerProps) {
     setStep((current) => moveWizardStep(current, 1))
   }
   const submit = async () => props.onSubmit(await collectTrainingFormValues(props.form))
-  return <Drawer className="training-creation-drawer mobile-fullscreen-drawer" width={props.mobile ? '100%' : 720} title="创建训练" open={props.open} onClose={props.onClose} footer={<div className="training-wizard-footer"><Button disabled={step === 0} onClick={() => setStep((current) => moveWizardStep(current, -1))}>上一步</Button><Space><Button type="primary" loading={props.submitting} onClick={() => step < 3 ? void next() : void submit()}>{nextLabels[step]}</Button></Space></div>}>
+  return <Drawer className="training-creation-drawer mobile-fullscreen-drawer" width={props.mobile ? '100%' : 'min(1060px, 94vw)'} title="创建训练" open={props.open} onClose={props.onClose} footer={<div className="training-wizard-footer"><Button disabled={step === 0} onClick={() => setStep((current) => moveWizardStep(current, -1))}>上一步</Button><Space><Button type="primary" loading={props.submitting} onClick={() => step < 3 ? void next() : void submit()}>{nextLabels[step]}</Button></Space></div>}>
     <Form form={props.form} layout="vertical" initialValues={trainingFormInitialValues} onValuesChange={(changed) => { const root = Object.keys(changed)[0]; if (root && root !== 'presetId' && isStrategyField([root]) && props.form.getFieldValue('presetId') !== 'custom') props.form.setFieldValue('presetId', 'custom') }}>
       <TrainingCreationWizardContent {...props} step={step} activeAugmentProfile={activeAugmentProfile} />
     </Form>
