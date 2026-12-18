@@ -114,4 +114,15 @@ describe('API platform repository', () => {
       mediaPath: 'annotated/clip.mp4',
     })
   })
+
+  it('groups mixed frame items by source and retains failures', () => {
+    const makeSource = (index: number, kind: 'image' | 'video', source: string, item_indexes: number[], status: 'completed' | 'failed' = 'completed') => ({ index, kind, source, status, error: status === 'failed' ? '视频损坏' : null, item_indexes, detections_count: item_indexes.length, frame_count: kind === 'video' ? item_indexes.length : null, media_path: status === 'failed' ? null : `${source}.out`, duration_ms: 12 })
+    const run = mapInference({ ...inference, mode: 'mixed', sources: ['a.jpg', 'b.mp4', 'c.mp4'], result: {
+      items: [{ source: 'a.jpg', detections: [] }, { source: 'b.mp4', detections: [] }, { source: 'b.mp4', detections: [] }], media: [],
+      sources: [makeSource(0, 'image', 'a.jpg', [0]), makeSource(1, 'video', 'b.mp4', [1, 2]), makeSource(2, 'video', 'c.mp4', [], 'failed')],
+    } })
+    expect(run.results).toHaveLength(3)
+    expect(run.results[1]).toMatchObject({ kind: 'video', frameCount: 2, frames: [{ index: 0, detections: 0 }, { index: 1, detections: 0 }] })
+    expect(run.results[2]).toMatchObject({ status: 'failed', error: '视频损坏' })
+  })
 })

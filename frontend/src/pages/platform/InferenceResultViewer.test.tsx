@@ -77,4 +77,12 @@ describe('InferenceResultViewer', () => {
     expect(html).not.toContain('inference-thumbnail-rail')
     expect(html).not.toContain('结构化掩膜')
   })
+
+  it('marks a failed mixed source in the material navigation', () => {
+    const run = { ...createRun('batch'), mode: 'mixed' as const, results: [results[0], { ...results[1], kind: 'video' as const, status: 'failed' as const, error: '无法读取', mediaPath: undefined }] }
+    const html = renderToStaticMarkup(<InferenceResultViewer run={run} showStructuredMasks={false} onStructuredMasksChange={vi.fn()} />)
+    expect(html).toContain('inference-thumbnail is-failed')
+    expect(html).toContain('失败 1 个')
+    expect(html).toContain('下载当前标注产物')
+  })
 })

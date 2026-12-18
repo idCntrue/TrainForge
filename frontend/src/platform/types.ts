@@ -1,7 +1,7 @@
 export type TaskType = 'detect' | 'segment' | 'classify' | 'pose' | 'obb'
 export type TrainingStatus = 'queued' | 'running' | 'evaluating' | 'exporting' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 export type ModelStatus = 'candidate' | 'published' | 'blocked' | 'archived'
-export type InferenceMode = 'image' | 'batch' | 'video'
+export type InferenceMode = 'image' | 'batch' | 'video' | 'mixed'
 export type InferenceRuntime = 'pt' | 'onnx'
 
 export interface TrainingMetrics {
@@ -134,6 +134,12 @@ export interface InferenceResult {
   mediaPath?: string
   rawOnnxOutput?: RawOnnxOutput
   rawOnnxOutputError?: string
+  kind?: 'image' | 'video'
+  status?: 'completed' | 'failed'
+  error?: string | null
+  frameCount?: number | null
+  frames?: Array<{ index: number; detections: number }>
+  rawItems?: unknown[]
 }
 
 export interface RawOnnxTensor {

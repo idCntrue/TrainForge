@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tabs, Tag, Tooltip, Upload as AntUpload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { FileImage, Images, Plus, Play, RefreshCw, Square, Trash2, Upload, Video } from 'lucide-react'
+import { FileImage, Plus, Play, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
 
 import { api } from '../../api'
 import type { ImportedModelApiResponse, InferenceRunApiResponse, ThresholdRecommendationApiResponse } from '../../api'
@@ -13,10 +13,11 @@ import type { InferenceMode, InferenceRun, ModelArtifact, TaskType } from '../..
 import { startAdaptivePolling } from '../../polling'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
 import { InferenceResultViewer } from './InferenceResultViewer'
+import { InferenceSourcePicker } from './InferenceSourcePicker'
+import { inferMode, modeLabel, sourceSummary } from './inferenceFiles'
 import {
   formatRunDuration,
   historyStatusParam,
-  inferenceModeLabel,
   inferenceModelStatusLabel,
   inferenceStatusLabel,
   pageAfterDelete,
@@ -37,7 +38,6 @@ const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { 
 export default function InferencePage() {
   const isMobile = useMobileViewport()
   const [sourceKind, setSourceKind] = useState<'published' | 'candidate' | 'imported'>('published')
-  const [mode, setMode] = useState<InferenceMode>('image')
   const [task, setTask] = useState<TaskType>('detect')
   const [allModels, setAllModels] = useState<ModelArtifact[]>([])
   const [importedModels, setImportedModels] = useState<ImportedModelApiResponse[]>([])
@@ -58,6 +58,8 @@ export default function InferencePage() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string>()
   const [sourceFiles, setSourceFiles] = useState<File[]>([])
+  const [sourcesPending, setSourcesPending] = useState(false)
+  const mode = inferMode(sourceFiles)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [showStructuredMasks, setShowStructuredMasks] = useState(false)
   const [recommendation, setRecommendation] = useState<ThresholdRecommendationApiResponse | null>(null)
@@ -206,14 +208,14 @@ export default function InferencePage() {
     setWorkspaceTab('result')
     setDetailError(undefined)
     setRun((current) => current?.id === item.id ? current : undefined)
-    if (item.status !== 'completed') {
+    if (item.status !== 'completed' && !(item.mode === 'mixed' && item.status === 'failed')) {
       const row = historyRows.find((candidate) => candidate.id === item.id)
       if (row) setRun(mapInference(row))
       return
     }
     setDetailLoading(true)
     try {
-      setRun(mapInference(await api.getInferenceRun(item.id, item.mode !== 'video')))
+      setRun(mapInference(await api.getInferenceRun(item.id, true)))
     } catch (error) {
       const text = error instanceof Error ? error.message : '推理结果读取失败'
       setDetailError(text)
@@ -260,7 +262,7 @@ export default function InferencePage() {
       width: 190,
       render: (_, row) => (
         <div className="table-primary">
-          <strong>{inferenceModeLabel(row.mode)} · {row.runtime.toUpperCase()}</strong>
+          <strong>{modeLabel(row.mode, row.sources)} · {row.runtime.toUpperCase()}</strong>
           <span>{formatTime(row.created_at)}</span>
         </div>
       ),
@@ -270,7 +272,7 @@ export default function InferencePage() {
       key: 'sources',
       render: (_, row) => (
         <div className="table-primary">
-          <strong>{row.sources.length} 个{row.mode === 'video' ? '视频' : '文件'}</strong>
+          <strong>{sourceSummary(row.sources)}</strong>
           <small title={row.sources.join('\n')}>{row.sources[0] ?? '—'}</small>
         </div>
       ),
@@ -346,6 +348,7 @@ export default function InferencePage() {
               { value: 'image', label: '单张图片' },
               { value: 'batch', label: '批量图片' },
               { value: 'video', label: '视频' },
+              { value: 'mixed', label: '混合 / 视频批量' },
             ]}
           />
           <Tooltip title="刷新历史">
@@ -362,10 +365,10 @@ export default function InferencePage() {
                 : historyRows.map((row) => (
                     <MobileRecordCard
                       key={row.id}
-                      title={`${inferenceModeLabel(row.mode)} · ${row.runtime.toUpperCase()}`}
+                      title={`${modeLabel(row.mode, row.sources)} · ${row.runtime.toUpperCase()}`}
                       subtitle={formatTime(row.created_at)}
                       status={<Tag color={statusColors[row.status] ?? 'default'}>{inferenceStatusLabel(row.status)}</Tag>}
-                      metadata={[['素材', `${row.sources.length} 个`], ['置信度', row.confidence.toFixed(2)], ['耗时', formatRunDuration(row.created_at, row.finished_at)]]}
+                      metadata={[['素材', sourceSummary(row.sources)], ['置信度', row.confidence.toFixed(2)], ['耗时', formatRunDuration(row.created_at, row.finished_at)]]}
                       metric={row.id.slice(0, 8)}
                       onClick={() => void openRun(row)}
                       actions={['queued', 'running'].includes(row.status)
@@ -441,30 +444,13 @@ export default function InferencePage() {
 
           <section className="inference-control-section">
             <div className="inference-control-heading"><strong>素材</strong><span className="inference-file-summary">已选择 {sourceFiles.length} 个文件</span></div>
-            <Segmented
-              block
-              className="inference-mode-switch"
-              value={mode}
-              onChange={(value) => { setMode(value as InferenceMode); setSourceFiles([]) }}
-              options={[{ value: 'image', label: '单张图片', icon: <FileImage size={15} /> }, { value: 'batch', label: '批量图片', icon: <Images size={15} /> }, { value: 'video', label: '视频文件', icon: <Video size={15} /> }]}
-            />
-            <AntUpload.Dragger
-              accept={mode === 'video' ? '.mp4,.avi,.mov,.mkv,.m4v' : 'image/*,.tif,.tiff'}
-              multiple={mode === 'batch'}
-              maxCount={mode === 'batch' ? undefined : 1}
-              beforeUpload={(file) => { setSourceFiles((current) => mode === 'batch' ? [...current, file] : [file]); return false }}
-              onRemove={(file) => { setSourceFiles((current) => current.filter((item) => item.name !== file.name || item.lastModified !== file.lastModified)); return true }}
-              fileList={sourceFiles as any}
-              disabled={running}
-            >
-              <p><Upload size={22} /></p>
-              <p>{mode === 'batch' ? '点击或拖拽多张图片' : mode === 'video' ? '点击或拖拽一个视频' : '点击或拖拽一张图片'}</p>
-            </AntUpload.Dragger>
+            <InferenceSourcePicker files={sourceFiles} onChange={setSourceFiles} disabled={running} onPendingChange={setSourcesPending} />
             {running && uploadProgress > 0 && uploadProgress < 100 && <Progress percent={uploadProgress} size="small" style={{ marginTop: 12 }} />}
           </section>
 
           <div className="inference-submit-bar">
-            <Button block type="primary" icon={<Play size={16} />} loading={running} disabled={sourceKind === 'imported' ? !imported.length : !models.length} onClick={() => void execute()}>开始推理</Button>
+            {!sourceFiles.length && <small>请选择至少一个有效素材后开始推理。</small>}
+            <Button block type="primary" icon={<Play size={16} />} loading={running} disabled={!sourceFiles.length || sourcesPending || (sourceKind === 'imported' ? !imported.length : !models.length)} onClick={() => void execute()}>开始推理</Button>
           </div>
         </Form>
       </div>
@@ -483,7 +469,7 @@ export default function InferencePage() {
           ? <Spin tip="后台推理中，可离开页面后从历史恢复"><div style={{ height: 240 }} /></Spin>
           : !run
             ? <Empty image={<FileImage size={52} />} description="提交推理后在此查看真实结果" />
-            : run.status !== 'completed'
+            : run.status !== 'completed' && !(run.mode === 'mixed' && run.results.length)
               ? <Alert type="error" showIcon message={`推理${inferenceStatusLabel(run.status)}`} description="请检查输入路径、模型制品和 Runner 日志。" />
               : detailLoading
                 ? <Spin tip="正在加载推理结果…"><div style={{ height: 240 }} /></Spin>

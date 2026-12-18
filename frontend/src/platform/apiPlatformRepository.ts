@@ -8,7 +8,7 @@ export interface PlatformApiClient {
   listTrainingRuns(): Promise<TrainingRunApiResponse[]>
   listModelVersions(): Promise<ModelVersionApiResponse[]>
   listInferenceRuns(): Promise<InferenceRunApiResponse[]>
-  createInferenceRun(input: { model_version_id: string; mode: 'image' | 'batch' | 'video'; runtime: 'pt' | 'onnx'; sources: string[]; confidence: number }): Promise<InferenceRunApiResponse>
+  createInferenceRun(input: { model_version_id: string; mode: 'image' | 'batch' | 'video' | 'mixed'; runtime: 'pt' | 'onnx'; sources: string[]; confidence: number }): Promise<InferenceRunApiResponse>
 }
 
 function primaryMetric(model: ModelVersionApiResponse): [string, number] {
@@ -48,9 +48,26 @@ export function mapInference(run: InferenceRunApiResponse): InferenceRun {
     detectionCount: run.result.detection_count ?? 0,
     averageInferenceMs: run.result.average_inference_ms ?? 0,
   } : undefined
-  const results = run.mode === 'video' && (items.length || truncated)
+  const results = run.result?.sources ? run.result.sources.map((source) => {
+    const frames = source.item_indexes.map((index) => items[index]).filter((item) => item?.source === source.source)
+    const first = frames[0]
+    return {
+      sourceName: source.source, kind: source.kind, status: source.status, error: source.error,
+      detections: source.detections_count, frameCount: source.frame_count,
+      frames: source.kind === 'video' ? frames.map((item, index) => ({ index, detections: item.detections.length })) : undefined,
+      rawItems: frames,
+      detectionItems: source.kind === 'image' ? (first?.detections ?? []).map((detection) => ({ classId: detection.class_id, className: detection.class_name, confidence: detection.confidence, box: detection.box, polygon: detection.polygon })) : [],
+      durationMs: source.duration_ms ?? 0, summary: `${source.detections_count} 个目标`, mediaPath: source.media_path ?? undefined,
+      rawOnnxOutput: first?.raw_onnx_output && { input: first.raw_onnx_output.input, outputs: first.raw_onnx_output.outputs, previewLimit: first.raw_onnx_output.preview_limit },
+      rawOnnxOutputError: first?.raw_onnx_output_error,
+    }
+  }) : run.mode === 'video' && (items.length || truncated)
     ? [{
       sourceName: run.sources[0],
+      kind: 'video' as const,
+      frameCount: truncated ? truncated.itemCount : items.length,
+      frames: items.map((item, index) => ({ index, detections: item.detections.length })),
+      rawItems: items,
       detections: truncated ? truncated.detectionCount : items.reduce((sum, item) => sum + item.detections.length, 0),
       detectionItems: [],
       durationMs: truncated ? truncated.averageInferenceMs : items.reduce((sum, item) => sum + (item.speed?.inference ?? 0), 0) / items.length,

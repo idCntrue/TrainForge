@@ -4,6 +4,7 @@ import { Braces, ChevronLeft, ChevronRight, Download } from 'lucide-react'
 
 import { api } from '../../api'
 import type { InferenceRun } from '../../platform/types'
+import { downloadFilename, fileKind } from './inferenceFiles'
 import {
   canNavigateInferenceResults,
   canInspectInferenceRawOutput,
@@ -41,7 +42,7 @@ export function InferenceResultViewer({
   const touchStartX = useRef<number | null>(null)
   const thumbnailRefs = useRef<Array<HTMLButtonElement | null>>([])
   const resultCount = run.results.length
-  const navigable = canNavigateInferenceResults(run.mode, resultCount)
+  const navigable = run.mode === 'mixed' ? resultCount > 1 : canNavigateInferenceResults(run.mode, resultCount)
   const safeIndex = clampInferenceResultIndex(activeIndex, resultCount)
   const activeResult = run.results[safeIndex]
 
@@ -59,7 +60,7 @@ export function InferenceResultViewer({
   }
 
   const selectResult = (index: number) => setActiveIndex(clampInferenceResultIndex(index, resultCount))
-  const previewKind = getInferencePreviewKind(run.mode, activeResult.mediaPath)
+  const previewKind = activeResult.kind ? (activeResult.mediaPath ? activeResult.kind : 'none') : getInferencePreviewKind(run.mode, activeResult.mediaPath)
   const mediaUrl = activeResult.mediaPath ? api.getArtifactUrl(activeResult.mediaPath) : undefined
   const sourceUrl = api.getArtifactUrl(activeResult.sourceName)
   const polygons = activeResult.detectionItems.filter((detection) => detection.polygon && detection.polygon.length >= 6)
@@ -70,6 +71,24 @@ export function InferenceResultViewer({
     detections: activeResult.detectionItems,
     inference_ms: activeResult.durationMs,
     media_path: activeResult.mediaPath ?? null,
+    status: activeResult.status,
+    error: activeResult.error,
+    frames: activeResult.frames,
+    items: activeResult.rawItems,
+  }
+  const imageCount = run.results.filter((result) => (result.kind ?? (run.mode === 'video' ? 'video' : fileKind(result.sourceName))) === 'image').length
+  const videoCount = run.results.filter((result) => (result.kind ?? (run.mode === 'video' ? 'video' : fileKind(result.sourceName))) === 'video').length
+  const failedCount = run.results.filter((result) => result.status === 'failed').length
+  const downloadMedia = async () => {
+    if (!mediaUrl || !activeResult.mediaPath) return
+    try {
+      const response = await fetch(mediaUrl)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = url; link.download = downloadFilename(activeResult.sourceName, run.confidence, activeResult.mediaPath); link.click()
+      URL.revokeObjectURL(url)
+    } catch (error) { window.alert(`下载失败：${error instanceof Error ? error.message : '无法读取文件'}`) }
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -98,6 +117,7 @@ export function InferenceResultViewer({
     aria-label={navigable ? `批量推理结果，当前第 ${safeIndex + 1} 张，共 ${resultCount} 张` : '推理结果'}
     onKeyDown={handleKeyDown}
   >
+    <div className="inference-result-summary">共 {resultCount} 个素材（{imageCount} 图片 · {videoCount} 视频）｜总检出 {run.results.reduce((sum, item) => sum + item.detections, 0)} 个｜失败 {failedCount} 个</div>
     <div
       className="inference-result-media"
       onTouchStart={(event) => { touchStartX.current = event.touches[0].clientX }}
@@ -116,7 +136,7 @@ export function InferenceResultViewer({
         </svg>
       </div> : <img src={mediaUrl} alt={`${filename} 推理结果预览`} />)}
       {previewKind === 'video' && mediaUrl && <video src={mediaUrl} controls preload="metadata" playsInline />}
-      {previewKind === 'none' && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="本次结果没有可预览媒体" />}
+      {previewKind === 'none' && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={activeResult.status === 'failed' ? `素材处理失败：${activeResult.error ?? '未知错误'}` : '本次结果没有可预览媒体'} />}
     </div>
 
     <div className="inference-result-toolbar">
@@ -125,7 +145,7 @@ export function InferenceResultViewer({
         <span>{activeResult.summary} · 推理 {activeResult.durationMs.toFixed(1)} ms</span>
       </div>
       <div className="inference-result-actions">
-        {run.mode !== 'video' && <label className="inference-mask-toggle">
+        {previewKind !== 'video' && activeResult.kind !== 'video' && run.mode !== 'video' && <label className="inference-mask-toggle">
           <Switch size="small" checked={showStructuredMasks} onChange={onStructuredMasksChange} />
           <span>结构化掩膜</span>
         </label>}
@@ -149,6 +169,7 @@ export function InferenceResultViewer({
           </Tooltip>
         </div>}
         {mediaUrl && <Button icon={<Download size={15} />} href={mediaUrl} target="_blank">打开当前标注产物</Button>}
+        {mediaUrl && <Button icon={<Download size={15} />} onClick={() => void downloadMedia()}>下载当前标注产物</Button>}
         <Button icon={<Braces size={15} />} onClick={() => setInspectorOpen(true)}>查看原始结构</Button>
       </div>
     </div>
@@ -157,21 +178,25 @@ export function InferenceResultViewer({
       {run.results.map((result, index) => {
         const thumbnailUrl = result.mediaPath ? api.getArtifactUrl(result.mediaPath) : undefined
         const thumbnailName = resultFilename(result.sourceName)
+        const isVideo = result.kind === 'video' || (run.mode === 'video')
         return <Tooltip key={`${result.sourceName}-${index}`} title={thumbnailName}>
           <button
             ref={(element) => { thumbnailRefs.current[index] = element }}
             type="button"
-            className="inference-thumbnail"
+            className={`inference-thumbnail${result.status === 'failed' ? ' is-failed' : ''}`}
             aria-label={`查看第 ${index + 1} 张结果：${thumbnailName}`}
             aria-current={index === safeIndex ? 'true' : undefined}
             onClick={() => selectResult(index)}
           >
-            {thumbnailUrl ? <img src={thumbnailUrl} alt="" loading="lazy" /> : <span className="inference-thumbnail-empty">无预览</span>}
+            {isVideo ? <span className="inference-thumbnail-empty">视频 {result.frameCount != null ? `· ${result.frameCount} 帧` : ''}</span> : thumbnailUrl ? <img src={thumbnailUrl} alt="" loading="lazy" /> : <span className="inference-thumbnail-empty">无预览</span>}
+            <span className="inference-thumbnail-result">{result.status === 'failed' ? '失败' : result.detections ? `检出 ${result.detections}` : '未检出'}</span>
             <span className="inference-thumbnail-index">{index + 1}</span>
           </button>
         </Tooltip>
       })}
     </div>}
+    {activeResult.kind === 'video' && !!activeResult.frames?.length && <details className="inference-frame-details"><summary>逐帧检出明细（{activeResult.frames.length} 帧）</summary><div>{activeResult.frames.map((frame) => <div key={frame.index}>第 {frame.index + 1} 帧 · 检出 {frame.detections}</div>)}</div></details>}
+    {activeResult.kind !== 'video' && activeResult.detectionItems.length > 0 && <div className="inference-detection-list">{activeResult.detectionItems.map((item, index) => <div key={index}>{item.className} · {(item.confidence * 100).toFixed(1)}%</div>)}</div>}
     <Drawer title="推理原始结构" open={inspectorOpen} onClose={() => setInspectorOpen(false)} width={640} destroyOnHidden>
       <Tabs items={[
         {

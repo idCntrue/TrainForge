@@ -925,7 +925,7 @@ export interface InferenceRunApiResponse {
   id: string
   model_version_id: string | null
   imported_model_id: string | null
-  mode: 'image' | 'batch' | 'video'
+  mode: 'image' | 'batch' | 'video' | 'mixed'
   runtime: 'pt' | 'onnx'
   sources: string[]
   confidence: number
@@ -935,6 +935,7 @@ export interface InferenceRunApiResponse {
   output_directory: string | null
   result_path: string | null
   result: {
+    sources?: Array<{ index: number; kind: 'image' | 'video'; source: string; status: 'completed' | 'failed'; error: string | null; item_indexes: number[]; detections_count: number; frame_count: number | null; media_path: string | null; duration_ms: number | null }>
     items?: Array<{ source: string; detections: InferenceDetectionApiResponse[]; speed?: { inference?: number }; media_path?: string | null; raw_onnx_output?: RawOnnxOutputApiResponse; raw_onnx_output_error?: string }>
     media?: string[]
     // 视频结果可以只返回汇总（include_items=false），不返回逐帧明细
@@ -975,7 +976,7 @@ export interface InferenceDetectionApiResponse {
 export interface CreateInferenceRunApiRequest {
   model_version_id?: string
   imported_model_id?: string
-  mode: 'image' | 'batch' | 'video'
+  mode: 'image' | 'batch' | 'video' | 'mixed'
   runtime: 'pt' | 'onnx'
   sources: string[]
   confidence: number

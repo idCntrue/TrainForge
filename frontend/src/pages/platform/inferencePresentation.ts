@@ -62,6 +62,7 @@ const inferenceModeLabels: Record<InferenceMode, string> = {
   image: '单张图片',
   batch: '批量图片',
   video: '视频',
+  mixed: '混合',
 }
 
 export function inferenceModeLabel(mode: InferenceMode): string {
