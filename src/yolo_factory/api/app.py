@@ -2870,23 +2870,46 @@ def create_app(
     def delete_inference_run(run_id: str, delete_artifacts: bool = False) -> Response:
         try:
             run = inference_repository.get_required(run_id)
-            output_directory = Path(run["output_directory"]).resolve() if delete_artifacts and run["output_directory"] else None
-            source_directories = {
-                Path(source).resolve().parent
-                for source in run["sources"]
-                if delete_artifacts and Path(source).resolve().is_relative_to((root / "imports" / "inference-uploads").resolve())
-            }
-            if output_directory is not None:
-                try:
-                    output_directory.relative_to(root.resolve())
-                except ValueError as exc:
-                    raise HTTPException(status_code=409, detail="inference outputs are outside storage root") from exc
+            if run["status"] in {"queued", "running"}:
+                raise ActiveInferenceRunDeletion("active inference runs cannot be deleted")
+            if delete_artifacts:
+                runs_root = (root / "inference-runs").resolve()
+                if runs_root.parent != root.resolve() or runs_root.name != "inference-runs":
+                    raise HTTPException(status_code=409, detail="invalid inference runs root; cannot safely delete")
+                expected = runs_root / run_id
+                resolved_expected = expected.resolve()
+                if resolved_expected.parent != runs_root or resolved_expected.name != run_id:
+                    raise HTTPException(status_code=409, detail="invalid inference run directory; cannot safely delete")
+                for key in ("run_directory", "output_directory"):
+                    if not run.get(key):
+                        continue
+                    path = Path(run[key]).resolve()
+                    valid = path == resolved_expected if key == "run_directory" else path.is_relative_to(resolved_expected)
+                    if not valid:
+                        raise HTTPException(status_code=409, detail=f"invalid inference {key}; cannot safely delete")
+                upload_root = (root / "imports" / "inference-uploads").resolve()
+                if not upload_root.is_relative_to(root.resolve()) or upload_root == root.resolve():
+                    raise HTTPException(status_code=409, detail="invalid inference upload root; cannot safely delete")
+                source_directories = set()
+                for source in run["sources"]:
+                    path = Path(source).resolve()
+                    if path.is_relative_to(upload_root):
+                        parent = path.parent
+                        if parent == upload_root or not parent.is_relative_to(upload_root):
+                            raise HTTPException(status_code=409, detail="invalid inference upload directory; cannot safely delete")
+                        source_directories.add(parent)
+                directories = []
+                if run.get("run_directory") or run.get("output_directory"):
+                    directories.append(("run directory", resolved_expected))
+                directories.extend(("upload directory", path) for path in sorted(source_directories))
+                for label, directory in directories:
+                    try:
+                        shutil.rmtree(directory)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        raise HTTPException(status_code=500, detail=f"Failed to delete inference {label} {directory}: {exc}. Record retained; retry deletion.") from exc
             inference_repository.delete(run_id)
-            if output_directory is not None and output_directory.is_dir():
-                shutil.rmtree(output_directory)
-            for source_directory in source_directories:
-                if source_directory.is_dir():
-                    shutil.rmtree(source_directory)
             return Response(status_code=204)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="inference run not found") from exc

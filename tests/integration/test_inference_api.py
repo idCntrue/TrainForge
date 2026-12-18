@@ -18,8 +18,9 @@ def _assume_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class PassingInference:
     def run(self, run_id: str, payload: dict):
-        directory = Path(payload["sources"][0]).parent / run_id
-        directory.mkdir()
+        imports = next(parent for parent in Path(payload["sources"][0]).parents if parent.name == "imports")
+        directory = imports.parent / "inference-runs" / run_id
+        directory.mkdir(parents=True)
         media = directory / "annotated.jpg"
         media.write_bytes(b"image")
         result_path = directory / "result.json"
@@ -162,6 +163,116 @@ def test_rejects_deleting_active_inference_run(tmp_path: Path) -> None:
 
     assert response.status_code == 409
     assert "active" in response.json()["detail"].lower()
+
+
+def _record_for_deletion(client: TestClient, storage: Path, status: str = "failed"):
+    from yolo_factory.inference.repository import InferenceRunRepository
+
+    model_id = client.post("/api/model-versions", json={"training_run_id": "training-001", "name": "delete-test", "version": "1.0.0"}).json()["id"]
+    repository = InferenceRunRepository(create_registry(storage / "registry" / "factory.db"))
+    run_id = "inference-delete-test"
+    run_directory = storage / "inference-runs" / run_id
+    run_directory.mkdir(parents=True)
+    (run_directory / "runner.log").write_text("log", encoding="utf-8")
+    upload = storage / "imports" / "inference-uploads" / "upload-123"
+    upload.mkdir(parents=True)
+    source = upload / "sample.jpg"
+    source.write_bytes(b"source")
+    repository.create(run_id=run_id, model_version_id=model_id, mode="image", runtime="pt", sources=[str(source)], confidence=0.25)
+    repository.update(run_id, status, progress=10, message=status, run_directory=str(run_directory))
+    return repository, run_id, run_directory, upload
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled", "interrupted", "completed"])
+def test_delete_terminal_run_removes_run_and_upload(tmp_path: Path, status: str) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        repository, run_id, run_directory, upload = _record_for_deletion(client, storage, status)
+        if status == "completed":
+            output = run_directory / "outputs"
+            output.mkdir()
+            (output / "annotated.jpg").write_bytes(b"result")
+            repository.update(run_id, status, progress=100, message=status, output_directory=str(output))
+        response = client.delete(f"/api/inference-runs/{run_id}", params={"delete_artifacts": True})
+        assert response.status_code == 204
+        assert not run_directory.exists() and not upload.exists()
+        assert client.get(f"/api/inference-runs/{run_id}").status_code == 404
+
+
+def test_delete_failure_preserves_record_and_retry_handles_missing_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        _, run_id, run_directory, upload = _record_for_deletion(client, storage)
+        original = shutil.rmtree
+
+        def fail_upload(path, *args, **kwargs):
+            if Path(path) == upload:
+                raise OSError("file in use")
+            return original(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(shutil, "rmtree", fail_upload)
+            response = client.delete(f"/api/inference-runs/{run_id}", params={"delete_artifacts": True})
+        assert response.status_code == 500
+        assert "upload directory" in response.json()["detail"] and "retry" in response.json()["detail"]
+        assert not run_directory.exists() and upload.exists()
+        assert client.get(f"/api/inference-runs/{run_id}").status_code == 200
+        assert client.delete(f"/api/inference-runs/{run_id}", params={"delete_artifacts": True}).status_code == 204
+        assert not upload.exists()
+        assert client.get(f"/api/inference-runs/{run_id}").status_code == 404
+
+
+def test_delete_with_only_nested_output_directory_removes_whole_run(tmp_path: Path) -> None:
+    from yolo_factory.registry.database import session_scope
+    from yolo_factory.registry.models import InferenceRunRecord
+
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        repository, run_id, run_directory, upload = _record_for_deletion(client, storage, "completed")
+        output = run_directory / "outputs"
+        output.mkdir()
+        repository.update(run_id, "completed", progress=100, message="completed", output_directory=str(output))
+        with session_scope(create_registry(storage / "registry" / "factory.db")) as session:
+            record = session.get(InferenceRunRecord, run_id)
+            config = json.loads(record.config_json)
+            del config["run_directory"]
+            record.config_json = json.dumps(config)
+        assert client.delete(f"/api/inference-runs/{run_id}", params={"delete_artifacts": True}).status_code == 204
+        assert not run_directory.exists() and not upload.exists()
+
+
+@pytest.mark.parametrize("field", ["run_directory", "output_directory"])
+@pytest.mark.parametrize("location", ["other_run", "outside", "storage_root"])
+def test_delete_rejects_unsafe_paths_before_removing_anything(tmp_path: Path, field: str, location: str) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        repository, run_id, run_directory, upload = _record_for_deletion(client, storage)
+        other = storage / "inference-runs" / "another-run"
+        other.mkdir()
+        (other / "keep").write_text("keep", encoding="utf-8")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("keep", encoding="utf-8")
+        unsafe = {"other_run": other, "outside": outside, "storage_root": storage}[location]
+        repository.update(run_id, "failed", progress=0, message="failed", **{field: str(unsafe)})
+        response = client.delete(f"/api/inference-runs/{run_id}", params={"delete_artifacts": True})
+        assert response.status_code == 409
+        assert (other / "keep").exists() and (outside / "keep").exists() and run_directory.exists() and upload.exists()
+        assert client.get(f"/api/inference-runs/{run_id}").status_code == 200
+
+
+def test_delete_record_only_keeps_files_and_active_delete_keeps_everything(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        repository, run_id, run_directory, upload = _record_for_deletion(client, storage, "running")
+        assert client.delete(f"/api/inference-runs/{run_id}", params={"delete_artifacts": True}).status_code == 409
+        assert run_directory.exists() and upload.exists()
+        repository.update(run_id, "cancelled", progress=0, message="cancelled")
+        assert client.delete(f"/api/inference-runs/{run_id}").status_code == 204
+        assert run_directory.exists() and upload.exists()
+        assert client.get(f"/api/inference-runs/{run_id}").status_code == 404
 
 
 def test_async_inference_returns_immediately_and_exposes_refresh_and_cancel(tmp_path: Path) -> None:
