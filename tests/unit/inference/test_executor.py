@@ -55,6 +55,22 @@ def test_starts_refreshes_and_cancels_background_inference(tmp_path: Path, monke
     assert cancelled["status"] == "cancelled"
 
 
+def test_mixed_all_failed_retains_result_path_for_inspection(tmp_path: Path, monkeypatch) -> None:
+    repository = _repository(tmp_path / "factory.db")
+    repository.create(run_id="mixed", model_version_id="model-001", mode="mixed", runtime="onnx", sources=["bad.mp4"], confidence=0.25)
+    process = FakeProcess()
+    monkeypatch.setattr("yolo_factory.inference.executor.subprocess.Popen", lambda *args, **kwargs: process)
+    executor = LocalInferenceExecutor(repository, tmp_path)
+    started = executor.start("mixed", {"mode": "mixed", "sources": ["bad.mp4"]})
+    directory = Path(started["run_directory"])
+    (directory / "result.json").write_text(json.dumps({"sources": [{"status": "failed"}], "items": [], "media": []}), encoding="utf-8")
+    (directory / "progress.jsonl").write_text(json.dumps({"status": "failed", "progress": 100, "message": "All sources failed"}) + "\n", encoding="utf-8")
+    process.returncode = 1
+    result = executor.refresh("mixed")
+    assert result["status"] == "failed"
+    assert result["result_path"] == str(directory / "result.json")
+
+
 def test_inference_run_holds_the_compute_lane_until_it_completes(tmp_path: Path, monkeypatch) -> None:
     repository: InferenceRunRepository = _repository(tmp_path / "factory.db")
     repository.create(run_id="inference-lane", model_version_id="model-001", mode="image", runtime="pt", sources=["input.jpg"], confidence=0.25)

@@ -84,6 +84,52 @@ def test_runs_inference_with_published_model_and_serves_artifact(tmp_path: Path)
         assert artifact.content == b"image"
 
 
+@pytest.mark.parametrize("names", [["a.jpg", "b.mp4"], ["a.mp4", "b.avi"], ["a.jpg", "b.png"]])
+def test_upload_accepts_mixed_sources_in_order(tmp_path: Path, names: list[str]) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        response = client.post("/api/inference-runs/upload", data={"model_version_id": model_id, "mode": "mixed", "runtime": "pt", "confidence": "0.25"}, files=[("files", (name, b"data", "application/octet-stream")) for name in names])
+        assert response.status_code == 201, response.text
+        assert response.json()["mode"] == "mixed"
+        assert [Path(path).name for path in response.json()["sources"]] == names
+
+
+@pytest.mark.parametrize("names, message", [
+    ([f"image-{i}.jpg" for i in range(201)], "200 images"),
+    ([f"video-{i}.mp4" for i in range(11)], "10 videos"),
+    (["a.jpg", "bad.exe"], "unsupported"),
+])
+def test_upload_rejects_invalid_mixed_sources(tmp_path: Path, names: list[str], message: str) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        response = client.post("/api/inference-runs/upload", data={"mode": "mixed", "runtime": "onnx", "confidence": "0.25"}, files=[("files", (name, b"data", "application/octet-stream")) for name in names])
+    assert response.status_code == 422
+    assert message in response.json()["detail"]
+
+
+def test_mixed_create_checks_direct_sources_and_get_exposes_summary(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        imports = storage / "imports" / "inputs"
+        imports.mkdir(parents=True)
+        image = imports / "a.jpg"
+        video = imports / "b.mp4"
+        image.write_bytes(b"image")
+        video.write_bytes(b"video")
+        response = client.post("/api/inference-runs", json={"model_version_id": model_id, "mode": "mixed", "runtime": "pt", "sources": [str(image), str(video)], "confidence": 0.25})
+        assert response.status_code == 201, response.text
+        run_id = response.json()["id"]
+        result_path = Path(response.json()["result_path"])
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        result["sources"] = [{"index": 0, "kind": "image", "source": str(image), "status": "completed", "error": None, "item_indexes": [0], "detections_count": 0, "frame_count": None, "media_path": None, "duration_ms": 1}]
+        result_path.write_text(json.dumps(result), encoding="utf-8")
+        assert client.get(f"/api/inference-runs/{run_id}").json()["result"]["sources"][0]["kind"] == "image"
+        summary = client.get(f"/api/inference-runs/{run_id}", params={"include_items": "false"}).json()["result"]
+        assert summary["sources"][0]["status"] == "completed" and summary["items"] == []
+
+
 def test_pt_inference_without_gpu_is_rejected_and_creates_no_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -150,7 +150,7 @@ class LocalInferenceExecutor:
                         progress=float(event.get("progress", run["progress"])),
                         message=event.get("message", run["message"]),
                         output_directory=str(output_directory) if output_directory else None,
-                        result_path=str(result_path) if status == "completed" and result_path.is_file() else None,
+                        result_path=str(result_path) if (status == "completed" or (status == "failed" and run.get("mode") == "mixed")) and result_path.is_file() else None,
                     )
                     process_metadata.update({
                         "progress_offset": batch.offset,

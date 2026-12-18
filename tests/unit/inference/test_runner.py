@@ -267,3 +267,129 @@ def test_onnx_manifest_runs_without_importing_ultralytics(tmp_path: Path, monkey
     assert captured[0][0]["run_id"] == "inference-onnx"
     assert captured[0][1] == tmp_path / "progress.jsonl"
     assert captured[0][2] == tmp_path / "outputs"
+
+
+@pytest.mark.parametrize("runtime", ["pt", "onnx"])
+def test_mixed_sources_continue_after_failure_and_preserve_order(tmp_path: Path, monkeypatch, runtime: str) -> None:
+    manifest = {"run_id": "mixed-1", "runtime": runtime, "mode": "mixed", "sources": ["a.jpg", "broken.mp4", "b.mp4"]}
+    original_run = runner_module.run
+
+    def fake_run(path):
+        child = json.loads(path.read_text(encoding="utf-8"))
+        source = child["sources"][0]
+        if source == "broken.mp4":
+            raise RuntimeError("video cannot open")
+        count = 2 if child["mode"] == "video" else 1
+        artifact = str(path.parent / ("result.mp4" if count == 2 else "result.jpg"))
+        result = {"items": [{"index": i, "source": source, "detections": [{}], "speed": {}} for i in range(count)], "media": [artifact]}
+        (path.parent / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        runner_module._emit(path.parent / "progress.jsonl", "running", 50, "Frame 1/2")
+        return 0
+
+    monkeypatch.setattr(runner_module, "run", fake_run)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert original_run(path) == 0
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert [source["status"] for source in result["sources"]] == ["completed", "failed", "completed"]
+    assert "cannot open" in result["sources"][1]["error"]
+    assert result["sources"][2]["item_indexes"] == [1, 2]
+    assert result["sources"][2]["frame_count"] == 2
+    assert [item["source"] for item in result["items"]] == ["a.jpg", "b.mp4", "b.mp4"]
+    assert len(result["media"]) == 2
+    events = [json.loads(line) for line in (tmp_path / "progress.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert any("处理第 3/3 个素材" in event["message"] for event in events)
+
+
+def test_mixed_all_failed_keeps_error_summary(tmp_path: Path, monkeypatch) -> None:
+    manifest = {"run_id": "mixed-2", "runtime": "onnx", "mode": "mixed", "sources": ["bad.mp4"]}
+    monkeypatch.setattr(runner_module, "run", lambda path: (_ for _ in ()).throw(RuntimeError("bad video")))
+    assert runner_module._run_mixed(manifest, tmp_path / "progress.jsonl") == 1
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert result["sources"][0]["status"] == "failed"
+    assert "bad video" in result["sources"][0]["error"]
+    assert json.loads((tmp_path / "progress.jsonl").read_text(encoding="utf-8").splitlines()[-1])["status"] == "failed"
+
+
+def test_mixed_pt_executes_real_single_source_dispatch(tmp_path: Path, monkeypatch) -> None:
+    class FakeModel:
+        def __init__(self, *args, **kwargs):
+            self.predictor = None
+
+        def predict(self, *, source, project, name, **kwargs):
+            directory = Path(project) / name
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / (Path(source).stem + (".mp4" if source.endswith(".mp4") else ".jpg"))).write_bytes(b"media")
+            result = type("Result", (), {"path": source, "boxes": None, "speed": {"inference": 1}})()
+            return [result, result] if source.endswith(".mp4") else [result]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", type("Module", (), {"YOLO": FakeModel}))
+    manifest = {"run_id": "mixed", "runtime": "pt", "mode": "mixed", "sources": ["a.jpg", "b.mp4"], "artifact_path": "model.pt", "task_type": "detect", "confidence": 0.25, "device": "cpu"}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert runner_module.run(path) == 0
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert [item["kind"] for item in result["sources"]] == ["image", "video"]
+    assert result["sources"][1]["frame_count"] == 2
+    assert all(Path(path).is_file() for path in result["media"])
+
+
+def test_onnx_video_timeout_still_fails_single_video(tmp_path: Path, monkeypatch) -> None:
+    import types
+    import yolo_factory.inference.onnx_engine as onnx_engine
+
+    class Capture:
+        def __init__(self, source): self.reads = 0
+        def isOpened(self): return True
+        def get(self, key): return {1: 10000, 2: 25, 3: 32, 4: 32}[key]
+        def read(self):
+            self.reads += 1
+            return (True, np.zeros((32, 32, 3), dtype=np.uint8)) if self.reads == 1 else (False, None)
+        def release(self): pass
+
+    class Writer:
+        def __init__(self, *args): pass
+        def isOpened(self): return True
+        def write(self, frame): pass
+        def release(self): pass
+
+    class Engine:
+        def __init__(self, *args, **kwargs):
+            self.input = types.SimpleNamespace(name="images")
+            self.height = self.width = 32
+            self.session = types.SimpleNamespace(get_outputs=lambda: [])
+        def detect(self, frame, with_timing):
+            return [], {"inference": 1000, "preprocess": 0, "postprocess": 0}, []
+        def annotate(self, frame, detections): return frame
+
+    fake_cv2 = types.SimpleNamespace(VideoCapture=Capture, VideoWriter=Writer, VideoWriter_fourcc=lambda *args: 0,
+                                     CAP_PROP_FRAME_COUNT=1, CAP_PROP_FPS=2, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4)
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    monkeypatch.setattr(onnx_engine, "OnnxDetector", Engine)
+    manifest = {"run_id": "video", "runtime": "onnx", "mode": "video", "sources": ["slow.mp4"], "artifact_path": "model.onnx", "confidence": 0.25}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="CPU inference would need"):
+        runner_module.run(path)
+
+
+def test_mixed_onnx_dispatch_continues_after_video_timeout(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+    def fake_onnx(manifest, progress_path, output_directory):
+        calls.append(manifest["mode"])
+        if manifest["mode"] == "video":
+            raise RuntimeError("CPU inference would need too long")
+        artifact = output_directory / "image.jpg"
+        artifact.write_bytes(b"image")
+        (progress_path.parent / "result.json").write_text(json.dumps({"items": [{"source": manifest["sources"][0], "detections": []}], "media": [str(artifact)]}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner_module, "_run_onnx", fake_onnx)
+    manifest = {"run_id": "mixed", "runtime": "onnx", "mode": "mixed", "sources": ["slow.mp4", "image.jpg"]}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert runner_module.run(path) == 0
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert calls == ["video", "image"]
+    assert [source["status"] for source in result["sources"]] == ["failed", "completed"]
+    assert "CPU inference" in result["sources"][0]["error"]

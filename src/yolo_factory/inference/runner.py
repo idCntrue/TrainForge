@@ -2,6 +2,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -269,9 +270,75 @@ def _run_onnx(manifest: dict, progress_path: Path, output_directory: Path) -> in
     return 0
 
 
+def _run_mixed(manifest: dict, progress_path: Path) -> int:
+    """Run each source through the existing single-source engine in isolation."""
+    global _emit
+    root = progress_path.parent
+    annotated = root / "outputs" / "annotated"
+    annotated.mkdir(parents=True, exist_ok=True)
+    items, media, summaries = [], [], []
+    original_emit = _emit
+    sources = manifest["sources"]
+    video_extensions = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
+    for index, source in enumerate(sources):
+        kind = "video" if Path(source).suffix.lower() in video_extensions else "image"
+        workspace = annotated / f"source-{index:04d}"
+        workspace.mkdir()
+        single = {**manifest, "mode": kind, "sources": [source]}
+        child_manifest = workspace / "manifest.json"
+        child_manifest.write_text(json.dumps(single, ensure_ascii=False), encoding="utf-8")
+        started = time.monotonic()
+        summary = {"index": index, "kind": kind, "source": source, "status": "failed", "error": None,
+                   "item_indexes": [], "detections_count": 0, "frame_count": None, "media_path": None, "duration_ms": None}
+        original_emit(progress_path, "running", 5 + 90 * index / len(sources), f"处理第 {index + 1}/{len(sources)} 个素材：{Path(source).name}")
+
+        def child_emit(path, status, progress, message):
+            bounded = max(0, min(100, progress))
+            original_emit(progress_path, "running", min(95, 5 + 90 * (index + bounded / 100) / len(sources)),
+                          f"处理第 {index + 1}/{len(sources)} 个素材：{Path(source).name}（{message}）")
+
+        try:
+            _emit = child_emit
+            code = run(child_manifest)
+            if code != 0:
+                raise RuntimeError(f"inference returned exit code {code}")
+            result = json.loads((workspace / "result.json").read_text(encoding="utf-8"))
+            child_items = result.get("items") or []
+            child_media = result.get("media") or []
+            if not child_items:
+                raise RuntimeError("No results produced for this source")
+            artifact = child_media[0] if child_media else None
+            for item in child_items:
+                item["index"] = len(items)
+                item["source"] = source
+                if artifact and kind == "video":
+                    item["media_path"] = artifact
+                summary["item_indexes"].append(item["index"])
+                summary["detections_count"] += len(item.get("detections") or [])
+                items.append(item)
+            media.extend(child_media)
+            summary.update(status="completed", frame_count=len(child_items) if kind == "video" else None, media_path=artifact)
+        except Exception as exc:
+            summary["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            _emit = original_emit
+            summary["duration_ms"] = round((time.monotonic() - started) * 1000, 2)
+            summaries.append(summary)
+    payload = {"run_id": manifest["run_id"], "runtime": manifest["runtime"], "mode": "mixed", "items": items, "media": media, "sources": summaries}
+    (root / "result.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    success = sum(item["status"] == "completed" for item in summaries)
+    if not success:
+        original_emit(progress_path, "failed", 100, "All sources failed: " + "; ".join(item["error"] or "unknown error" for item in summaries))
+        return 1
+    original_emit(progress_path, "completed", 100, f"Completed {success}/{len(sources)} sources")
+    return 0
+
+
 def run(manifest_path: Path) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     progress_path = manifest_path.parent / "progress.jsonl"
+    if manifest["mode"] == "mixed":
+        return _run_mixed(manifest, progress_path)
     if manifest["runtime"] == "onnx":
         output_directory = manifest_path.parent / "outputs"
         output_directory.mkdir()

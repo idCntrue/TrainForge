@@ -740,6 +740,10 @@ def _inference_response(run: dict, *, include_result: bool = True, include_items
                 result = _video_result_summary(run)
             else:
                 result = json.loads(result_path.read_text(encoding="utf-8"))
+                if run.get("mode") == "mixed" and not include_items:
+                    result["item_count"] = len(result.get("items") or [])
+                    result["items"] = []
+                    result["items_truncated"] = True
     return InferenceRunResponse(**run, result=result)
 
 
@@ -2624,8 +2628,8 @@ def create_app(
 
     @app.post("/api/inference-runs", response_model=InferenceRunResponse, status_code=201)
     def create_inference_run(req: InferenceRunCreateRequest) -> InferenceRunResponse:
-        if req.mode not in {"image", "batch", "video"}:
-            raise HTTPException(status_code=422, detail="mode must be image, batch or video")
+        if req.mode not in {"image", "batch", "video", "mixed"}:
+            raise HTTPException(status_code=422, detail="mode must be image, batch, video or mixed")
         if req.runtime not in {"pt", "onnx"}:
             raise HTTPException(status_code=422, detail="runtime must be pt or onnx")
         require_compute_idle()
@@ -2652,6 +2656,16 @@ def create_app(
             raise HTTPException(status_code=409, detail="one or more inference sources do not exist")
         if req.mode in {"image", "video"} and len(sources) != 1:
             raise HTTPException(status_code=409, detail=f"{req.mode} mode requires exactly one source")
+        if req.mode == "mixed":
+            validate_mixed_inference_names([source.name for source in sources])
+            if len({source.name.casefold() for source in sources}) != len(sources):
+                raise HTTPException(status_code=422, detail="duplicate inference filename")
+            for source in sources:
+                size = source.stat().st_size
+                if size == 0:
+                    raise HTTPException(status_code=422, detail=f"inference file is empty: {source.name}")
+                if source.suffix.lower() in VIDEO_EXTENSIONS and size > 200 * 1024 * 1024:
+                    raise HTTPException(status_code=422, detail=f"video exceeds 200 MiB: {source.name}")
         if any(run.status in {"running", "evaluating", "exporting", "verifying"} for run in training_repository.list()):
             raise HTTPException(status_code=409, detail="another GPU operation is active")
         if any(run["status"] in {"queued", "running"} for run in inference_repository.list()):
@@ -2741,6 +2755,21 @@ def create_app(
         )
         return _inference_response(completed)
 
+    def validate_mixed_inference_names(names: list[str]) -> None:
+        images = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+        videos = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
+        if not names:
+            raise HTTPException(status_code=422, detail="mixed mode requires at least one file")
+        suffixes = [Path(name).suffix.lower() for name in names]
+        if any(ext not in images | videos for ext in suffixes):
+            raise HTTPException(status_code=422, detail="mixed inference contains an unsupported file extension")
+        image_count = sum(ext in images for ext in suffixes)
+        video_count = sum(ext in videos for ext in suffixes)
+        if image_count > 200:
+            raise HTTPException(status_code=422, detail=f"mixed mode allows at most 200 images; received {image_count}")
+        if video_count > 10:
+            raise HTTPException(status_code=422, detail=f"mixed mode allows at most 10 videos; received {video_count}")
+
     @app.post("/api/inference-runs/upload", response_model=InferenceRunResponse, status_code=201)
     async def create_inference_run_from_upload(
         model_version_id: str | None = Form(None),
@@ -2750,13 +2779,16 @@ def create_app(
         confidence: float = Form(...),
         files: list[UploadFile] = File(...),
     ) -> InferenceRunResponse:
-        if mode not in {"image", "batch", "video"}:
-            raise HTTPException(status_code=422, detail="mode must be image, batch or video")
+        if mode not in {"image", "batch", "video", "mixed"}:
+            raise HTTPException(status_code=422, detail="mode must be image, batch, video or mixed")
         if not files:
             raise HTTPException(status_code=422, detail="at least one inference file is required")
         if mode in {"image", "video"} and len(files) != 1:
             raise HTTPException(status_code=422, detail=f"{mode} mode requires exactly one file")
         allowed_extensions = VIDEO_EXTENSIONS if mode == "video" else {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+        if mode == "mixed":
+            validate_mixed_inference_names([upload.filename or "" for upload in files])
+            allowed_extensions = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".mp4", ".avi", ".mov", ".mkv", ".m4v"}
         filenames: list[str] = []
         for upload in files:
             filename = safe_upload_name(upload, allowed_extensions, "inference file")
@@ -2769,8 +2801,11 @@ def create_app(
             sources: list[str] = []
             for upload, filename in zip(files, filenames):
                 destination = staging_dir / filename
-                if await save_uploaded_file(upload, destination) == 0:
+                size = await save_uploaded_file(upload, destination)
+                if size == 0:
                     raise HTTPException(status_code=422, detail=f"inference file is empty: {filename}")
+                if mode == "mixed" and destination.suffix.lower() in VIDEO_EXTENSIONS and size > 200 * 1024 * 1024:
+                    raise HTTPException(status_code=422, detail=f"video exceeds 200 MiB: {filename}")
                 sources.append(str(destination.resolve()))
             request = InferenceRunCreateRequest(
                 model_version_id=model_version_id,
