@@ -442,7 +442,7 @@ export default function InferencePage() {
           </section>
 
           <section className="inference-control-section">
-            <div className="inference-control-heading"><strong>素材</strong><span className="inference-file-summary">已选择 {sourceFiles.length} 个文件</span></div>
+            <div className="inference-control-heading"><strong>素材</strong><span className="inference-file-summary">{sourceFiles.length} 个</span></div>
             <InferenceSourcePicker files={sourceFiles} onChange={setSourceFiles} disabled={running} />
             {running && uploadProgress > 0 && uploadProgress < 100 && <Progress percent={uploadProgress} size="small" style={{ marginTop: 12 }} />}
           </section>
