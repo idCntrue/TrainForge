@@ -1068,13 +1068,13 @@ def create_app(
             return "prelabel"
         return None
 
-    async def save_uploaded_file(upload: UploadFile, destination: Path) -> int:
+    async def save_uploaded_file(upload: UploadFile, destination: Path, *, enforce_limit: bool = True) -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
         bytes_written = 0
         try:
             with destination.open("xb") as stream:
                 while chunk := await upload.read(1024 * 1024):
-                    if bytes_written + len(chunk) > max_upload_bytes:
+                    if enforce_limit and bytes_written + len(chunk) > max_upload_bytes:
                         raise HTTPException(
                             status_code=413,
                             detail=f"upload exceeds configured {max_upload_bytes} byte limit",
@@ -2664,8 +2664,6 @@ def create_app(
                 size = source.stat().st_size
                 if size == 0:
                     raise HTTPException(status_code=422, detail=f"inference file is empty: {source.name}")
-                if source.suffix.lower() in VIDEO_EXTENSIONS and size > 200 * 1024 * 1024:
-                    raise HTTPException(status_code=422, detail=f"video exceeds 200 MiB: {source.name}")
         if any(run.status in {"running", "evaluating", "exporting", "verifying"} for run in training_repository.list()):
             raise HTTPException(status_code=409, detail="another GPU operation is active")
         if any(run["status"] in {"queued", "running"} for run in inference_repository.list()):
@@ -2801,11 +2799,9 @@ def create_app(
             sources: list[str] = []
             for upload, filename in zip(files, filenames):
                 destination = staging_dir / filename
-                size = await save_uploaded_file(upload, destination)
+                size = await save_uploaded_file(upload, destination, enforce_limit=not (mode == "mixed" and destination.suffix.lower() in VIDEO_EXTENSIONS))
                 if size == 0:
                     raise HTTPException(status_code=422, detail=f"inference file is empty: {filename}")
-                if mode == "mixed" and destination.suffix.lower() in VIDEO_EXTENSIONS and size > 200 * 1024 * 1024:
-                    raise HTTPException(status_code=422, detail=f"video exceeds 200 MiB: {filename}")
                 sources.append(str(destination.resolve()))
             request = InferenceRunCreateRequest(
                 model_version_id=model_version_id,

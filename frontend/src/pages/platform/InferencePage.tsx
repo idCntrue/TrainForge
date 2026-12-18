@@ -58,7 +58,6 @@ export default function InferencePage() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string>()
   const [sourceFiles, setSourceFiles] = useState<File[]>([])
-  const [sourcesPending, setSourcesPending] = useState(false)
   const mode = inferMode(sourceFiles)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [showStructuredMasks, setShowStructuredMasks] = useState(false)
@@ -444,13 +443,13 @@ export default function InferencePage() {
 
           <section className="inference-control-section">
             <div className="inference-control-heading"><strong>素材</strong><span className="inference-file-summary">已选择 {sourceFiles.length} 个文件</span></div>
-            <InferenceSourcePicker files={sourceFiles} onChange={setSourceFiles} disabled={running} onPendingChange={setSourcesPending} />
+            <InferenceSourcePicker files={sourceFiles} onChange={setSourceFiles} disabled={running} />
             {running && uploadProgress > 0 && uploadProgress < 100 && <Progress percent={uploadProgress} size="small" style={{ marginTop: 12 }} />}
           </section>
 
           <div className="inference-submit-bar">
             {!sourceFiles.length && <small>请选择至少一个有效素材后开始推理。</small>}
-            <Button block type="primary" icon={<Play size={16} />} loading={running} disabled={!sourceFiles.length || sourcesPending || (sourceKind === 'imported' ? !imported.length : !models.length)} onClick={() => void execute()}>开始推理</Button>
+            <Button block type="primary" icon={<Play size={16} />} loading={running} disabled={!sourceFiles.length || (sourceKind === 'imported' ? !imported.length : !models.length)} onClick={() => void execute()}>开始推理</Button>
           </div>
         </Form>
       </div>

@@ -32,14 +32,9 @@ export function validateCandidate(file: { name: string; size: number }, current:
   if (!kind) return '不支持的文件类型'
   if (!file.size) return '文件为空'
   if (current.some((item) => item.name.toLowerCase() === file.name.toLowerCase())) return '文件名重复（服务端不支持同名文件）'
-  if (kind === 'video' && file.size > 200 * 1024 * 1024) return '视频超过 200 MB'
   const count = current.filter((item) => fileKind(item.name) === kind).length
   if (kind === 'image' && count >= 200) return '图片最多 200 张'
   if (kind === 'video' && count >= 10) return '视频最多 10 个'
-}
-export function validateVideoDuration(duration: number): string | undefined {
-  if (!Number.isFinite(duration) || duration < 0) return '无法读取视频时长'
-  if (duration > 300) return '视频超过 5 分钟'
 }
 export function formatFileSize(size: number): string {
   return size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${(size / 1024).toFixed(1)} KB`

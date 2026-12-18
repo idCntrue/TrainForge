@@ -130,6 +130,43 @@ def test_mixed_create_checks_direct_sources_and_get_exposes_summary(tmp_path: Pa
         assert summary["sources"][0]["status"] == "completed" and summary["items"] == []
 
 
+def test_mixed_create_does_not_impose_video_specific_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    storage = _storage(tmp_path)
+    video = storage / "imports" / "inputs" / "large.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"video")
+    original_stat = Path.stat
+
+    def stat_with_large_video(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path == video:
+            values = list(result)
+            values[6] = 201 * 1024 * 1024
+            return os.stat_result(values)
+        return result
+
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "stat", stat_with_large_video)
+            response = client.post("/api/inference-runs", json={"model_version_id": model_id, "mode": "mixed", "runtime": "pt", "sources": [str(video)], "confidence": 0.25})
+        assert response.status_code == 201, response.text
+
+
+def test_mixed_video_upload_has_no_generic_size_cap_but_legacy_video_keeps_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("YOLO_FACTORY_MAX_UPLOAD_BYTES", "4")
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        data = {"model_version_id": model_id, "mode": "mixed", "runtime": "pt", "confidence": "0.25"}
+        mixed = client.post("/api/inference-runs/upload", data=data, files=[("files", ("large.mp4", b"12345", "video/mp4"))])
+        assert mixed.status_code == 201, mixed.text
+        legacy = client.post("/api/inference-runs/upload", data={**data, "mode": "video"}, files=[("files", ("large.mp4", b"12345", "video/mp4"))])
+        assert legacy.status_code == 413
+
+
 def test_pt_inference_without_gpu_is_rejected_and_creates_no_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
