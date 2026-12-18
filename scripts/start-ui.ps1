@@ -61,6 +61,7 @@ if (-not (Test-HttpEndpoint "http://127.0.0.1:$ApiPort/api/health")) {
     }
 }
 
+$env:YOLO_API_PROXY_TARGET = "http://127.0.0.1:$ApiPort"
 if (-not (Test-HttpEndpoint "http://127.0.0.1:$WebPort")) {
     if (Test-Port $WebPort) {
         throw "Port $WebPort is occupied by another service. Stop it or choose another WebPort."
