@@ -75,6 +75,7 @@ from yolo_factory.api.schemas import (
     ImportedModelResponse,
     InferenceRunCreateRequest,
     InferenceRunResponse,
+    InferenceBatchActionRequest,
     EvaluationRunCreateRequest,
     EvaluationRunResponse,
     NegativeSampleRequest,
@@ -1384,7 +1385,7 @@ def create_app(
                     session.scalar(select(func.count()).select_from(ModelVersionRecord)) or 0
                 ),
                 "inference_runs": int(
-                    session.scalar(select(func.count()).select_from(InferenceRunRecord)) or 0
+                    session.scalar(select(func.count()).select_from(InferenceRunRecord).where(InferenceRunRecord.archived_at.is_(None))) or 0
                 ),
             }
         return {
@@ -2819,6 +2820,7 @@ def create_app(
     @app.get("/api/inference-runs", response_model=list[InferenceRunResponse])
     def inference_runs(
         status: str | None = None,
+        archived: bool = False,
         limit: int | None = Query(default=None, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
         include_results: bool = Query(
@@ -2828,13 +2830,14 @@ def create_app(
     ) -> list[InferenceRunResponse]:
         return [
             _inference_response(run, include_result=include_results)
-            for run in inference_repository.list(status=status, limit=limit, offset=offset)
+            for run in inference_repository.list(status=status, archived=archived, limit=limit, offset=offset)
         ]
 
     @app.get("/api/inference-runs/page")
     def inference_runs_page(
         status: str | None = Query(default=None, description="单个状态，或逗号分隔的多个状态，例如 queued,running"),
         mode: str | None = None,
+        archived: bool = False,
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=10, ge=1, le=100),
     ) -> dict:
@@ -2844,10 +2847,11 @@ def create_app(
         整个列表重新传一遍。分页后每页 10 条，翻页只付一页的代价。
         """
         statuses = [value.strip() for value in status.split(",") if value.strip()] if status else None
-        total = inference_repository.count(statuses=statuses, mode=mode)
+        total = inference_repository.count(statuses=statuses, mode=mode, archived=archived)
         items = inference_repository.list(
             statuses=statuses,
             mode=mode,
+            archived=archived,
             limit=page_size,
             offset=(page - 1) * page_size,
         )
@@ -2946,6 +2950,44 @@ def create_app(
             raise HTTPException(status_code=404, detail="inference run not found") from exc
         except ActiveInferenceRunDeletion as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/inference-runs/{run_id}/archive", response_model=InferenceRunResponse, dependencies=[Depends(require_operator)])
+    def archive_inference_run(run_id: str, archived: bool = True) -> InferenceRunResponse:
+        try:
+            return _inference_response(inference_repository.set_archived(run_id, archived))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="inference run not found") from exc
+        except ActiveInferenceRunDeletion as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/inference-runs/batch-action", dependencies=[Depends(require_operator)])
+    def batch_inference_action(req: InferenceBatchActionRequest) -> dict:
+        results = []
+        succeeded = skipped = failed = 0
+        seen = set()
+        for run_id in req.ids:
+            if run_id in seen:
+                skipped += 1
+                results.append({"id": run_id, "ok": False, "error": "duplicate id", "skipped": True})
+                continue
+            seen.add(run_id)
+            try:
+                run = inference_repository.get_required(run_id)
+                if run["status"] in {"queued", "running"}:
+                    raise ActiveInferenceRunDeletion("active inference run")
+                if req.action == "delete":
+                    delete_inference_run(run_id, delete_artifacts=True)
+                else:
+                    inference_repository.set_archived(run_id, req.action == "archive")
+                succeeded += 1
+                results.append({"id": run_id, "ok": True})
+            except (KeyError, ActiveInferenceRunDeletion) as exc:
+                skipped += 1
+                results.append({"id": run_id, "ok": False, "error": str(exc) or "not found", "skipped": True})
+            except HTTPException as exc:
+                failed += 1
+                results.append({"id": run_id, "ok": False, "error": str(exc.detail)})
+        return {"results": results, "succeeded": succeeded, "skipped": skipped, "failed": failed}
 
     # -- evaluations (threshold recommendation + false-alarm test) ----------
     def threshold_manifest(model, *, split: str, max_images: int | None) -> dict:

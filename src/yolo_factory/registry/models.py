@@ -279,6 +279,7 @@ class InferenceRunRecord(Base, TimestampMixin):
     output_directory: Mapped[str | None] = mapped_column(Text)
     result_path: Mapped[str | None] = mapped_column(Text)
     finished_at: Mapped[datetime | None]
+    archived_at: Mapped[datetime | None]
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now, nullable=False)
 
 

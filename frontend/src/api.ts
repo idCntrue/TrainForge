@@ -947,6 +947,14 @@ export interface InferenceRunApiResponse {
   created_at: string
   updated_at: string
   finished_at: string | null
+  archived_at?: string | null
+}
+
+export interface InferenceBatchResult {
+  results: Array<{ id: string; ok: boolean; error?: string; skipped?: boolean }>
+  succeeded: number
+  skipped: number
+  failed: number
 }
 
 export interface RawOnnxTensorApiResponse {
@@ -1707,7 +1715,7 @@ export const api = {
   // 单条详情走 getInferenceRun。
   listInferenceRuns: (signal?: AbortSignal) => getJson<InferenceRunApiResponse[]>('/inference-runs?include_results=false&limit=200', signal),
   listInferenceRunsPage: (
-    params: { page?: number; page_size?: number; status?: string; mode?: string } = {},
+    params: { page?: number; page_size?: number; status?: string; mode?: string; archived?: boolean } = {},
     signal?: AbortSignal,
   ) => {
     const query = new URLSearchParams()
@@ -1715,6 +1723,7 @@ export const api = {
     if (params.page_size) query.set('page_size', String(params.page_size))
     if (params.status) query.set('status', params.status)
     if (params.mode) query.set('mode', params.mode)
+    if (params.archived) query.set('archived', 'true')
     const suffix = query.toString()
     return getJson<InferenceRunPage>(`/inference-runs/page${suffix ? `?${suffix}` : ''}`, signal)
   },
@@ -1742,6 +1751,7 @@ export const api = {
   deleteImportedModel: (id: string, deleteArtifact = true) => deleteResource(`/imported-models/${id}?delete_artifact=${deleteArtifact}`),
   refreshInferenceRun: (id: string, signal?: AbortSignal) => postJson<InferenceRunApiResponse>(`/inference-runs/${id}/refresh`, {}, signal),
   cancelInferenceRun: (id: string) => postJson<InferenceRunApiResponse>(`/inference-runs/${id}/cancel`, {}),
+  batchInferenceAction: (ids: string[], action: 'archive' | 'unarchive' | 'delete') => postJson<InferenceBatchResult>('/inference-runs/batch-action', { ids, action }),
   deleteInferenceRun: (id: string, deleteArtifacts = false) => deleteResource(`/inference-runs/${id}?delete_artifacts=${deleteArtifacts}`),
   // 评估（阈值推荐 / 误报测试）：历史列表默认不内联结果，单条详情才带。
   listEvaluations: (

@@ -81,7 +81,17 @@ export function inferenceModelStatusLabel(status: string): string {
   return modelStatusLabels[status] ?? status
 }
 
-export type HistoryStatusFilter = 'all' | 'active' | 'completed' | 'finished'
+export type HistoryStatusFilter = 'all' | 'active' | 'completed' | 'finished' | 'archived'
+
+export function canSelectInference(status: string) { return status !== 'queued' && status !== 'running' }
+export function inferenceActionText(action: 'archive' | 'unarchive' | 'delete', count: number) {
+  if (action === 'archive') return `将 ${count} 条记录移入已归档，可随时恢复，输出文件保留。`
+  if (action === 'unarchive') return `将 ${count} 条记录移回推理历史。`
+  return `将永久删除 ${count} 条记录及其标注媒体、结果文件与上传原件，不可恢复。`
+}
+export function submitInferenceBatch<T>(client: { batchInferenceAction: (ids: string[], action: 'archive' | 'unarchive' | 'delete') => Promise<T> }, ids: string[], action: 'archive' | 'unarchive' | 'delete') {
+  return client.batchInferenceAction(ids, action)
+}
 
 /** 历史筛选 → 后端的 status 参数（逗号分隔，空表示不过滤）。 */
 export function historyStatusParam(filter: HistoryStatusFilter): string | undefined {

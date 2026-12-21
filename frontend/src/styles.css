@@ -370,6 +370,7 @@ button, input { font: inherit; }
 .inference-history .platform-panel-heading { flex-wrap: wrap; align-items: flex-start; gap: 10px 16px; }
 .inference-history .platform-panel-heading p { margin: 2px 0 0; }
 .inference-history-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.inference-bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; background: #edf7f2; color: #245c4f; }
 .inference-history-toolbar .ant-segmented-item-label { padding-inline: 11px; font-size: 12px; }
 .inference-history .ant-table-thead > tr > th { background: #f6f9f8; color: #4a5754; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .inference-history .ant-table-tbody > tr > td { vertical-align: middle; }

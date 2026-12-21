@@ -358,6 +358,40 @@ def test_delete_record_only_keeps_files_and_active_delete_keeps_everything(tmp_p
         assert client.get(f"/api/inference-runs/{run_id}").status_code == 404
 
 
+def test_archive_views_and_batch_actions_preserve_active_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        repository, run_id, directory, upload = _record_for_deletion(client, storage, 'completed')
+        model_id = repository.get_required(run_id)['model_version_id']
+        repository.create(run_id='active', model_version_id=model_id, mode='image', runtime='pt', sources=['a.jpg'], confidence=.25)
+        repository.create(run_id='other', model_version_id=model_id, mode='image', runtime='pt', sources=['a.jpg'], confidence=.25)
+        repository.update('other', 'completed', progress=100, message='completed')
+        assert client.post('/api/inference-runs/active/archive').status_code == 409
+        result = client.post('/api/inference-runs/batch-action', json={'ids': [run_id, 'active'], 'action': 'archive'}).json()
+        assert result['succeeded'] == 1 and result['skipped'] == 1
+        assert directory.exists() and upload.exists()
+        assert client.get(f'/api/inference-runs/{run_id}').json()['archived_at'] is not None
+        assert run_id not in [row['id'] for row in client.get('/api/inference-runs').json()]
+        page = client.get('/api/inference-runs/page', params={'archived': 'true', 'status': 'completed'}).json()
+        assert page['total'] == 1 and page['items'][0]['id'] == run_id
+        assert client.post(f'/api/inference-runs/{run_id}/archive?archived=false').status_code == 200
+        assert client.get('/api/inference-runs/page', params={'archived': 'true'}).json()['total'] == 0
+        original = shutil.rmtree
+        def fail(path, *args, **kwargs):
+            if Path(path) == directory: raise OSError('locked')
+            return original(path, *args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(shutil, 'rmtree', fail)
+            result = client.post('/api/inference-runs/batch-action', json={'ids': [run_id, 'active', 'other'], 'action': 'delete'}).json()
+        assert result['failed'] == 1 and result['skipped'] == 1 and result['succeeded'] == 1
+        assert client.get(f'/api/inference-runs/{run_id}').status_code == 200
+        result = client.post('/api/inference-runs/batch-action', json={'ids': [run_id], 'action': 'delete'}).json()
+        assert result['succeeded'] == 1 and not directory.exists() and not upload.exists()
+        assert client.post('/api/inference-runs/batch-action', json={'ids': [], 'action': 'archive'}).status_code == 422
+
+
 def test_async_inference_returns_immediately_and_exposes_refresh_and_cancel(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     source = storage / "imports" / "inputs" / "sample.jpg"

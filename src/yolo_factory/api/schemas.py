@@ -628,6 +628,11 @@ class InferenceRunCreateRequest(BaseModel):
         return self
 
 
+class InferenceBatchActionRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+    action: Literal["archive", "unarchive", "delete"]
+
+
 class InferenceRunResponse(BaseModel):
     id: str
     model_version_id: str | None
@@ -645,6 +650,7 @@ class InferenceRunResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None
+    archived_at: datetime | None = None
 
 
 class EvaluationRunCreateRequest(BaseModel):

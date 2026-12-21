@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   canNavigateInferenceResults,
@@ -13,6 +13,9 @@ import {
   pageAfterDelete,
   selectInitialInferenceModel,
   selectModelForTask,
+  canSelectInference,
+  inferenceActionText,
+  submitInferenceBatch,
 } from './inferencePresentation'
 
 const publishedModels = [
@@ -86,6 +89,21 @@ describe('inference result navigation', () => {
 })
 
 describe('inference history presentation', () => {
+  it('allows only finished runs to be selected and explains destructive actions', () => {
+    expect(canSelectInference('running')).toBe(false)
+    expect(canSelectInference('queued')).toBe(false)
+    expect(canSelectInference('failed')).toBe(true)
+    expect(inferenceActionText('archive', 2)).toContain('输出文件保留')
+    expect(inferenceActionText('unarchive', 2)).toContain('移回推理历史')
+    expect(inferenceActionText('delete', 2)).toContain('不可恢复')
+    expect(historyStatusParam('archived')).toBeUndefined()
+  })
+
+  it('passes selected ids and requested operation to the batch endpoint', async () => {
+    const batchInferenceAction = vi.fn().mockResolvedValue({ succeeded: 2 })
+    await submitInferenceBatch({ batchInferenceAction }, ['a', 'b'], 'unarchive')
+    expect(batchInferenceAction).toHaveBeenCalledWith(['a', 'b'], 'unarchive')
+  })
   it('labels run statuses without borrowing training wording', () => {
     expect(inferenceStatusLabel('running')).toBe('推理中')
     expect(inferenceStatusLabel('completed')).toBe('已完成')

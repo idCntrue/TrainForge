@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tabs, Tag, Tooltip, Upload as AntUpload } from 'antd'
+import { Alert, Button, Checkbox, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tabs, Tag, Tooltip, Upload as AntUpload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { FileImage, Plus, Play, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
 
@@ -14,13 +14,16 @@ import { startAdaptivePolling } from '../../polling'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
 import { InferenceResultViewer } from './InferenceResultViewer'
 import { InferenceSourcePicker } from './InferenceSourcePicker'
+import { InferenceBulkActions } from './InferenceBulkActions'
 import { inferMode, modeLabel, sourceSummary } from './inferenceFiles'
 import {
   formatRunDuration,
+  canSelectInference,
+  inferenceActionText,
+  submitInferenceBatch,
   historyStatusParam,
   inferenceModelStatusLabel,
   inferenceStatusLabel,
-  pageAfterDelete,
   selectInitialInferenceModel,
 } from './inferencePresentation'
 import type { HistoryStatusFilter } from './inferencePresentation'
@@ -53,6 +56,7 @@ export default function InferencePage() {
   const [historyPage, setHistoryPage] = useState(1)
   const [historyStatus, setHistoryStatus] = useState<HistoryStatusFilter>('all')
   const [historyMode, setHistoryMode] = useState<'all' | InferenceMode>('all')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [historyLoading, setHistoryLoading] = useState(true)
   const [historyReloadKey, setHistoryReloadKey] = useState(0)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -106,6 +110,7 @@ export default function InferencePage() {
     api.listInferenceRunsPage({
       page: historyPage,
       page_size: HISTORY_PAGE_SIZE,
+      archived: historyStatus === 'archived',
       status: historyStatusParam(historyStatus),
       mode: historyMode === 'all' ? undefined : historyMode,
     })
@@ -172,7 +177,7 @@ export default function InferencePage() {
       setSourceFiles([])
       // 新记录排在最前：回到第 1 页并清掉筛选，否则用户会以为记录没生成。
       if (historyPage !== 1 || historyStatus !== 'all' || historyMode !== 'all') {
-        setHistoryStatus('all'); setHistoryMode('all'); setHistoryPage(1)
+        setHistoryStatus('all'); setHistoryMode('all'); setSelectedIds([]); setHistoryPage(1)
       }
       reloadHistory()
       next.status === 'completed' ? message.success('推理完成') : message.info('推理任务已提交到后台')
@@ -181,21 +186,24 @@ export default function InferencePage() {
     } finally { setRunning(false); setUploadProgress(0) }
   }
 
-  const deleteHistory = (item: { id: string }, deleteArtifacts: boolean) => Modal.confirm({
-    title: deleteArtifacts ? '删除推理记录和输出？' : '删除推理记录？',
-    content: deleteArtifacts ? '标注媒体和结构化结果会被永久删除。' : '仅删除历史记录，输出文件保留。',
-    okButtonProps: { danger: true },
-    okText: deleteArtifacts ? '永久删除' : '删除记录',
+  const applyHistoryAction = (ids: string[], action: 'archive' | 'unarchive' | 'delete') => Modal.confirm({
+    title: action === 'archive' ? '归档推理记录？' : action === 'unarchive' ? '取消归档？' : '删除推理记录？',
+    content: inferenceActionText(action, ids.length),
+    okButtonProps: { danger: action === 'delete' },
+    okText: action === 'delete' ? '永久删除' : '确认',
     onOk: async () => {
       try {
-        await api.deleteInferenceRun(item.id, deleteArtifacts)
-        if (run?.id === item.id) setRun(undefined)
-        const nextPage = pageAfterDelete(historyPage, historyTotal, HISTORY_PAGE_SIZE)
+        const result = await submitInferenceBatch(api, ids, action)
+        if (action === 'delete' && run && result.results.some((item) => item.id === run.id && item.ok)) setRun(undefined)
+        const problems = result.results.filter((item) => !item.ok).map((item) => `${item.id}: ${item.error ?? '未知原因'}`)
+        const text = `成功 ${result.succeeded} 条，跳过/失败 ${result.skipped + result.failed} 条${problems.length ? `：${problems.join('；')}` : ''}`
+        if (problems.length) message.warning(text, 8); else message.success(text)
+        setSelectedIds([])
+        const nextPage = Math.min(historyPage, Math.max(1, Math.ceil((historyTotal - result.succeeded) / HISTORY_PAGE_SIZE)))
         if (nextPage !== historyPage) setHistoryPage(nextPage)
         else reloadHistory()
-        message.success('推理历史已删除')
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '删除推理历史失败')
+        message.error(error instanceof Error ? error.message : '操作推理历史失败')
         throw error
       }
     },
@@ -307,10 +315,10 @@ export default function InferencePage() {
                 trigger={['click']}
                 menu={{
                   items: [
-                    { key: 'record', label: '删除记录（保留输出）', danger: true },
-                    { key: 'artifacts', label: '删除记录和输出文件', danger: true },
+                    { key: historyStatus === 'archived' ? 'unarchive' : 'archive', label: historyStatus === 'archived' ? '取消归档' : '归档' },
+                    { key: 'delete', label: '删除', danger: true },
                   ],
-                  onClick: ({ key }) => deleteHistory(row, key === 'artifacts'),
+                  onClick: ({ key }) => applyHistoryAction([row.id], key as 'archive' | 'unarchive' | 'delete'),
                 }}
               >
                 <Button size="small" danger icon={<Trash2 size={13} />} aria-label="删除推理记录" />
@@ -318,7 +326,7 @@ export default function InferencePage() {
         </div>
       ),
     },
-  ], [historyRows, historyPage, historyTotal, run])
+  ], [historyRows, historyPage, historyTotal, historyStatus, run])
 
   const historyPanel = (
     <section className="platform-panel inference-history">
@@ -330,17 +338,18 @@ export default function InferencePage() {
         <div className="inference-history-toolbar">
           <Segmented
             value={historyStatus}
-            onChange={(value) => { setHistoryStatus(value as HistoryStatusFilter); setHistoryPage(1) }}
+            onChange={(value) => { setHistoryStatus(value as HistoryStatusFilter); setSelectedIds([]); setHistoryPage(1) }}
             options={[
               { value: 'all', label: '全部' },
               { value: 'active', label: '进行中' },
               { value: 'completed', label: '已完成' },
               { value: 'finished', label: '失败/取消' },
+              { value: 'archived', label: '已归档' },
             ]}
           />
           <Select
             value={historyMode}
-            onChange={(value) => { setHistoryMode(value); setHistoryPage(1) }}
+            onChange={(value) => { setHistoryMode(value); setSelectedIds([]); setHistoryPage(1) }}
             style={{ width: 118 }}
             options={[
               { value: 'all', label: '全部类型' },
@@ -355,6 +364,7 @@ export default function InferencePage() {
           </Tooltip>
         </div>
       </div>
+      <InferenceBulkActions count={selectedIds.length} archived={historyStatus === 'archived'} onAction={(action) => applyHistoryAction(selectedIds, action)} onClear={() => setSelectedIds([])} />
       {isMobile
         ? <div className="mobile-record-list">
             {historyLoading && !historyRows.length
@@ -372,7 +382,7 @@ export default function InferencePage() {
                       onClick={() => void openRun(row)}
                       actions={['queued', 'running'].includes(row.status)
                         ? <Button size="small" danger onClick={() => void cancel(row)}>取消</Button>
-                        : <Button size="small" icon={<Trash2 size={13} />} onClick={() => deleteHistory(row, false)}>删除</Button>}
+                        : <><Checkbox checked={selectedIds.includes(row.id)} onChange={(event) => setSelectedIds((ids) => event.target.checked ? [...ids, row.id] : ids.filter((id) => id !== row.id))}>选择</Checkbox><Button size="small" onClick={() => applyHistoryAction([row.id], historyStatus === 'archived' ? 'unarchive' : 'archive')}>{historyStatus === 'archived' ? '取消归档' : '归档'}</Button><Button size="small" danger icon={<Trash2 size={13} />} onClick={() => applyHistoryAction([row.id], 'delete')}>删除</Button></>}
                     />
                   ))}
           </div>
@@ -382,6 +392,7 @@ export default function InferencePage() {
             loading={historyLoading}
             columns={columns}
             dataSource={historyRows}
+            rowSelection={{ selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(String)), getCheckboxProps: (row) => ({ disabled: !canSelectInference(row.status) }) }}
             pagination={false}
             locale={{ emptyText: '暂无推理历史' }}
           />}
@@ -393,7 +404,7 @@ export default function InferencePage() {
             pageSize={HISTORY_PAGE_SIZE}
             total={historyTotal}
             showSizeChanger={false}
-            onChange={setHistoryPage}
+            onChange={(page) => { setSelectedIds([]); setHistoryPage(page) }}
             showTotal={isMobile ? undefined : (total) => `共 ${total} 条`}
           />
         </div>

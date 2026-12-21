@@ -20,6 +20,7 @@ from yolo_factory.migrations.frame_batch_params import migrate_frame_batch_param
 from yolo_factory.migrations.frame_lifecycle import migrate_frame_lifecycle
 from yolo_factory.migrations.dataset_release_display_name import migrate_dataset_release_display_name
 from yolo_factory.migrations.imported_models import migrate_imported_models
+from yolo_factory.migrations.inference_archive import migrate_inference_archive
 from yolo_factory.migrations.model_versions import migrate_model_versions
 from yolo_factory.migrations.task_display_name import migrate_task_display_name
 from yolo_factory.migrations.training_run_indexes import migrate_training_run_indexes
@@ -60,6 +61,7 @@ def create_registry(path: Path) -> Registry:
     migrate_frame_batch_params(path)
     migrate_dataset_release_display_name(path)
     migrate_imported_models(path)
+    migrate_inference_archive(path)
     migrate_model_versions(path)
     migrate_task_display_name(path)
     migrate_training_run_indexes(path)
