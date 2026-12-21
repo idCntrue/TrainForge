@@ -39,7 +39,8 @@ import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { statusLabel } from '../../components/platform/statusPresentation'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
-import { taskDisplayNameRows, buildDisplayNamePayload } from './taskDisplayNames'
+import { taskDisplayNameRows, addAppendClassRow, removeAppendClassRow, validateAppendClasses, buildTaskUpdatePayload, appendClassNotice, appendDatasetNotice, appendModelNotice } from './taskDisplayNames'
+import type { AppendedClass } from './taskDisplayNames'
 import type { TaskDisplayNameRow } from './taskDisplayNames'
 import { annotationHandoffSearch, trainingHandoffSearch } from '../../workflowHandoff'
 import type { WorkflowNavigate } from '../../workflowHandoff'
@@ -130,6 +131,7 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
   const [drawerId, setDrawerId] = useState<string>()
   const [createOpen, setCreateOpen] = useState(false)
   const [editingTask, setEditingTask] = useState<TaskOverview>()
+  const [appendRows, setAppendRows] = useState<AppendedClass[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<{ task: TaskOverview; cascade: boolean }>()
   const [deleteConfirm, setDeleteConfirm] = useState('')
@@ -208,6 +210,7 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
 
   const openEdit = (task: TaskOverview) => {
     setEditingTask(task)
+    setAppendRows([])
     editForm.setFieldsValue({
       display_name: task.display_name ?? '',
       rows: taskDisplayNameRows(task.classes, task.class_display_names),
@@ -218,12 +221,13 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
     if (!editingTask) return
     try {
       const values = await editForm.validateFields()
+      const issue = validateAppendClasses(appendRows, editingTask.classes)
+      if (issue) {
+        message.error(issue)
+        return
+      }
       setSubmitting(true)
-      await api.updateTask(
-        editingTask.id,
-        buildDisplayNamePayload(values.rows),
-        (values.display_name ?? '').trim(),
-      )
+      await api.updateTask(editingTask.id, buildTaskUpdatePayload(values.rows, values.display_name ?? '', appendRows))
       setEditingTask(undefined)
       await reloadAll()
       message.success('任务信息已更新，其他页面会立即使用新的名称')
@@ -513,6 +517,21 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
               </div>
             })}
           </Space>}</Form.List>
+          <section className="task-append-classes">
+            <h3>追加新类别</h3>
+            <p>{appendClassNotice}</p>
+            <Alert type="warning" showIcon message={appendDatasetNotice} description={appendModelNotice} />
+            {appendRows.map((row, index) => <div className="task-append-row" key={index}>
+              <label>英文标识（必填）
+                <Input value={row.name} placeholder="例如：scratch" aria-label={`新类别 ${index + 1} 英文标识`} onChange={(event) => setAppendRows((rows) => rows.map((item, i) => i === index ? { ...item, name: event.target.value } : item))} />
+              </label>
+              <label>中文显示名称（可选）
+                <Input value={row.display_name} placeholder="例如：划痕" aria-label={`新类别 ${index + 1} 中文显示名称`} onChange={(event) => setAppendRows((rows) => rows.map((item, i) => i === index ? { ...item, display_name: event.target.value } : item))} />
+              </label>
+              <Button danger icon={<Trash2 size={15} />} aria-label={`删除新类别 ${index + 1}`} onClick={() => setAppendRows((rows) => removeAppendClassRow(rows, index))} />
+            </div>)}
+            <Button type="dashed" icon={<Plus size={15} />} onClick={() => setAppendRows(addAppendClassRow)}>添加新类别</Button>
+          </section>
         </Form>
       </Modal>
 

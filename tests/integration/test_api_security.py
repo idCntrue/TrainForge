@@ -186,6 +186,7 @@ def test_member_cannot_retry_or_resume_training(storage: Path, monkeypatch) -> N
 
 
 def test_append_classes_uses_same_session_permission_as_task_update(storage: Path, monkeypatch) -> None:
+    monkeypatch.setenv("YOLO_FACTORY_TASK_CONFIG_DIR", str(storage / "task-configs"))
     member = member_client(storage, monkeypatch)
     assert member.post("/api/tasks", json={"id": "security-task", "task_type": "detect", "classes": ["old"]}).status_code == 201
     assert member.patch("/api/tasks/security-task", json={"display_name": "Name"}).status_code == 200
