@@ -27,6 +27,20 @@ export function downloadFilename(source: string, confidence: number, media: stri
   const extension = media.split(/[\\/]/).pop()?.match(/\.[^.]+$/)?.[0] ?? ''
   return `${stem}_${String(confidence)}_result${extension.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')}`
 }
+export function buildArtifactDownloads(results: Array<{ sourceName: string; mediaPath?: string; status?: string }>, confidence: number): Array<{ path: string; filename: string }> {
+  const used = new Set<string>()
+  return results.flatMap((result) => {
+    if (!result.mediaPath || result.status === 'failed') return []
+    const original = downloadFilename(result.sourceName, confidence, result.mediaPath)
+    const dot = original.lastIndexOf('.')
+    const stem = dot > 0 ? original.slice(0, dot) : original
+    const extension = dot > 0 ? original.slice(dot) : ''
+    let filename = original
+    for (let number = 2; used.has(filename.toLowerCase()); number += 1) filename = `${stem} (${number})${extension}`
+    used.add(filename.toLowerCase())
+    return [{ path: result.mediaPath, filename }]
+  })
+}
 export function validateCandidate(file: { name: string; size: number }, current: Array<{ name: string; size: number }>): string | undefined {
   const kind = fileKind(file.name)
   if (!kind) return '不支持的文件类型'

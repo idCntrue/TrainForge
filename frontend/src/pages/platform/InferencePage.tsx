@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tabs, Tag, Tooltip, Upload as AntUpload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { FileImage, Plus, Play, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
@@ -12,7 +12,8 @@ import { mapInference } from '../../platform/apiPlatformRepository'
 import type { InferenceMode, InferenceRun, ModelArtifact, TaskType } from '../../platform/types'
 import { startAdaptivePolling } from '../../polling'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
-import { InferenceResultViewer } from './InferenceResultViewer'
+import { InferencePreviewContent } from './InferencePreviewContent'
+import { createPreviewRequestTracker } from './inferencePreviewState'
 import { InferenceSourcePicker } from './InferenceSourcePicker'
 import { InferenceBulkActions } from './InferenceBulkActions'
 import { inferMode, modeLabel, sourceSummary } from './inferenceFiles'
@@ -61,6 +62,9 @@ export default function InferencePage() {
   const [historyReloadKey, setHistoryReloadKey] = useState(0)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState<string>()
+  const previewRequests = useRef(createPreviewRequestTracker())
+  const retryTarget = useRef<{ id: string; mode: InferenceMode; status: string } | null>(null)
+  useEffect(() => () => previewRequests.current.invalidate(), [])
   const [sourceFiles, setSourceFiles] = useState<File[]>([])
   const mode = inferMode(sourceFiles)
   const [uploadProgress, setUploadProgress] = useState(0)
@@ -166,6 +170,8 @@ export default function InferencePage() {
     try {
       const values = await form.validateFields()
       if (!sourceFiles.length) return message.warning(mode === 'video' ? '请选择一个视频文件' : '请选择图片文件')
+      const requestId = previewRequests.current.start()
+      setDetailLoading(false); setDetailError(undefined); retryTarget.current = null
       setWorkspaceTab('result')
       setRunning(true); setRun(undefined)
       setUploadProgress(0)
@@ -173,7 +179,7 @@ export default function InferencePage() {
         ? { imported_model_id: values.modelId, mode, runtime: values.runtime, confidence: values.confidence }
         : { model_version_id: values.modelId, mode, runtime: values.runtime, confidence: values.confidence }, sourceFiles, setUploadProgress)
       const next = { ...mapInference(response), task }
-      setRun(next)
+      if (previewRequests.current.isCurrent(requestId)) setRun(next)
       setSourceFiles([])
       // 新记录排在最前：回到第 1 页并清掉筛选，否则用户会以为记录没生成。
       if (historyPage !== 1 || historyStatus !== 'all' || historyMode !== 'all') {
@@ -194,6 +200,9 @@ export default function InferencePage() {
     onOk: async () => {
       try {
         const result = await submitInferenceBatch(api, ids, action)
+        if (action === 'delete' && retryTarget.current && result.results.some((item) => item.id === retryTarget.current?.id && item.ok)) {
+          previewRequests.current.invalidate(); retryTarget.current = null; setDetailLoading(false); setDetailError(undefined)
+        }
         if (action === 'delete' && run && result.results.some((item) => item.id === run.id && item.ok)) setRun(undefined)
         const problems = result.results.filter((item) => !item.ok).map((item) => `${item.id}: ${item.error ?? '未知原因'}`)
         const text = `成功 ${result.succeeded} 条，跳过/失败 ${result.skipped + result.failed} 条${problems.length ? `：${problems.join('；')}` : ''}`
@@ -212,22 +221,27 @@ export default function InferencePage() {
   // 历史列表只带摘要（结果可能上百 MB），打开某条记录时再单独拉完整结果。
   // 视频的逐帧明细不下发，只要帧数/目标数和标注视频。
   const openRun = async (item: { id: string; mode: InferenceMode; status: string }) => {
+    const requestId = previewRequests.current.start()
+    retryTarget.current = item
     setWorkspaceTab('result')
     setDetailError(undefined)
     setRun((current) => current?.id === item.id ? current : undefined)
     if (item.status !== 'completed' && !(item.mode === 'mixed' && item.status === 'failed')) {
+      setDetailLoading(false)
       const row = historyRows.find((candidate) => candidate.id === item.id)
       if (row) setRun(mapInference(row))
       return
     }
     setDetailLoading(true)
     try {
-      setRun(mapInference(await api.getInferenceRun(item.id, true)))
+      const detail = await api.getInferenceRun(item.id, true)
+      if (previewRequests.current.isCurrent(requestId)) setRun(mapInference(detail))
     } catch (error) {
+      if (!previewRequests.current.isCurrent(requestId)) return
       const text = error instanceof Error ? error.message : '推理结果读取失败'
       setDetailError(text)
       message.error(text)
-    } finally { setDetailLoading(false) }
+    } finally { if (previewRequests.current.isCurrent(requestId)) setDetailLoading(false) }
   }
 
   const cancel = async (item: { id: string; mode: InferenceMode; status: string }) => {
@@ -475,17 +489,7 @@ export default function InferencePage() {
             {['queued', 'running'].includes(run.status) && <Button danger size="small" icon={<Square size={13} />} onClick={() => void cancel(run)}>取消</Button>}
           </span>}
         </div>
-        {running || (run && ['queued', 'running'].includes(run.status))
-          ? <Spin tip="后台推理中，可离开页面后从历史恢复"><div style={{ height: 240 }} /></Spin>
-          : !run
-            ? <Empty image={<FileImage size={52} />} description="提交推理后在此查看真实结果" />
-            : run.status !== 'completed' && !(run.mode === 'mixed' && run.results.length)
-              ? <Alert type="error" showIcon message={`推理${inferenceStatusLabel(run.status)}`} description="请检查输入路径、模型制品和 Runner 日志。" />
-              : detailLoading
-                ? <Spin tip="正在加载推理结果…"><div style={{ height: 240 }} /></Spin>
-                : detailError
-                  ? <Alert type="error" showIcon message="推理结果加载失败" description={detailError} action={<Button size="small" onClick={() => void openRun(run)}>重试</Button>} />
-                  : <InferenceResultViewer run={run} showStructuredMasks={showStructuredMasks} onStructuredMasksChange={setShowStructuredMasks} />}
+        <InferencePreviewContent loading={detailLoading} error={detailError} running={running} run={run} onRetry={() => { if (retryTarget.current) void openRun(retryTarget.current) }} showStructuredMasks={showStructuredMasks} onStructuredMasksChange={setShowStructuredMasks} />
       </div> },
         { key: 'history', label: '推理历史', children: historyPanel },
       ]} />

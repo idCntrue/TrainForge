@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Drawer, Empty, Switch, Tabs, Tooltip, Typography } from 'antd'
+import { Button, Drawer, Empty, Switch, Tabs, Tooltip, Typography, message } from 'antd'
 import { Braces, ChevronLeft, ChevronRight, Download } from 'lucide-react'
 
 import { api } from '../../api'
 import type { InferenceRun } from '../../platform/types'
-import { downloadFilename, fileKind } from './inferenceFiles'
+import { buildArtifactDownloads, downloadFilename, fileKind } from './inferenceFiles'
 import {
   canNavigateInferenceResults,
   canInspectInferenceRawOutput,
@@ -79,6 +79,18 @@ export function InferenceResultViewer({
   const imageCount = run.results.filter((result) => (result.kind ?? (run.mode === 'video' ? 'video' : fileKind(result.sourceName))) === 'image').length
   const videoCount = run.results.filter((result) => (result.kind ?? (run.mode === 'video' ? 'video' : fileKind(result.sourceName))) === 'video').length
   const failedCount = run.results.filter((result) => result.status === 'failed').length
+  const downloads = buildArtifactDownloads(run.results, run.confidence)
+  const downloadAll = () => {
+    downloads.forEach((item, index) => {
+      window.setTimeout(() => {
+        const link = document.createElement('a')
+        link.href = api.getArtifactUrl(item.path)
+        link.download = item.filename
+        document.body.appendChild(link); link.click(); link.remove()
+        if (index === downloads.length - 1) message.info(`已发起 ${downloads.length} 个文件下载；浏览器若询问是否允许下载多个文件请选择允许`, 8)
+      }, index * 400)
+    })
+  }
   const downloadMedia = async () => {
     if (!mediaUrl || !activeResult.mediaPath) return
     try {
@@ -117,7 +129,7 @@ export function InferenceResultViewer({
     aria-label={navigable ? `批量推理结果，当前第 ${safeIndex + 1} 张，共 ${resultCount} 张` : '推理结果'}
     onKeyDown={handleKeyDown}
   >
-    <div className="inference-result-summary">共 {resultCount} 个素材（{imageCount} 图片 · {videoCount} 视频）｜总检出 {run.results.reduce((sum, item) => sum + item.detections, 0)} 个｜失败 {failedCount} 个</div>
+    <div className="inference-result-summary"><span>共 {resultCount} 个素材（{imageCount} 图片 · {videoCount} 视频）｜总检出 {run.results.reduce((sum, item) => sum + item.detections, 0)} 个｜失败 {failedCount} 个</span><Button size="small" icon={<Download size={14} />} disabled={!downloads.length} onClick={downloadAll}>下载全部标注产物 ({downloads.length})</Button></div>
     <div
       className="inference-result-media"
       onTouchStart={(event) => { touchStartX.current = event.touches[0].clientX }}

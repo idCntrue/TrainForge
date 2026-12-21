@@ -336,7 +336,7 @@ button, input { font: inherit; }
 .inference-source-row .inference-source-remove { flex: none; width: 30px; height: 30px; border-radius: 50%; color: #829890; }
 .inference-source-row .inference-source-remove:not(:disabled):hover { color: #c3443d; background: #fcece9; }
 @media (max-width: 700px) { .inference-source-drop-copy strong,.inference-source-drop-copy small { white-space: normal; }.inference-source-row .inference-source-remove { width: 44px; height: 44px; } }
-.inference-result-summary { padding: 7px 10px; border-radius: 6px; background: #edf6f2; color: #245c4f; font-size: 12px; }
+.inference-result-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 7px 10px; border-radius: 6px; background: #edf6f2; color: #245c4f; font-size: 12px; }
 .inference-thumbnail.is-failed { border-color: #d44c48; background: #fff2f0; }
 .inference-thumbnail-result { position: absolute; left: 3px; bottom: 3px; padding: 1px 4px; background: rgba(20,30,25,.8); color: white; font-size: 10px; }
 .inference-thumbnail.is-failed .inference-thumbnail-result { background: #b83c38; }
