@@ -46,7 +46,7 @@ describe('offline help content', () => {
     const chapter = helpChapters.find((entry) => entry.id === 'ai-connections')
     const text = chapter?.sections.map((section) => section.content.join('')).join('') ?? ''
     expect(text).toContain('超级管理员也无法查看')
-    expect(text).toContain('不会向任何服务商发送图片')
+    expect(text).toContain('主动使用时会向自己选择的接入点发送')
   })
 
   it('searches titles, summaries and section content', () => {
@@ -78,5 +78,32 @@ describe('offline help content', () => {
     'update-from-package.sh',
   ])('documents bounded training and safe update topic: %s', (keyword) => {
     expect(searchHelp(keyword).map((chapter) => chapter.id)).toContain('deployment')
+  })
+
+  it('documents current inference, evaluation, delivery and system workflows', () => {
+    const sections = helpChapters.find((chapter) => chapter.id === 'pages')!.sections
+    const text = (id: string) => sections.find((section) => section.id === id)!.content.join(' ')
+    expect(text('inference-workbench')).toContain('200 张图片、10 个视频')
+    expect(text('inference-workbench')).toContain('同名不同大小也会被拒绝')
+    expect(text('inference-workbench')).toContain('单视频为视频')
+    expect(text('inference-workbench')).toContain('服务器、反向代理')
+    expect(text('inference-results')).toContain('下载全部标注产物')
+    expect(text('inference-results')).toContain('不打包 ZIP')
+    expect(text('inference-history')).toContain('取消归档')
+    expect(text('inference-history')).toContain('上传原件')
+    expect(text('evaluation-guide')).toContain('F1 最优')
+    expect(text('evaluation-guide')).toContain('漏检、误检、类别错')
+    expect(text('delivery-guide')).toContain('一页看懂')
+    expect(text('delivery-guide')).toContain('术语小词典')
+    expect(text('system-guide')).toContain('备份记录')
+    expect(text('training-guide')).toContain('级联删除')
+    expect(searchHelp('下载全部标注产物').map((chapter) => chapter.id)).toContain('pages')
+  })
+
+  it('does not describe obsolete inference choices or an inactive AI review', () => {
+    const all = helpChapters.flatMap((chapter) => chapter.sections).flatMap((section) => section.content).join(' ')
+    expect(all).not.toContain('删除记录（保留输出）')
+    expect(all).not.toContain('单张图片 / 批量图片 / 视频文件')
+    expect(all).not.toContain('除你主动点「实测」外平台不会向任何服务商发送图片')
   })
 })
