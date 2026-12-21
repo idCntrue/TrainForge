@@ -12,6 +12,7 @@ import {
   Activity, Bot, Coins, Cpu, KeyRound, Pencil, Plus, RefreshCw, ScanEye, Trash2, Zap,
 } from 'lucide-react'
 import dayjs from 'dayjs'
+import './AiConnectionsPage.css'
 
 import { api } from '../../api'
 import type {
@@ -375,10 +376,10 @@ export default function AiConnectionsPage() {
 
   const connectionColumns: ColumnsType<AiConnection> = [
     {
-      title: '接入点', dataIndex: 'name', key: 'name', width: 200,
+      title: '接入点', dataIndex: 'name', key: 'name', width: '15%',
       render: (_value, record) => (
         <div className="ai-connection-name">
-          <strong>{record.name}</strong>
+          <Tooltip title={record.name}><strong>{record.name}</strong></Tooltip>
           <Space size={4} wrap={false}>
             {!record.enabled && <Tag>停用</Tag>}
             <Tooltip title={apiStyleOptions.find((item) => item.value === record.api_style)?.hint}>
@@ -390,11 +391,11 @@ export default function AiConnectionsPage() {
       ),
     },
     {
-      title: '接口地址', dataIndex: 'base_url', key: 'base_url', width: 280,
+      title: '接口地址', dataIndex: 'base_url', key: 'base_url', width: '13%',
       render: (value: string) => <Tooltip title={value}><span className="ai-connection-url">{value}</span></Tooltip>,
     },
     {
-      title: '默认模型', key: 'default_model', width: 230,
+      title: '默认模型', key: 'default_model', width: '12%',
       render: (_value, record) => (
         <Tooltip title={defaultModelLabel(record)}>
           <span className="ai-connection-url">{defaultModelLabel(record)}</span>
@@ -402,7 +403,7 @@ export default function AiConnectionsPage() {
       ),
     },
     {
-      title: '模型', key: 'models', width: 150,
+      title: '模型', key: 'models', width: '9%',
       render: (_value, record) => (
         <Space size={4} wrap>
           <Tag>{record.models.length} 个</Tag>
@@ -411,7 +412,7 @@ export default function AiConnectionsPage() {
       ),
     },
     {
-      title: '今日用量', key: 'today', width: 200,
+      title: '今日用量', key: 'today', width: '12%',
       render: (_value, record) => {
         const percent = quotaPercent(record)
         return (
@@ -424,7 +425,7 @@ export default function AiConnectionsPage() {
       },
     },
     {
-      title: '状态 / 实测', key: 'status', width: 220,
+      title: '状态 / 实测', key: 'status', width: '13%',
       render: (_value, record) => {
         const status = connectionStatus(record)
         return (
@@ -451,30 +452,30 @@ export default function AiConnectionsPage() {
       },
     },
     {
-      title: '最近使用', key: 'last_used_at', width: 160,
+      title: '最近使用', key: 'last_used_at', width: '10%',
       render: (_value, record) => record.last_used_at ? dayjs(record.last_used_at).format('MM-DD HH:mm') : '从未使用',
     },
     {
-      title: '操作', key: 'actions', width: 196, fixed: 'right', align: 'right',
+      title: '操作', key: 'actions', width: '16%', align: 'right',
       render: (_value, record) => (
         <Space size={0} wrap={false} className="ai-actions">
           <Tooltip title="测试连接并读取模型列表">
-            <Button type="text" size="small" icon={<Zap size={15} />} loading={busyId === record.id} onClick={() => void testConnection(record)} />
+            <Button type="text" size="small" aria-label="测试连接并读取模型列表" icon={<Zap size={15} />} loading={busyId === record.id} onClick={() => void testConnection(record)} />
           </Tooltip>
           <Tooltip title="刷新模型列表">
-            <Button type="text" size="small" icon={<RefreshCw size={15} />} loading={busyId === record.id} onClick={() => void refreshModels(record)} />
+            <Button type="text" size="small" aria-label="刷新模型列表" icon={<RefreshCw size={15} />} loading={busyId === record.id} onClick={() => void refreshModels(record)} />
           </Tooltip>
           <Tooltip title="模型与推理档位">
-            <Button type="text" size="small" icon={<Cpu size={15} />} onClick={() => openModels(record)} />
+            <Button type="text" size="small" aria-label="模型与推理档位" icon={<Cpu size={15} />} onClick={() => openModels(record)} />
           </Tooltip>
           <Tooltip title="实测文本与视觉">
-            <Button type="text" size="small" icon={<ScanEye size={15} />} onClick={() => openProbe(record)} />
+            <Button type="text" size="small" aria-label="实测文本与视觉" icon={<ScanEye size={15} />} onClick={() => openProbe(record)} />
           </Tooltip>
           <Tooltip title="编辑接入点">
-            <Button type="text" size="small" icon={<Pencil size={15} />} onClick={() => openEdit(record)} />
+            <Button type="text" size="small" aria-label="编辑接入点" icon={<Pencil size={15} />} onClick={() => openEdit(record)} />
           </Tooltip>
           <Tooltip title="删除">
-            <Button type="text" size="small" danger icon={<Trash2 size={15} />} onClick={() => removeConnection(record)} />
+            <Button type="text" size="small" danger aria-label="删除接入点" icon={<Trash2 size={15} />} onClick={() => removeConnection(record)} />
           </Tooltip>
         </Space>
       ),
@@ -618,6 +619,7 @@ export default function AiConnectionsPage() {
 
   return (
     <>
+      <div className="platform-stack ai-page">
       <PageHeader
         title="AI 接入"
         description="管理你自己的模型服务接入点、模型清单和调用额度。接入点与用量按账号隔离，超级管理员也无法查看其他人的数据。"
@@ -632,6 +634,7 @@ export default function AiConnectionsPage() {
       ]} />
 
       <Tabs
+        className="ai-tabs"
         activeKey={tab}
         onChange={setTab}
         items={[
@@ -653,7 +656,8 @@ export default function AiConnectionsPage() {
                   loading={loading}
                   columns={connectionColumns}
                   dataSource={connections}
-                  scroll={{ x: 1500 }}
+                  className="ai-connections-table"
+                  tableLayout="fixed"
                   locale={{ emptyText: <Empty description="还没有接入点。新建后填入 OpenAI 兼容地址和 API Key，平台会帮你列出可用模型。" /> }}
                   expandable={{
                     expandedRowRender: (record) => (
@@ -753,9 +757,10 @@ export default function AiConnectionsPage() {
             label: '使用说明',
             children: (
               <div className="ai-help">
-                <h3>什么是接入点</h3>
+                <section className="ai-help-card"><h3>什么是接入点</h3>
                 <p>接入点是一条模型服务地址，由你自行申请和付费。保存后平台能用它列出模型、测试连通性，并在后续功能里代表你发起调用。每个账号只能看到和管理自己的接入点。</p>
-                <h3>三种接口类型</h3>
+                </section>
+                <section className="ai-help-card"><h3>三种接口类型</h3>
                 <p>新建时选择服务商实际使用的协议，选错会在测试时直接报错，不会静默失败：</p>
                 <ul>
                   <li><strong>OpenAI Chat Completions 兼容</strong>：<code>/v1/chat/completions</code>，鉴权 <code>Authorization: Bearer</code>。覆盖 OpenAI、DeepSeek、通义千问兼容模式、智谱、Moonshot、OpenRouter、硅基流动、自建 vLLM、Ollama。</li>
@@ -763,9 +768,11 @@ export default function AiConnectionsPage() {
                   <li><strong>Anthropic Messages</strong>：<code>/v1/messages</code>，鉴权 <code>x-api-key</code> 加 <code>anthropic-version</code>，图片用 base64 的 <code>image</code> 块，推理用 <code>thinking.budget_tokens</code>。</li>
                 </ul>
                 <p>如果网关用的是别的鉴权头（比如 <code>api-key</code>），在「高级：自定义鉴权头」里填头名和前缀即可。</p>
-                <h3>模型列表与视觉标记</h3>
+                </section>
+                <section className="ai-help-card"><h3>模型列表与视觉标记</h3>
                 <p>点「测试」或「刷新模型」会读取服务商的 <code>/models</code> 列表。平台按模型名推断是否支持图像（例如带 vl、vision、gpt-4o、gemini 的模型），推断不一定准确，可以在「模型」里手动改「支持图像」，并把常用模型设为默认。</p>
-                <h3>推理档位</h3>
+                </section>
+                <section className="ai-help-card"><h3>推理档位</h3>
                 <p>不同模型的推理控制不一样，所以档位是按模型单独配置的，平台不会替你猜：</p>
                 <ul>
                   <li><strong>档位（effort）</strong>：OpenAI 系，值如 minimal / low / medium / high。Chat Completions 发送 <code>reasoning_effort</code>，Responses 发送 <code>reasoning.effort</code>。</li>
@@ -773,29 +780,38 @@ export default function AiConnectionsPage() {
                   <li>协议和模式不匹配时会直接提示，例如 Anthropic 配「档位」、Responses 配「预算」，都不会发出请求。</li>
                 </ul>
                 <p>每个模型可以设一个默认档位，实测和后续调用在不指定时使用它。</p>
-                <h3>能力实测</h3>
+                </section>
+                <section className="ai-help-card"><h3>能力实测</h3>
                 <p>「实测」会用你的 Key 真发两次请求：一句纯文本，和一张程序生成的红方块图片。结果分三种：<strong>通过</strong>（调用成功且回答符合预期）、<strong>存疑</strong>（调用成功但回答不符，回显会展示给你看）、<strong>失败</strong>（报错或空内容）。这些结果记录在接入点上并写入调用记录，代表通道可用性，不代表识别精度。</p>
-                <h3>额度与用量</h3>
+                </section>
+                <section className="ai-help-card"><h3>额度与用量</h3>
                 <p>每个接入点可以设置每日调用上限（0 表示不限）。平台按你的时区统计今日调用次数、Tokens 和按单价估算的花费；超过上限后，后续功能会拒绝继续调用。服务商自己的余额和赠送额度无法统一读取，请到服务商控制台查看。</p>
-                <h3>安全与隐私</h3>
+                </section>
+                <section className="ai-help-card"><h3>安全与隐私</h3>
                 <p>API Key 使用服务端密钥加密保存，接口和页面都只返回尾号。接入点按账号隔离，没有管理员总览，超级管理员也无法查看他人的接入点或用量。为了安全，接口地址必须是 https 且解析到公网地址；使用本机或内网模型需要管理员在服务器上开启相应开关。</p>
-                <h3>当前状态</h3>
+                </section>
+                <section className="ai-help-card"><h3>当前状态</h3>
                 <p>现在可以新建、测试、实测能力、看用量。标注页的「AI 找框」尚未开放，开启后会使用这里选定的默认视觉模型和推理档位；除你主动点「实测」外，平台不会向服务商发送任何图片。</p>
+                </section>
               </div>
             ),
           },
         ]}
       />
 
+      </div>
+
       <Drawer
+        className="ai-editor-drawer"
         title={editor.record ? '编辑接入点' : '新建接入点'}
-        width={520}
+        width="min(520px, 100vw)"
         open={editor.open}
         onClose={() => setEditor({ open: false })}
         destroyOnClose
-        extra={<Space><Button onClick={() => setEditor({ open: false })}>取消</Button><Button type="primary" loading={saving} onClick={() => void saveEditor()}>保存</Button></Space>}
+        footer={<Space><Button onClick={() => setEditor({ open: false })}>取消</Button><Button type="primary" loading={saving} onClick={() => void saveEditor()}>保存</Button></Space>}
       >
         <Form form={form} layout="vertical" requiredMark="optional">
+          <section className="ai-editor-section"><h3>接入信息</h3>
           <Form.Item label="名称" name="name" rules={[{ required: true, message: '请填写接入点名称' }]}>
             <Input placeholder="例如：我的通义千问" maxLength={120} />
           </Form.Item>
@@ -836,6 +852,8 @@ export default function AiConnectionsPage() {
           >
             <Input.Password placeholder={editor.record ? '留空则保持原 Key' : 'sk-...'} autoComplete="new-password" />
           </Form.Item>
+          </section>
+          <section className="ai-editor-section"><h3>鉴权与安全</h3>
           <Collapse
             ghost
             size="small"
@@ -873,22 +891,25 @@ export default function AiConnectionsPage() {
               ),
             }]}
           />
-          <Space size={12} align="start" style={{ width: '100%' }}>
-            <Form.Item label="每日调用上限" name="daily_call_limit" extra="0 表示不限" style={{ width: 180 }}>
+          </section>
+          <section className="ai-editor-section"><h3>额度与价格</h3>
+          <div className="ai-editor-fields">
+            <Form.Item label="每日调用上限" name="daily_call_limit" extra="0 表示不限">
               <InputNumber min={0} max={100000} precision={0} style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item label="币种" name="currency" style={{ width: 120 }}>
+            <Form.Item label="币种" name="currency">
               <Input maxLength={8} />
             </Form.Item>
-          </Space>
-          <Space size={12} align="start" style={{ width: '100%' }}>
-            <Form.Item label="输入单价" name="input_price_per_million" extra="每百万 tokens，可留空" style={{ width: 230 }}>
+          </div>
+          <div className="ai-editor-fields">
+            <Form.Item label="输入单价" name="input_price_per_million" extra="每百万 tokens，可留空">
               <InputNumber min={0} precision={4} style={{ width: '100%' }} placeholder="例如 2" />
             </Form.Item>
-            <Form.Item label="输出单价" name="output_price_per_million" extra="每百万 tokens，可留空" style={{ width: 230 }}>
+            <Form.Item label="输出单价" name="output_price_per_million" extra="每百万 tokens，可留空">
               <InputNumber min={0} precision={4} style={{ width: '100%' }} placeholder="例如 8" />
             </Form.Item>
-          </Space>
+          </div>
+          </section>
           <Alert
             type="warning"
             showIcon
@@ -899,6 +920,7 @@ export default function AiConnectionsPage() {
       </Drawer>
 
       <Modal
+        className="ai-dialog ai-models-dialog"
         title={modelsState.record ? `模型清单 · ${modelsState.record.name}` : '模型清单'}
         open={modelsState.open}
         width={1000}
@@ -931,13 +953,14 @@ export default function AiConnectionsPage() {
             columns={modelColumns}
             dataSource={filteredModels}
             pagination={{ pageSize: 20, hideOnSinglePage: true }}
-            scroll={{ y: 380 }}
+            scroll={{ y: 380, x: 800 }}
             locale={{ emptyText: '还没有模型。先点「测试」或「从服务商刷新」读取模型列表。' }}
           />
         </Space>
       </Modal>
 
       <Modal
+        className="ai-dialog ai-probe-dialog"
         title={probe.record ? `实测能力 · ${probe.record.name}` : '实测能力'}
         open={probe.open}
         width={680}

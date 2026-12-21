@@ -1,0 +1,69 @@
+﻿/* AI connection workspace: scoped to this page and its own overlays. */
+.ai-page { min-width: 0; gap: 12px; }
+.ai-page > .platform-page-header { align-items: center; }
+.ai-page > .platform-page-header h1 { color: #173f36; }
+.ai-page > .platform-metric-grid .platform-metric { min-width: 0; min-height: 82px; padding: 12px 15px; border-color: #d9eae5; border-radius: 10px; background: linear-gradient(145deg, #fff, #f1faf7); box-shadow: 0 5px 20px #1f635c0d; }
+.ai-page .platform-metric strong, .ai-page .ai-quota-cell, .ai-page .ant-table-cell { font-variant-numeric: tabular-nums; }
+.ai-page .platform-metric strong { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.ai-page .ai-tabs { min-width: 0; padding: 0 16px 14px; border: 1px solid #d9eae5; border-radius: 12px; background: linear-gradient(145deg, #fff 0%, #f8fcfb 100%); box-shadow: 0 6px 24px #1f635c0d; }
+.ai-page .ai-tabs > .ant-tabs-nav { margin-bottom: 12px; }
+.ai-page .ai-tabs .ant-tabs-tab { padding: 13px 4px; }
+.ai-page .ai-tabs .ant-tabs-content-holder, .ai-page .ai-tabs .ant-tabs-content, .ai-page .ai-tabs .ant-tabs-tabpane { min-width: 0; }
+.ai-page .ai-privacy-alert { margin: 0 0 14px; border: 1px solid #cee8e4; border-radius: 9px; background: linear-gradient(100deg, #eefaf7, #f6fbfc); }
+.ai-page .ai-privacy-alert.ant-alert-warning { border-color: #f1e5c9; background: #fffaf1; }
+.ai-page .ai-connections-table .ant-table { width: 100%; }
+.ai-page .ai-connections-table .ant-table-cell { min-width: 0; overflow-wrap: anywhere; }
+.ai-page .ai-connections-table .ant-table-thead > tr > th { color: #61776e; background: #f2f8f6; font-size: 12px; }
+.ai-page .ai-connections-table .ant-table-tbody > tr > td { padding: 10px 8px; }
+.ai-page .ai-connection-name strong, .ai-page .ai-connection-url { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-page .ai-connection-name .ant-space, .ai-page .ai-status-cell .ant-space { flex-wrap: wrap; }
+.ai-page .ai-connection-name .ant-tag, .ai-page .ai-status-cell .ant-tag { margin: 0; white-space: normal; }
+.ai-page .ai-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; }
+.ai-page .ai-actions .ant-btn { width: 26px; min-width: 26px; padding: 0; border-radius: 6px; }
+.ai-page .ai-actions .ant-btn:hover { background: #e6f5ef; }
+.ai-page .ai-actions .ant-btn-dangerous:hover { background: #fff0ef; }
+.ai-page .ai-chart-card, .ai-page .ai-usage-card { border-color: #deede8; border-radius: 10px; box-shadow: 0 4px 16px #215a4d08; }
+.ai-page .ai-help { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: none; padding: 0; }
+.ai-page .ai-help-card { min-width: 0; padding: 16px 18px 10px; border: 1px solid #deede8; border-radius: 10px; background: linear-gradient(150deg, #fff, #f6fbf9); overflow-wrap: anywhere; }
+.ai-page .ai-help-card h3, .ai-page .ai-help-card h3:first-child { margin: 0 0 8px; color: #20594b; }
+.ai-page .ai-help-card code { overflow-wrap: anywhere; }
+.ai-editor-drawer .ant-drawer-body { background: #f6faf8; }
+.ai-editor-drawer .ant-drawer-footer { text-align: right; }
+.ai-editor-section { margin-bottom: 14px; padding: 16px 16px 0; border: 1px solid #deebe6; border-radius: 10px; background: #fff; }
+.ai-editor-section h3 { margin: 0 0 14px; color: #245b4c; font-size: 14px; }
+.ai-editor-section .ant-form-item { margin-bottom: 16px; }
+.ai-editor-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ai-editor-fields .ant-form-item { min-width: 0; }
+.ai-editor-section .ai-advanced-auth { margin: 0 0 14px; border: 1px solid #e2eee9; border-radius: 8px; }
+.ai-dialog .ant-modal-content { border: 1px solid #dcece7; border-radius: 12px; }
+.ai-dialog .ant-modal-header { padding-bottom: 12px; border-bottom: 1px solid #e5f0ec; }
+.ai-dialog .ant-modal-body { max-height: calc(100vh - 220px); overflow: auto; padding: 14px 0; }
+.ai-dialog .ant-modal-footer { padding-top: 12px; border-top: 1px solid #e5f0ec; }
+.ai-dialog .ai-probe-results { border-color: #dcece7; border-radius: 9px; background: #f5fbf8; }
+@media (min-width: 1201px) {
+  .content:has(.ai-page) { overflow: hidden; padding-bottom: 18px; }
+  .ai-page { height: 100%; min-height: 0; }
+  .ai-page > .platform-page-header, .ai-page > .platform-metric-grid { flex: 0 0 auto; }
+  .ai-page .ai-tabs { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  .ai-page .ai-tabs > .ant-tabs-content-holder { flex: 1 1 0; min-height: 0; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+}
+@media (max-width: 1200px) {
+  .ai-page .ai-connections-table .ant-table-content { overflow-x: auto; }
+  .ai-page .ai-connections-table table { min-width: 1050px; }
+  .ai-page .ai-usage-grid { grid-template-columns: minmax(0, 1fr); }
+  .ai-page .ai-usage-card .ant-table-content { overflow-x: auto; }
+  .ai-page .ai-usage-card table { min-width: 460px; }
+}
+@media (max-width: 767px) {
+  .ai-page { gap: 12px; }
+  .ai-page > .platform-page-header { align-items: stretch; }
+  .ai-page .platform-metric-grid { grid-template-columns: minmax(0, 1fr); }
+  .ai-page .ai-tabs { padding: 0 12px 12px; }
+  .ai-page .ai-tabs .ant-tabs-tab { min-height: 44px; }
+  .ai-page .ai-help { grid-template-columns: minmax(0, 1fr); }
+  .ai-page .ai-actions .ant-btn { width: 36px; min-width: 36px; height: 40px; }
+  .ai-page .ai-usage-toolbar .ant-segmented { max-width: 100%; overflow-x: auto; }
+  .ai-editor-fields { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .ai-dialog .ant-modal-body { max-height: calc(100vh - 190px); }
+}
+.ai-models-dialog .ant-space-item, .ai-models-dialog .ant-input-search { max-width: 100%; }
