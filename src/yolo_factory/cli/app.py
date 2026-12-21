@@ -6,6 +6,7 @@ import typer
 from yolo_factory.annotations.import_service import import_roboflow_export
 from yolo_factory.auth.service import AuthError, AuthService
 from yolo_factory.annotations.package_service import build_roboflow_package
+from yolo_factory.common.task_metadata import decode_task_classes, encode_task_classes
 from yolo_factory.config.loader import load_system_config, load_task_config
 from yolo_factory.datasets.release import release_dataset
 from yolo_factory.datasets.validation import validate_dataset
@@ -43,7 +44,7 @@ def _register_task(task_path: Path, registry: Registry):
     task = load_task_config(task_path)
     with session_scope(registry) as session:
         existing = session.get(Task, task.task_id)
-        classes_json = json.dumps(task.classes, ensure_ascii=False)
+        classes_json = encode_task_classes(task.classes, task.class_display_names)
         if existing is None:
             session.add(
                 Task(
@@ -56,7 +57,7 @@ def _register_task(task_path: Path, registry: Registry):
         elif (
             existing.task_type != task.task_type
             or existing.annotation_format != task.annotation_format
-            or existing.classes_json != classes_json
+            or decode_task_classes(existing.classes_json)[0] != task.classes
         ):
             raise ValueError(f"registered task contract differs: {task.task_id}")
     return task

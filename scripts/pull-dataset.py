@@ -273,6 +273,7 @@ def register_locally(
     manifest: dict,
     release_dir: Path,
 ) -> str:
+    from yolo_factory.common.task_metadata import decode_task_classes, encode_task_classes
     from yolo_factory.datasets.reconciliation import register_orphan_release
     from yolo_factory.registry.database import create_registry, session_scope
     from yolo_factory.registry.models import AnnotationExport, DatasetRelease, Task
@@ -311,10 +312,10 @@ def register_locally(
                     display_name=str(task_config.get("display_name") or task_id),
                     task_type=task_type,
                     annotation_format=annotation_format,
-                    classes_json=json.dumps(classes, ensure_ascii=False),
+                    classes_json=encode_task_classes(classes, task_config.get("class_display_names") or {}),
                 )
             )
-        elif json.loads(task.classes_json) != classes or task.task_type != task_type:
+        elif decode_task_classes(task.classes_json)[0] != classes or task.task_type != task_type:
             raise SystemExit(f"local task {task_id} exists with a different class contract")
 
     with session_scope(registry) as session:

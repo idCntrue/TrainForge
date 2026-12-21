@@ -306,7 +306,7 @@ def bg_video_import(job_id: str, args: dict):
     # Register task first
     with session_scope(registry) as session:
         existing = session.get(Task, task_id)
-        classes_json = json.dumps(task_config.classes, ensure_ascii=False)
+        classes_json = encode_task_classes(task_config.classes, task_config.class_display_names)
         if existing is None:
             session.add(Task(
                 id=task_id,
@@ -1112,7 +1112,11 @@ def create_app(
         candidates = [preferred] if preferred.is_file() else []
         candidates.extend(path for path in task_configs.glob("*.yaml") if path != preferred)
         for path in candidates:
-            config = load_task_config(path)
+            try:
+                config = load_task_config(path)
+            except (OSError, ValueError, yaml.YAMLError):
+                logging.getLogger(__name__).warning("Could not load task config %s", path, exc_info=True)
+                continue
             if config.task_id == task_id:
                 return config
 
@@ -1425,13 +1429,27 @@ def create_app(
             "health": system_status(registry, root, database_path),
         }
 
+    def fill_task_display_names(tasks: list[TaskSummary]) -> None:
+        for task in tasks:
+            if all(name in task.class_display_names for name in task.classes):
+                continue
+            config = resolve_task_config(task.id)
+            if config is not None:
+                for name in task.classes:
+                    if name not in task.class_display_names and name in config.class_display_names:
+                        task.class_display_names[name] = config.class_display_names[name]
+
     @app.get("/api/tasks", response_model=list[TaskSummary])
     def tasks() -> list[TaskSummary]:
-        return list_tasks(registry)
+        result = list_tasks(registry)
+        fill_task_display_names(result)
+        return result
 
     @app.get("/api/tasks/overview", response_model=list[TaskOverview])
     def tasks_overview() -> list[TaskOverview]:
-        return task_overviews(registry)
+        result = task_overviews(registry)
+        fill_task_display_names(result)
+        return result
 
     @app.post("/api/tasks", response_model=TaskSummary, status_code=201)
     def create_task(req: TaskCreateRequest) -> TaskSummary:

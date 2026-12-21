@@ -427,3 +427,34 @@ def test_append_task_classes_and_reject_invalid_batch(tmp_path: Path) -> None:
         assert (config_dir / "defects.yaml").read_bytes() == original
         assert client.get("/api/tasks").json()[0] == response.json()
     assert client.patch("/api/tasks/missing", json={"append_classes": [{"name": "new"}]}).status_code == 404
+
+
+def test_task_lists_merge_missing_class_names_from_yaml_and_ignore_bad_configs(tmp_path: Path) -> None:
+    from yolo_factory.common.task_metadata import encode_task_classes
+
+    storage = tmp_path / "storage"
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add_all([
+            Task(id="legacy", task_type="detect", annotation_format="yolo-detect", classes_json=json.dumps(["red", "green"])),
+            Task(id="partial", task_type="detect", annotation_format="yolo-detect", classes_json=encode_task_classes(["red", "green"], {"red": "数据库红"})),
+            Task(id="bad", task_type="detect", annotation_format="yolo-detect", classes_json=json.dumps(["red"])),
+        ])
+    for task_id in ("legacy", "partial"):
+        (configs / f"{task_id}.yaml").write_text(
+            f"task_id: {task_id}\ntask_type: detect\nannotation_format: yolo-detect\nclasses: [red, green]\nclass_display_names:\n  red: 配置红\n  green: 配置绿\n",
+            encoding="utf-8",
+        )
+    (configs / "bad.yaml").write_text("classes: [", encoding="utf-8")
+    client = TestClient(create_app(storage_root=storage, task_config_dir=configs))
+    for endpoint in ("/api/tasks", "/api/tasks/overview"):
+        response = client.get(endpoint)
+        assert response.status_code == 200
+        tasks = {item["id"]: item for item in response.json()}
+        assert tasks["legacy"]["class_display_names"] == {"red": "配置红", "green": "配置绿"}
+        assert tasks["partial"]["class_display_names"] == {"red": "数据库红", "green": "配置绿"}
+        assert tasks["bad"]["class_display_names"] == {}
+    with session_scope(registry) as session:
+        assert json.loads(session.get(Task, "legacy").classes_json) == ["red", "green"]
