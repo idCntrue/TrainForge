@@ -183,3 +183,12 @@ def test_member_cannot_retry_or_resume_training(storage: Path, monkeypatch) -> N
     assert retried.status_code == 403, retried.text
     assert resumed.status_code == 403, resumed.text
     assert recovered.status_code == 403, recovered.text
+
+
+def test_append_classes_uses_same_session_permission_as_task_update(storage: Path, monkeypatch) -> None:
+    member = member_client(storage, monkeypatch)
+    assert member.post("/api/tasks", json={"id": "security-task", "task_type": "detect", "classes": ["old"]}).status_code == 201
+    assert member.patch("/api/tasks/security-task", json={"display_name": "Name"}).status_code == 200
+    assert member.patch("/api/tasks/security-task", json={"append_classes": [{"name": "new"}]}).status_code == 200
+    anonymous = TestClient(make_app(storage, monkeypatch))
+    assert anonymous.patch("/api/tasks/security-task", json={"append_classes": [{"name": "another"}]}).status_code == 401

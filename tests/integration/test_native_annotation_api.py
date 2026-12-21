@@ -66,6 +66,17 @@ def test_native_annotation_crud_status_and_export(tmp_path: Path, monkeypatch) -
         data_yaml = storage / released.json()["release_path"] / "data.yaml"
         assert "- door" in data_yaml.read_text(encoding="utf-8")
 
+        release_dir = storage / released.json()["release_path"]
+        snapshot = {p.relative_to(release_dir): p.read_bytes() for p in release_dir.rglob("*") if p.is_file()}
+        updated = client.patch("/api/tasks/inspection", json={"append_classes": [{"name": "window", "display_name": "Window"}]})
+        assert updated.status_code == 200
+        assert updated.json()["classes"] == ["door", "window"]
+        shape = client.get("/api/annotation-images/frame").json()["shapes"][0]
+        assert (shape["class_id"], shape["class_name"]) == (0, "door")
+        assert {p.relative_to(release_dir): p.read_bytes() for p in release_dir.rglob("*") if p.is_file()} == snapshot
+        exported_again = client.post("/api/annotation-exports/native", json={"task_id": "inspection", "export_name": "native-2"})
+        assert exported_again.status_code == 201, exported_again.text
+
         content = client.get("/api/annotation-images/frame/content")
         assert content.status_code == 200
 

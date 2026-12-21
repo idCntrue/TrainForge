@@ -396,3 +396,34 @@ def test_streams_only_registered_video_assets(tmp_path: Path) -> None:
     assert client.get("/api/video-assets/unknown/content").status_code == 404
     (storage.parent / "secret.txt").write_text("secret", encoding="utf-8")
     assert client.get("/api/video-assets/../../secret/content").status_code == 404
+
+
+def test_append_task_classes_and_reject_invalid_batch(tmp_path: Path) -> None:
+    from yolo_factory.common.task_metadata import decode_task_classes
+
+    config_dir = tmp_path / "task-configs"
+    storage = tmp_path / "storage"
+    client = TestClient(create_app(storage_root=storage, task_config_dir=config_dir))
+    assert client.post("/api/tasks", json={"id": "defects", "task_type": "detect",
+        "classes": ["scratch", "dent"], "class_display_names": {"scratch": "Scratch"}}).status_code == 201
+    response = client.patch("/api/tasks/defects", json={"display_name": "Surface",
+        "class_display_names": {"scratch": "Scratch revised"},
+        "append_classes": [{"name": " rust ", "display_name": " Rust "}, {"name": "chip"}]})
+    assert response.status_code == 200
+    assert response.json()["classes"] == ["scratch", "dent", "rust", "chip"]
+    assert response.json()["classes"].index("rust") == 2
+    assert response.json()["class_display_names"] == {"scratch": "Scratch revised", "rust": "Rust"}
+    config = load_task_config(config_dir / "defects.yaml")
+    assert config.classes == response.json()["classes"]
+    assert config.class_display_names == response.json()["class_display_names"]
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        assert decode_task_classes(session.get(Task, "defects").classes_json) == (config.classes, config.class_display_names)
+    original = (config_dir / "defects.yaml").read_bytes()
+    for entries in ([{"name": ""}], [{"name": "  "}], [{"name": "SCRATCH"}],
+                    [{"name": "new"}, {"name": "NEW"}], [{"name": "new"}, {"name": "dent"}]):
+        rejected = client.patch("/api/tasks/defects", json={"display_name": "changed", "append_classes": entries})
+        assert rejected.status_code == 422
+        assert (config_dir / "defects.yaml").read_bytes() == original
+        assert client.get("/api/tasks").json()[0] == response.json()
+    assert client.patch("/api/tasks/missing", json={"append_classes": [{"name": "new"}]}).status_code == 404

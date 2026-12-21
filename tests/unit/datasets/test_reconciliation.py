@@ -98,3 +98,13 @@ def test_scan_rejects_orphan_without_existing_annotation_export(tmp_path: Path) 
     finding = scan_dataset_releases(registry, storage)[0]
     assert finding.status == "missing_provenance"
     assert finding.allowed_actions == []
+
+
+def test_orphan_release_keeps_original_classes_after_task_grows(tmp_path: Path) -> None:
+    registry, storage, result = _release(tmp_path)
+    with session_scope(registry) as session:
+        session.get(Task, "lights").classes_json = json.dumps({"classes": ["red", "green"], "display_names": {}})
+        session.execute(delete(DatasetRelease).where(DatasetRelease.id == result.release_id))
+    finding = scan_dataset_releases(registry, storage)[0]
+    assert finding.status == "orphan_directory"
+    assert finding.allowed_actions == ["register"]

@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from yolo_factory.annotations.repository import AnnotationRepository
 from yolo_factory.common.hashing import sha256_file
+from yolo_factory.common.task_metadata import decode_task_classes
 from yolo_factory.common.path_safety import resolve_within, validate_path_component
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import AnnotationExport, FrameAsset, Task
@@ -42,7 +43,7 @@ def export_reviewed_annotations(task_id: str, export_name: str, storage_root: Pa
         existing = session.get(AnnotationExport, export_id)
         if existing is not None:
             raise ValueError(f"native annotation export already exists: {export_id}; use a new export name")
-        classes = json.loads(task.classes_json)
+        classes, _ = decode_task_classes(task.classes_json)
     reviewed = AnnotationRepository(registry).list(task_id=task_id, status="reviewed")
     if not reviewed:
         raise ValueError("no reviewed annotations to export")

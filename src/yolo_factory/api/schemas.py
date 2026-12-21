@@ -139,7 +139,13 @@ class TaskCreateRequest(BaseModel):
         return self
 
 
+class AppendedTaskClass(BaseModel):
+    name: str
+    display_name: str | None = None
+
+
 class TaskUpdateRequest(BaseModel):
+    append_classes: list[AppendedTaskClass] = Field(default_factory=list)
     # None means "leave unchanged"; an empty string clears the task name and the
     # UI falls back to the task id.
     display_name: str | None = Field(default=None, max_length=200)

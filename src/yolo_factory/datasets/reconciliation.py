@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from yolo_factory.common.hashing import sha256_file
+from yolo_factory.common.task_metadata import decode_task_classes
 from yolo_factory.datasets.release import SEMANTIC_VERSION
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import AnnotationExport, DatasetRelease, Task
@@ -150,9 +151,10 @@ def _inspect_directory(registry: Registry, storage_root: Path, directory: Path) 
         provenance_valid = task is not None and annotation_export is not None and annotation_export.task_id == task_id
         if provenance_valid:
             try:
-                classes = json.loads(task.classes_json)
+                classes, _ = decode_task_classes(task.classes_json)
                 data = yaml.safe_load((directory / "data.yaml").read_text(encoding="utf-8")) or {}
-                provenance_valid = data.get("names") == classes and manifest.get("task_type") == task.task_type
+                names = data.get("names")
+                provenance_valid = isinstance(names, list) and names == classes[:len(names)] and manifest.get("task_type") == task.task_type
             except (OSError, UnicodeError, ValueError, yaml.YAMLError):
                 provenance_valid = False
     if not provenance_valid:

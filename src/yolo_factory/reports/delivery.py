@@ -564,6 +564,18 @@ def build_delivery_report(
             "classes_json": task.classes_json,
         }
     class_names, display_names = decode_task_classes(task_payload["classes_json"])
+    # A published release owns its class contract; the task may have grown since.
+    release_dir = _inside(root, root / release_payload["release_path"])
+    data = _read_yaml(release_dir / "data.yaml") if release_dir else None
+    names = (data or {}).get("names")
+    if isinstance(names, list):
+        class_names = [str(name) for name in names]
+    elif isinstance(names, dict):
+        try:
+            class_names = [str(names[key]) for key in sorted(names, key=int)]
+        except (TypeError, ValueError):
+            pass
+    display_names = {name: display_names[name] for name in class_names if name in display_names}
 
     model = None
     if model_id:

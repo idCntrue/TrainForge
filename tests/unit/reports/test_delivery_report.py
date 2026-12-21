@@ -375,3 +375,18 @@ def test_model_from_another_release_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(DeliveryReportError) as excinfo:
         build_delivery_report(registry, storage, release_id="dataset-lights-2.0.0", model_id="model-001")
     assert excinfo.value.status_code == 409
+
+
+def test_report_uses_published_class_contract_after_task_grows(tmp_path: Path) -> None:
+    storage, registry = _fixture(tmp_path)
+    before = build_delivery_report(registry, storage, release_id="dataset-lights-1.0.0")
+    data = storage / "dataset-releases/lights/dataset-v1.0.0/data.yaml"
+    original = data.read_bytes()
+    with session_scope(registry) as session:
+        session.get(Task, "lights").classes_json = json.dumps({
+            "classes": ["light", "new"], "display_names": {"new": "New"}})
+    after = build_delivery_report(registry, storage, release_id="dataset-lights-1.0.0")
+    assert after["project"]["classes"] == before["project"]["classes"] == ["light"]
+    assert after["dataset"]["class_names"] == ["light"]
+    assert after["project"]["display_names"] == {}
+    assert data.read_bytes() == original

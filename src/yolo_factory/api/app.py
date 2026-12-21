@@ -1465,14 +1465,26 @@ def create_app(
             if task is None:
                 raise HTTPException(status_code=404, detail="task not found")
             classes, current_display_names = decode_task_classes(task.classes_json)
+            additions = []
+            seen = {name.casefold() for name in classes}
+            for item in req.append_classes:
+                name = item.name.strip()
+                if not name or name.casefold() in seen:
+                    raise HTTPException(status_code=422, detail="class names must be non-blank and unique")
+                seen.add(name.casefold())
+                additions.append((name, (item.display_name or "").strip()))
             display_names = req.class_display_names
             if display_names is not None:
                 unknown = set(display_names) - set(classes)
                 if unknown:
                     raise HTTPException(status_code=422, detail="class display names must target declared classes")
-                task.classes_json = encode_task_classes(classes, display_names)
             else:
                 display_names = current_display_names
+            for name, display_name in additions:
+                classes.append(name)
+                if display_name:
+                    display_names[name] = display_name
+            task.classes_json = encode_task_classes(classes, display_names)
             if req.display_name is not None:
                 task.display_name = req.display_name or None
             task_configs.mkdir(parents=True, exist_ok=True)
