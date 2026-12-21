@@ -1539,12 +1539,15 @@ button, input { font: inherit; }
 .ai-review-dropped { margin: 10px 0 0; color: #7b8884; font-size: 11px; }
 
 /* 模型评估：阈值推荐与误报测试 */
-.evaluation-grid { display: grid; grid-template-columns: minmax(360px, 420px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.evaluation-page, .evaluation-grid, .evaluation-result-stack { min-width: 0; max-width: 100%; }
+.evaluation-grid { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 18px; align-items: start; }
 .evaluation-result-stack { display: flex; flex-direction: column; gap: 16px; }
+.evaluation-page .ant-table-wrapper { min-width: 0; max-width: 100%; overflow-x: auto; }
+.evaluation-page .platform-panel-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .evaluation-best { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; padding: 14px 16px; border: 1px solid #e3e8e6; border-radius: 6px; background: #fafcfb; }
 .evaluation-best .ant-statistic-title { font-size: 12px; color: #74817d; }
 .evaluation-best .ant-statistic-content { font-size: 22px; color: #126e5b; font-variant-numeric: tabular-nums; }
-.evaluation-frame-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.evaluation-frame-grid { min-width: 0; max-width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: 10px; }
 .evaluation-frame { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid #d8dfdc; border-radius: 6px; background: #fff; cursor: pointer; }
 .evaluation-frame.is-selected { border-color: #126e5b; box-shadow: 0 0 0 2px rgba(18,110,91,.16); }
 .evaluation-frame img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 4px; background: #eef2f0; }
@@ -1552,18 +1555,19 @@ button, input { font: inherit; }
 .evaluation-frame-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: #3c4a45; }
 .evaluation-frame-meta small { color: #7b8884; font-size: 11px; }
 
-.evaluation-errors { display: grid; gap: 10px; margin-top: 18px; }
-.evaluation-error-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
-.evaluation-error-card { display: grid; gap: 6px; padding: 8px; border: 1px solid #e0e6e3; border-radius: 6px; background: #fff; }
+.evaluation-errors { min-width: 0; max-width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 18px; }
+.evaluation-errors .platform-panel-heading { flex-wrap: wrap; }
+.evaluation-error-grid { min-width: 0; max-width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 10px; }
+.evaluation-error-card { min-width: 0; max-width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 6px; padding: 8px; border: 1px solid #e0e6e3; border-radius: 6px; background: #fff; }
 .evaluation-error-image { position: relative; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 4px; background: #eef2f0; }
 .evaluation-error-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .evaluation-error-image svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.evaluation-error-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
-.evaluation-error-meta strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.evaluation-error-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.evaluation-error-meta { min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.evaluation-error-meta strong { display: block; flex: 1 1 100%; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.evaluation-error-badges { min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; gap: 4px; }
 .evaluation-error-badges .ant-tag { margin: 0; font-size: 10px; }
-.evaluation-error-note { color: #7b8884; font-size: 11px; }
-.evaluation-error-legend { display: flex; align-items: center; gap: 4px; color: #7b8884; font-size: 10px; }
+.evaluation-error-note { min-width: 0; overflow-wrap: anywhere; color: #7b8884; font-size: 11px; }
+.evaluation-error-legend { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: #7b8884; font-size: 10px; }
 .evaluation-error-legend i { display: inline-block; width: 9px; height: 9px; border: 2px solid; border-radius: 2px; }
 .evaluation-error-legend i.is-false-positive { border-color: #ff4d4f; }
 .evaluation-error-legend i.is-false-negative { border-color: #faad14; border-style: dashed; }

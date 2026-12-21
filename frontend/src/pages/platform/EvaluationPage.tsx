@@ -75,7 +75,7 @@ function useEvaluationPolling(
 }
 
 export default function EvaluationPage({ onNavigate }: { onNavigate?: WorkflowNavigate }) {
-  return <div className="platform-stack">
+  return <div className="platform-stack evaluation-page">
     <PageHeader
       title="模型评估"
       description="用生产 ONNX 推理路径跑出来的两条证据：推荐置信度阈值，以及无目标素材上的误报率。"
