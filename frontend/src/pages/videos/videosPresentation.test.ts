@@ -69,6 +69,10 @@ describe('collectionStage', () => {
   it('walks the pipeline in order', () => {
     expect(collectionStage(row())).toBe('empty')
     expect(collectionStage(row({ asset_count: 2, video_count: 2 }))).toBe('need-extract')
+    expect(collectionStage(row({ asset_count: 2, video_count: 2, frame_batches: 1, frame_total: 0 }))).toBe('need-extract')
+    const pendingRail = collectionStepRail(row({ asset_count: 2, video_count: 2, frame_batches: 1, frame_total: 0 }))
+    expect(pendingRail[1]).toMatchObject({ value: '0 张', state: 'current' })
+    expect(pendingRail[2].value).toBe('—')
     expect(collectionStage(row({ asset_count: 2, video_count: 2, frame_batches: 1, frame_total: 10, frame_candidate: 4, frame_selected: 6 }))).toBe('need-screen')
     expect(collectionStage(screened())).toBe('ready')
     expect(collectionStage(screened({ annotation_annotated: 4 }))).toBe('annotating')

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -211,6 +211,38 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
     refreshDashboard()
   }, [load, refreshDashboard])
 
+  const jobTimers = useRef(new Map<string, number>())
+  const mounted = useRef(true)
+  const reloadAllRef = useRef(reloadAll)
+  reloadAllRef.current = reloadAll
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      jobTimers.current.forEach((timer) => window.clearTimeout(timer))
+      jobTimers.current.clear()
+    }
+  }, [])
+
+  const watchJob = (jobId: string) => {
+    if (!mounted.current || jobTimers.current.has(jobId)) return
+    const poll = async () => {
+      try {
+        const job = await api.getJobStatus(jobId)
+        if (!mounted.current || !jobTimers.current.has(jobId)) return
+        if (['completed', 'failed', 'cancelled'].includes(job.status)) {
+          jobTimers.current.delete(jobId)
+          void reloadAllRef.current()
+          return
+        }
+      } catch {
+        if (!mounted.current || !jobTimers.current.has(jobId)) return
+      }
+      jobTimers.current.set(jobId, window.setTimeout(() => void poll(), 1500))
+    }
+    jobTimers.current.set(jobId, window.setTimeout(() => void poll(), 1500))
+  }
+
   const taskName = useCallback(
     (taskId: string) => tasks.find((task) => task.id === taskId)?.display_name?.trim() || taskId,
     [tasks],
@@ -291,6 +323,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           setUploadProgress,
         )
         onJobStarted(result.job_id)
+        watchJob(result.job_id)
         setUploadOpen(false)
         setUploadFiles([])
         message.success(willExtract
@@ -334,6 +367,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
         frameExtractParams(values),
       )
       onJobStarted(result.job_id)
+      watchJob(result.job_id)
       setExtractTarget(null)
       message.success('已开始把视频截成图片，完成后这里会显示图片数量')
       await reloadAll()

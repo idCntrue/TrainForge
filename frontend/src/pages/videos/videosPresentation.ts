@@ -73,7 +73,7 @@ export function collectionKind(row: Pick<VideoCollectionOverview, 'asset_count' 
  */
 export function collectionStage(row: VideoCollectionOverview): CollectionStage {
   if (!row.asset_count) return 'empty'
-  if (!row.frame_batches) return 'need-extract'
+  if (!row.frame_batches || row.frame_total === 0) return 'need-extract'
   if (row.frame_candidate > 0) return 'need-screen'
   if (row.frame_selected === 0) return 'all-rejected'
   const started = row.annotation_annotated + row.annotation_reviewed
@@ -146,7 +146,7 @@ export function collectionStepRail(row: VideoCollectionOverview): StageCell[] {
   const uploadState = row.asset_count > 0 ? 'done' : 'current'
   const framesState = row.asset_count === 0
     ? 'todo'
-    : row.frame_batches > 0
+    : row.frame_total > 0
       ? 'done'
       : 'current'
   const screenState = row.frame_total === 0
@@ -203,7 +203,7 @@ export function collectionNextStep(row: VideoCollectionOverview): CollectionNext
   if (stage === 'need-extract') {
     return {
       label: '生成图片',
-      hint: '视频要按间隔截成图片，才能筛选和标注。',
+      hint: row.frame_batches > 0 ? '图片可能正在生成，完成后自动刷新；长时间为 0 张可重新生成。' : '视频要按间隔截成图片，才能筛选和标注。',
       action: 'extract',
     }
   }
