@@ -27,8 +27,6 @@ import {
   CircleHelp,
   FileImage,
   FileVideo,
-  Images,
-  Layers,
   MoreHorizontal,
   Plus,
   RefreshCw,
@@ -38,8 +36,7 @@ import {
 import dayjs from 'dayjs'
 
 import { api } from '../../api'
-import type { TaskSummary, VideoCollectionContents, VideoCollectionOverview } from '../../api'
-import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
+import type { TaskSummary, VideoCollectionContents, VideoCollectionOverview, VideoCollectionSort, VideoCollectionStage } from '../../api'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
 import { taskDisplayName, taskQualifiedName } from '../../taskPresentation'
@@ -47,20 +44,16 @@ import { uploadLimitError, IMAGE_UPLOAD_GUIDANCE } from '../../uploadPolicy'
 import { annotationHandoffSearch, reviewHandoffSearch } from '../../workflowHandoff'
 import type { WorkflowNavigate } from '../../workflowHandoff'
 import {
-  collectionAnnotation,
   collectionKind,
   collectionKindLabel,
   collectionNextStep,
-  collectionProgress,
   collectionStage,
   collectionStageColor,
   collectionStageFilterLabel,
   collectionStageLabel,
   collectionStepRail,
-  collectionTotals,
   deleteCollectionWarning,
   batchExtractSummary,
-  filterCollections,
   frameExtractDefaults,
   frameExtractParams,
   frameExtractValidationError,
@@ -70,6 +63,7 @@ import {
   suggestImageBatchId,
 } from './videosPresentation'
 import type { CollectionStage, FrameExtractFormValues, StageFilter } from './videosPresentation'
+import { createRequestGate, resetPageForFilter, scheduleSearch } from './videoPagination'
 
 const tabOrder: StageFilter[] = ['all', 'need-extract', 'need-screen', 'ready', 'annotating', 'done', 'empty', 'all-rejected']
 const tabLabel: Record<StageFilter, string> = {
@@ -94,25 +88,6 @@ function assetSummary(row: VideoCollectionOverview): string {
   if (row.video_count) parts.push(`${row.video_count} 个视频`)
   if (row.image_count) parts.push(`${row.image_count} 张图片`)
   return parts.join(' · ') || '还没有文件'
-}
-
-function MetricTile({ icon, tone, label, value, detail }: {
-  icon: React.ReactNode
-  tone: 'green' | 'blue' | 'amber' | 'teal'
-  label: string
-  value: React.ReactNode
-  detail: React.ReactNode
-}) {
-  return (
-    <div className="platform-metric video-metric">
-      <span className={`platform-metric-icon ${tone}`}>{icon}</span>
-      <div>
-        <span>{label}</span>
-        <strong>{value}</strong>
-        <small>{detail}</small>
-      </div>
-    </div>
-  )
 }
 
 /** 用抽出来的第一张图片当封面；还没抽帧时按素材类型显示图标。 */
@@ -162,6 +137,15 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [counts, setCounts] = useState<Partial<Record<VideoCollectionStage, number>>>({})
+  const [sort, setSort] = useState<VideoCollectionSort>('recent_activity')
+  const requestGate = useRef(createRequestGate())
+  useEffect(() => {
+    return scheduleSearch(query, (value) => { if (value !== debouncedQuery) { requestGate.current.invalidate(); resetPageForFilter(setPage, () => setDebouncedQuery(value)) } })
+  }, [query])
   const [taskFilter, setTaskFilter] = useState('all')
   const [stageFilter, setStageFilter] = useState<StageFilter>('all')
 
@@ -194,23 +178,39 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
   const extractInterval = Form.useWatch('interval', extractForm) as number | undefined
 
   const load = useCallback(async () => {
+    const id = requestGate.current.start()
+    setLoading(true)
     setError('')
     try {
-      setRows(await api.collectionOverviews())
+      const result = await api.collectionOverviewsPage({
+        page, page_size: 12, q: debouncedQuery.trim() || undefined,
+        task_id: taskFilter === 'all' ? undefined : taskFilter,
+        stage: stageFilter === 'all' ? undefined : stageFilter, sort,
+      })
+      if (!requestGate.current.isCurrent(id)) return
+      setRows(result.items)
+      setTotal(result.total)
+      setCounts(result.stage_counts)
+      const lastPage = Math.max(1, Math.ceil(result.total / 12))
+      if (page > lastPage) setPage(lastPage)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '读取素材组失败')
+      if (requestGate.current.isCurrent(id)) setError(e instanceof Error ? e.message : '???????')
     } finally {
-      setLoading(false)
+      if (requestGate.current.isCurrent(id)) setLoading(false)
     }
-  }, [])
+  }, [page, debouncedQuery, taskFilter, stageFilter, sort])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => { requestGate.current.invalidate() }
+  }, [load])
 
   const reloadAll = useCallback(async () => {
     await load()
     refreshDashboard()
   }, [load, refreshDashboard])
 
+  const [generatingJobs, setGeneratingJobs] = useState<Record<string, string>>({})
   const jobTimers = useRef(new Map<string, number>())
   const mounted = useRef(true)
   const reloadAllRef = useRef(reloadAll)
@@ -224,14 +224,16 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
     }
   }, [])
 
-  const watchJob = (jobId: string) => {
+  const watchJob = (jobId: string, collectionId?: string) => {
     if (!mounted.current || jobTimers.current.has(jobId)) return
+    if (collectionId) setGeneratingJobs((jobs) => ({ ...jobs, [jobId]: collectionId }))
     const poll = async () => {
       try {
         const job = await api.getJobStatus(jobId)
         if (!mounted.current || !jobTimers.current.has(jobId)) return
         if (['completed', 'failed', 'cancelled'].includes(job.status)) {
           jobTimers.current.delete(jobId)
+          setGeneratingJobs((jobs) => { const next = { ...jobs }; delete next[jobId]; return next })
           void reloadAllRef.current()
           return
         }
@@ -247,27 +249,11 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
     (taskId: string) => tasks.find((task) => task.id === taskId)?.display_name?.trim() || taskId,
     [tasks],
   )
-  const taskNames = useMemo(
-    () => Object.fromEntries(tasks.map((task) => [task.id, taskDisplayName(task)])),
-    [tasks],
-  )
-
-  const totals = useMemo(() => collectionTotals(rows), [rows])
-  const stageCounts = useMemo(() => {
-    const counts = Object.fromEntries(tabOrder.map((key) => [key, 0])) as Record<StageFilter, number>
-    counts.all = rows.length
-    for (const row of rows) counts[collectionStage(row)] += 1
-    return counts
-  }, [rows])
-  const visible = useMemo(
-    () => filterCollections(rows, {
-      query,
-      taskId: taskFilter === 'all' ? undefined : taskFilter,
-      stage: stageFilter,
-      taskNames,
-    }),
-    [rows, query, taskFilter, stageFilter, taskNames],
-  )
+  const stageCounts = useMemo(() => ({
+    ...Object.fromEntries(tabOrder.map((key) => [key, key === 'all' ? 0 : counts[key] ?? 0])),
+    all: Object.values(counts).reduce((sum, value) => sum + (value ?? 0), 0),
+  }) as Record<StageFilter, number>, [counts])
+  const visible = rows
 
   const openUpload = (taskId?: string) => {
     uploadForm.resetFields()
@@ -323,7 +309,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           setUploadProgress,
         )
         onJobStarted(result.job_id)
-        watchJob(result.job_id)
+        watchJob(result.job_id, willExtract ? collectionId : undefined)
         setUploadOpen(false)
         setUploadFiles([])
         message.success(willExtract
@@ -367,7 +353,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
         frameExtractParams(values),
       )
       onJobStarted(result.job_id)
-      watchJob(result.job_id)
+      watchJob(result.job_id, extractTarget.id)
       setExtractTarget(null)
       message.success('已开始把视频截成图片，完成后这里会显示图片数量')
       await reloadAll()
@@ -473,37 +459,6 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
         </Space>}
       />
 
-      <section className="platform-metric-grid">
-        <MetricTile
-          icon={<Layers size={20} />}
-          tone="blue"
-          label="素材组"
-          value={loading ? '—' : totals.batches}
-          detail={`共 ${totals.files} 个文件 · ${formatBytes(totals.bytes)}`}
-        />
-        <MetricTile
-          icon={<Images size={20} />}
-          tone="amber"
-          label="图片总数"
-          value={loading ? '—' : totals.frames}
-          detail={`保留 ${totals.selected} 张可以标注`}
-        />
-        <MetricTile
-          icon={<FileVideo size={20} />}
-          tone="teal"
-          label="等待处理"
-          value={loading ? '—' : totals.needExtract + totals.needScreen}
-          detail={`${totals.needExtract} 组待生成图片 · ${totals.needScreen} 组待筛选`}
-        />
-        <MetricTile
-          icon={<CheckCircle2 size={20} />}
-          tone="green"
-          label="标注已完成"
-          value={loading ? '—' : totals.done}
-          detail={`已处理 ${totals.annotated} 张图片`}
-        />
-      </section>
-
       {error ? <Alert type="error" showIcon message="读取素材组失败" description={error} action={<Button size="small" onClick={() => void load()}>重试</Button>} /> : null}
 
       <section className="platform-panel video-list-panel">
@@ -523,9 +478,13 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
             />
             <Select
               value={taskFilter}
-              onChange={setTaskFilter}
+              onChange={(value) => { requestGate.current.invalidate(); resetPageForFilter(setPage, () => setTaskFilter(value)) }}
               options={[{ value: 'all', label: '全部任务' }, ...tasks.map((task) => ({ value: task.id, label: taskQualifiedName(task) }))]}
             />
+            <Select aria-label="??" value={sort} onChange={(value) => { requestGate.current.invalidate(); resetPageForFilter(setPage, () => setSort(value)) }} options={[
+              { value: 'recent_activity', label: '????' },
+              { value: 'recent_created', label: '????' },
+            ]} />
           </div>
         </div>
 
@@ -541,7 +500,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
                 role="tab"
                 aria-selected={stageFilter === key}
                 className={`video-stage-tab ${stageFilter === key ? 'active' : ''}`}
-                onClick={() => setStageFilter(key)}
+                onClick={() => { if (stageFilter !== key) { requestGate.current.invalidate(); resetPageForFilter(setPage, () => setStageFilter(key)) } }}
               >
                 {tabLabel[key]}
                 <em>{count}</em>
@@ -552,7 +511,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
 
         {loading && !rows.length ? <Skeleton active paragraph={{ rows: 5 }} /> : null}
 
-        {!loading && !rows.length ? (
+        {!loading && !rows.length && stageCounts.all === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有素材">
             <p className="video-empty-hint">
               上传视频会先归档再截成图片；直接上传图片则跳过生成图片这一步，导入后就能筛选和标注。
@@ -561,37 +520,9 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           </Empty>
         ) : null}
 
-        {rows.length && isMobile ? <div className="mobile-record-list">
-          {visible.map((row) => {
-            const stage = collectionStage(row)
-            const step = collectionNextStep(row)
-            const screening = collectionProgress(row)
-            const annotation = collectionAnnotation(row)
-            return <MobileRecordCard
-              key={row.id}
-              title={taskName(row.task_id)}
-              subtitle={<>{collectionKindLabel[collectionKind(row)]} · {row.id}</>}
-              status={<Tag color={collectionStageColor[stage]}>{collectionStageLabel[stage]}</Tag>}
-              progress={annotation.total
-                ? <Progress percent={annotation.percent} showInfo={false} size="small" strokeColor="#2f7a5a" />
-                : screening.total
-                  ? <Progress percent={screening.percent} showInfo={false} size="small" strokeColor="#b8860b" />
-                  : undefined}
-              metadata={[
-                ['文件', row.video_count + row.image_count],
-                ['图片', row.frame_total],
-                ['保留', screening.selected],
-                ['已标注', annotation.annotated + annotation.reviewed],
-              ]}
-              metric={step.hint}
-              onClick={() => setDetailId(row.id)}
-              actions={<Button size="small" onClick={() => runNextStep(row)}>{step.label}</Button>}
-            />
-          })}
-          {!visible.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的素材组" /> : null}
-        </div> : null}
+        {!loading && !rows.length && stageCounts.all > 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="????????" /> : null}
 
-        {rows.length && !isMobile ? <div className="video-card-list">
+        {rows.length > 0 ? <div className="video-card-list" aria-busy={loading}>
           {visible.map((row) => {
             const stage = collectionStage(row)
             const step = collectionNextStep(row)
@@ -601,6 +532,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
                 <div className="video-card-head">
                   <strong title={taskQualifiedName(tasks.find((task) => task.id === row.task_id) ?? { id: row.task_id, display_name: null })}>{taskName(row.task_id)}</strong>
                   <Tag color={collectionStageColor[stage]}>{collectionStageLabel[stage]}</Tag>
+                  {Object.values(generatingJobs).includes(row.id) ? <Tag color="processing">?????</Tag> : null}
                   <code>{row.id}</code>
                 </div>
                 <div className="video-card-meta">
@@ -641,6 +573,14 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           })}
           {!visible.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的素材组" /> : null}
         </div> : null}
+        <div className="video-pagination" aria-label="?????">
+          <span>? {total} ?</span>
+          <div>
+            <Button disabled={page <= 1 || loading} onClick={() => { requestGate.current.invalidate(); setPage((value) => value - 1) }}>???</Button>
+            <span className="video-page-number">{page} / {Math.max(1, Math.ceil(total / 12))}</span>
+            <Button disabled={page * 12 >= total || loading} onClick={() => { requestGate.current.invalidate(); setPage((value) => value + 1) }}>???</Button>
+          </div>
+        </div>
       </section>
 
       <Drawer

@@ -370,6 +370,24 @@ export interface VideoCollectionOverview extends VideoCollectionSummary {
   annotation_reviewed: number
 }
 
+export type VideoCollectionStage = 'empty' | 'need-extract' | 'need-screen' | 'ready' | 'annotating' | 'done' | 'all-rejected'
+export type VideoCollectionSort = 'recent_activity' | 'recent_created'
+export interface VideoCollectionPage {
+  items: VideoCollectionOverview[]
+  total: number
+  page: number
+  page_size: number
+  stage_counts: Record<VideoCollectionStage, number>
+}
+export interface VideoCollectionPageQuery {
+  page: number
+  page_size: number
+  q?: string
+  task_id?: string
+  stage?: VideoCollectionStage
+  sort: VideoCollectionSort
+}
+
 export interface VideoCollectionAssetSummary {
   id: string
   original_name: string
@@ -1647,6 +1665,13 @@ export const api = {
   deleteTask: (id: string, deleteArtifacts = true, cascade = false) => deleteResource(`/tasks/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
   collections: () => getJson<VideoCollectionSummary[]>('/video-collections'),
   collectionOverviews: () => getJson<VideoCollectionOverview[]>('/video-collections/overview'),
+  collectionOverviewsPage: (input: VideoCollectionPageQuery) => {
+    const params = new URLSearchParams({ page: String(input.page), page_size: String(input.page_size), sort: input.sort })
+    if (input.q) params.set('q', input.q)
+    if (input.task_id) params.set('task_id', input.task_id)
+    if (input.stage) params.set('stage', input.stage)
+    return getJson<VideoCollectionPage>(`/video-collections/overview/page?${params}`)
+  },
   collectionContents: (id: string, page = 1, pageSize = 24) =>
     getJson<VideoCollectionContents>(`/video-collections/${encodeURIComponent(id)}/contents?asset_page=${page}&asset_page_size=${pageSize}`),
   getFrameThumbnailUrl: (frameId: string) => `${API_BASE_URL}/frame-assets/${encodeURIComponent(frameId)}/thumbnail`,

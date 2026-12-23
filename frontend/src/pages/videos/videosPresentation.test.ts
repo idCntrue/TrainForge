@@ -11,7 +11,6 @@ import {
   collectionStepRail,
   collectionTotals,
   deleteCollectionWarning,
-  filterCollections,
   frameExtractDefaults,
   frameExtractParams,
   frameExtractValidationError,
@@ -169,29 +168,6 @@ describe('collectionTotals', () => {
       done: 1,
       annotated: 10,
     })
-  })
-})
-
-describe('filterCollections', () => {
-  const rows = [
-    row({ id: 'line-a', task_id: 'inspection', asset_count: 4, video_count: 4, asset_names: ['LINE-A-01.mp4'] }),
-    row({ id: 'images-2', task_id: 'signs', asset_count: 3, image_count: 3, frame_batches: 1, frame_total: 3, frame_selected: 3 }),
-  ]
-
-  it('matches id, task identifier and sampled file names', () => {
-    expect(filterCollections(rows, { query: 'LINE-A-01' }).map((item) => item.id)).toEqual(['line-a'])
-    expect(filterCollections(rows, { query: 'signs' }).map((item) => item.id)).toEqual(['images-2'])
-  })
-
-  it('matches the task display name through the provided map', () => {
-    expect(filterCollections(rows, { query: '机场', taskNames: { inspection: '机场设备检测' } }).map((item) => item.id))
-      .toEqual(['line-a'])
-  })
-
-  it('filters by task and stage', () => {
-    expect(filterCollections(rows, { taskId: 'signs' }).map((item) => item.id)).toEqual(['images-2'])
-    expect(filterCollections(rows, { stage: 'need-extract' }).map((item) => item.id)).toEqual(['line-a'])
-    expect(filterCollections(rows, { stage: 'ready' }).map((item) => item.id)).toEqual(['images-2'])
   })
 })
 

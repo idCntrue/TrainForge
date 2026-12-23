@@ -278,26 +278,6 @@ export function collectionTotals(rows: VideoCollectionOverview[]) {
   )
 }
 
-export function filterCollections(
-  rows: VideoCollectionOverview[],
-  filters: { query?: string; taskId?: string; stage?: StageFilter; taskNames?: Record<string, string> },
-): VideoCollectionOverview[] {
-  const query = (filters.query ?? '').trim().toLowerCase()
-  const stage = filters.stage ?? 'all'
-  return rows.filter((row) => {
-    if (filters.taskId && row.task_id !== filters.taskId) return false
-    if (stage !== 'all' && collectionStage(row) !== stage) return false
-    if (!query) return true
-    const haystack = [
-      row.id,
-      row.task_id,
-      filters.taskNames?.[row.task_id] ?? '',
-      ...row.asset_names,
-    ].join(' ').toLowerCase()
-    return haystack.includes(query)
-  })
-}
-
 /** 自动生成的素材组标识：任务标识 + 时间，人能看到它属于谁、什么时候建的。 */
 export function suggestCollectionId(taskId: string, now: Date = new Date()): string {
   const pad = (value: number) => String(value).padStart(2, '0')

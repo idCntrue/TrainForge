@@ -625,3 +625,19 @@ describe('cloud file upload requests', () => {
     expect(request.body?.get('base_model_file')).toBe(file)
   })
 })
+
+describe('video collection pagination', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('encodes server-side filters and page options', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ items: [], total: 0, page: 2, page_size: 12, stage_counts: {} }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await api.collectionOverviewsPage({ page: 2, page_size: 12, q: '路口 A', task_id: 'task/1', stage: 'ready', sort: 'recent_created' })
+    const url = new URL(fetchMock.mock.calls[0][0], 'http://localhost')
+    expect(url.pathname).toBe('/api/video-collections/overview/page')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ page: '2', page_size: '12', q: '路口 A', task_id: 'task/1', stage: 'ready', sort: 'recent_created' })
+  })
+})

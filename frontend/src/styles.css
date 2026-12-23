@@ -1629,3 +1629,30 @@ button, input { font: inherit; }
   .task-append-row label { grid-column: 1; }
   .task-append-row button { grid-column: 2; grid-row: 1 / span 2; }
 }
+
+/* Paginated video collection workspace */
+.video-console { height: 100%; min-height: 0; gap: 12px; }
+.video-console > .platform-page-header { flex: none; }
+.video-list-panel { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; padding: 18px; border: 1px solid #d8ebe7; border-radius: 16px; background: radial-gradient(ellipse at 90% 0%, #e9f9f5 0, transparent 42%), #fff; box-shadow: 0 12px 35px rgba(27, 93, 80, .06); }
+.video-list-heading, .video-stage-tabs, .video-pagination { flex: none; }
+.video-list-heading h3 { margin-bottom: 3px; }
+.video-card-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 2px 4px 4px 2px; }
+.video-card-list[aria-busy="true"] { opacity: .65; }
+.video-card { border-color: #dfeeea; border-radius: 12px; box-shadow: 0 3px 12px rgba(27, 93, 80, .035); }
+.video-card-meta, .video-rail-step small, .video-stage-tab em, .video-pagination { font-variant-numeric: tabular-nums; }
+.video-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 12px; color: #647a74; font-size: 13px; }
+.video-pagination > div { display: flex; align-items: center; gap: 8px; }
+.video-page-number { min-width: 58px; text-align: center; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+@media (max-width: 767px) {
+  .video-console { min-width: 0; }
+  .video-list-panel { padding: 12px; }
+  .video-list-heading .platform-filterbar { display: flex; width: 100%; }
+  .video-list-heading .platform-filterbar > * { min-width: 0; max-width: 100%; }
+  .video-card { flex-wrap: wrap; }
+  .video-card-main { flex-basis: calc(100% - 100px); }
+  .video-card-side { flex-wrap: wrap; }
+  .video-pagination .ant-btn { min-height: 40px; }
+}
+.video-pagination { margin-top: auto; }
+.content:has(.video-console) { display: flex; flex-direction: column; overflow: hidden; }
+.content:has(.video-console) > .video-console { height: auto; flex: 1 1 auto; }
