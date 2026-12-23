@@ -201,6 +201,15 @@ class VideoCollectionOverview(VideoCollectionSummary):
     annotation_reviewed: int = 0
 
 
+
+class VideoCollectionOverviewPage(BaseModel):
+    items: List[VideoCollectionOverview]
+    total: int
+    page: int
+    page_size: int
+    stage_counts: dict[str, int]
+
+
 class VideoCollectionAssetSummary(BaseModel):
     id: str
     original_name: str

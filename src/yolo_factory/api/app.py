@@ -10,6 +10,7 @@ import yaml
 from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
+from typing import Literal
 from datetime import datetime, timedelta, timezone
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -30,6 +31,7 @@ from yolo_factory.api.queries import (
     task_overviews,
     video_collection_contents,
     video_collection_overviews,
+    video_collection_overviews_page,
 )
 from yolo_factory.api.schemas import (
     DashboardSummary,
@@ -42,6 +44,7 @@ from yolo_factory.api.schemas import (
     TaskUpdateRequest,
     VideoCollectionContents,
     VideoCollectionOverview,
+    VideoCollectionOverviewPage,
     VideoCollectionSummary,
     VideoImportRequest,
     FrameExtractRequest,
@@ -1605,6 +1608,15 @@ def create_app(
         offset: int = Query(default=0, ge=0),
     ) -> list[VideoCollectionSummary]:
         return list_video_collections(registry, limit=limit, offset=offset)
+
+    @app.get("/api/video-collections/overview/page", response_model=VideoCollectionOverviewPage)
+    def video_collection_overview_page(
+        page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=100),
+        q: str | None = None, task_id: str | None = None,
+        stage: Literal["empty", "need-extract", "need-screen", "ready", "annotating", "done", "all-rejected"] | None = None,
+        sort: Literal["recent_activity", "recent_created"] = "recent_activity",
+    ):
+        return video_collection_overviews_page(registry, page, page_size, q, task_id, stage, sort)
 
     @app.get(
         "/api/video-collections/overview",

@@ -335,6 +335,7 @@ def _asset_kind(original_name: str) -> str:
 def _collection_overviews(
     registry: Registry,
     collection_id: str | None = None,
+    collection_ids: list[str] | None = None,
 ) -> list[VideoCollectionOverview]:
     """每批素材 + 它已经产出的抽帧批次、帧状态和标注进度。
 
@@ -345,6 +346,8 @@ def _collection_overviews(
         statement = select(VideoCollection).order_by(VideoCollection.created_at.desc())
         if collection_id is not None:
             statement = statement.where(VideoCollection.id == collection_id)
+        if collection_ids is not None:
+            statement = statement.where(VideoCollection.id.in_(collection_ids))
         collections = list(session.execute(statement).scalars())
         if not collections:
             return []
@@ -500,6 +503,70 @@ def _collection_overviews(
             )
         )
     return result
+
+
+_STAGE_NAMES = ("empty", "need-extract", "need-screen", "ready", "annotating", "done", "all-rejected")
+
+
+def video_collection_overviews_page(registry: Registry, page: int = 1, page_size: int = 12,
+                                    q: str | None = None, task_id: str | None = None,
+                                    stage: str | None = None, sort: str = "recent_activity") -> dict:
+    # These grouped summaries contain only the values needed to filter, count and
+    # order collections. Detailed payloads and previews are fetched after LIMIT.
+    assets = (select(VideoAsset.collection_id.label("cid"), func.count().label("n"),
+                     func.max(VideoAsset.created_at).label("latest"))
+              .group_by(VideoAsset.collection_id).subquery())
+    batches = (select(FrameBatch.collection_id.label("cid"), func.count().label("n"),
+                      func.max(FrameBatch.created_at).label("latest"))
+               .group_by(FrameBatch.collection_id).subquery())
+    frames = (select(FrameBatch.collection_id.label("cid"), func.count().label("n"),
+                     func.sum(case((FrameAsset.status == "candidate", 1), else_=0)).label("candidate"),
+                     func.sum(case((FrameAsset.status == "selected", 1), else_=0)).label("selected"),
+                     func.sum(case((AnnotationImageRecord.status == "annotated", 1), else_=0)).label("annotated"),
+                     func.sum(case((AnnotationImageRecord.status == "reviewed", 1), else_=0)).label("reviewed"),
+                     func.max(AnnotationImageRecord.created_at).label("latest_annotation"))
+              .select_from(FrameBatch).join(FrameAsset, FrameAsset.batch_id == FrameBatch.id)
+              .outerjoin(AnnotationImageRecord, AnnotationImageRecord.frame_id == FrameAsset.id)
+              .where(FrameAsset.lifecycle_status == "active")
+              .group_by(FrameBatch.collection_id).subquery())
+    n = lambda col: func.coalesce(col, 0)
+    stage_expr = case(
+        (n(assets.c.n) == 0, "empty"),
+        (or_(n(batches.c.n) == 0, n(frames.c.n) == 0), "need-extract"),
+        (n(frames.c.candidate) > 0, "need-screen"),
+        (n(frames.c.selected) == 0, "all-rejected"),
+        (n(frames.c.reviewed) >= n(frames.c.selected), "done"),
+        (n(frames.c.annotated) + n(frames.c.reviewed) > 0, "annotating"),
+        else_="ready")
+    base = (select(VideoCollection.id.label("id"), VideoCollection.created_at.label("created_at"),
+                   stage_expr.label("stage"),
+                   func.max(VideoCollection.created_at, func.coalesce(assets.c.latest, VideoCollection.created_at),
+                            func.coalesce(batches.c.latest, VideoCollection.created_at),
+                            func.coalesce(frames.c.latest_annotation, VideoCollection.created_at)).label("activity"),
+                   VideoCollection.task_id.label("task_id"))
+            .outerjoin(assets, assets.c.cid == VideoCollection.id)
+            .outerjoin(batches, batches.c.cid == VideoCollection.id)
+            .outerjoin(frames, frames.c.cid == VideoCollection.id)).subquery()
+    with session_scope(registry) as session:
+        counts = dict(session.execute(select(base.c.stage, func.count()).group_by(base.c.stage)).all())
+        statement = select(base.c.id).where(True)
+        if task_id:
+            statement = statement.where(base.c.task_id == task_id)
+        if q and q.strip():
+            pattern = "%" + q.strip().lower().replace("/", "//").replace("%", "/%").replace("_", "/_") + "%"
+            task_match = select(Task.id).where(func.lower(Task.display_name).like(pattern, escape="/"))
+            asset_match = select(VideoAsset.collection_id).where(func.lower(VideoAsset.original_name).like(pattern, escape="/"))
+            statement = statement.where(or_(func.lower(base.c.id).like(pattern, escape="/"), func.lower(base.c.task_id).like(pattern, escape="/"),
+                                            base.c.task_id.in_(task_match), base.c.id.in_(asset_match)))
+        if stage:
+            statement = statement.where(base.c.stage == stage)
+        total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+        order = base.c.created_at if sort == "recent_created" else base.c.activity
+        ids = list(session.scalars(statement.order_by(order.desc(), base.c.id.desc()).offset((page - 1) * page_size).limit(page_size)))
+    rows = _collection_overviews(registry, collection_ids=ids) if ids else []
+    by_id = {row.id: row for row in rows}
+    return {"items": [by_id[i] for i in ids if i in by_id], "total": total, "page": page,
+            "page_size": page_size, "stage_counts": {name: counts.get(name, 0) for name in _STAGE_NAMES}}
 
 
 def video_collection_overviews(registry: Registry) -> list[VideoCollectionOverview]:
