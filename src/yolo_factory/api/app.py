@@ -155,7 +155,7 @@ from yolo_factory.common.process_identity import ProcessOwnershipError
 from yolo_factory.video.import_service import VIDEO_EXTENSIONS, import_video_collection
 from yolo_factory.frames.extractor import extract_interval_frames
 from yolo_factory.frames.video_append import append_videos_to_batch
-from yolo_factory.frames.deduplication import find_duplicate_groups
+from yolo_factory.frames.deduplication import cached_duplicate_groups
 from yolo_factory.frames.selection import IMAGE_EXTENSIONS, sync_selection
 from yolo_factory.frames.recycle_bin import FrameRecycleBin
 from yolo_factory.storage.objects import LocalObjectStorage
@@ -4552,7 +4552,7 @@ def create_app(
         )
 
     @app.get("/api/frame-batches/{batch_id}/duplicates", response_model=list[DuplicateGroupSummary])
-    def get_batch_duplicates(batch_id: str) -> list[DuplicateGroupSummary]:
+    def get_batch_duplicates(batch_id: str, refresh: bool = False) -> list[DuplicateGroupSummary]:
         with session_scope(registry) as session:
             task_id = session.execute(
                 select(VideoCollection.task_id)
@@ -4560,25 +4560,17 @@ def create_app(
                 .join(VideoCollection, FrameBatch.collection_id == VideoCollection.id)
                 .where(FrameBatch.id == batch_id)
             ).scalar()
-        if not task_id:
-            raise HTTPException(status_code=404, detail="batch not found")
-
-        candidates_dir = root / "frame-batches" / task_id / batch_id / "candidates"
-        if not candidates_dir.exists():
-            return []
-
-        paths = [
-            p for p in candidates_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png"}
-        ]
-        groups = find_duplicate_groups(paths, 6)
-        return [
-            DuplicateGroupSummary(
-                canonical=Path(g.canonical).relative_to(root).as_posix(),
-                duplicates=[Path(d).relative_to(root).as_posix() for d in g.duplicates]
-            )
-            for g in groups
-        ]
+            if not task_id:
+                raise HTTPException(status_code=404, detail="batch not found")
+            frames = session.execute(
+                select(FrameAsset.id, FrameAsset.stored_path).where(
+                    FrameAsset.batch_id == batch_id,
+                    FrameAsset.lifecycle_status == "active",
+                    FrameAsset.status.in_(("candidate", "selected")),
+                )
+            ).all()
+        cache_path = root / "frame-batches" / task_id / batch_id / "duplicate-cache.json"
+        return [DuplicateGroupSummary(**group) for group in cached_duplicate_groups(frames, root, cache_path, refresh)]
 
     @app.post("/api/frame-batches/{batch_id}/selection")
     def update_frame_selection(batch_id: str, req: SelectionUpdateRequest) -> dict:

@@ -354,6 +354,8 @@ class RecyclePurgeRequest(RecycleMutationRequest):
 class DuplicateGroupSummary(BaseModel):
     canonical: str
     duplicates: List[str]
+    canonical_frame_id: str | None = None
+    duplicate_frame_ids: List[str] = Field(default_factory=list)
 
 
 class SelectionUpdateRequest(BaseModel):
