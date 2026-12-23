@@ -351,6 +351,11 @@ class RecyclePurgeRequest(RecycleMutationRequest):
     confirm_count: int = Field(ge=1)
 
 
+class RejectedPurgeRequest(BaseModel):
+    confirm_count: int = Field(ge=1)
+    request_id: str | None = Field(default=None, min_length=8, max_length=128)
+
+
 class DuplicateGroupSummary(BaseModel):
     canonical: str
     duplicates: List[str]

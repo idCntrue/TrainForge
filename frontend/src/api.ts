@@ -619,6 +619,12 @@ export interface RecycleBinSummary {
   earliest_purge_after: string | null
 }
 
+export interface RejectedFramesSummary {
+  count: number
+  total_bytes: number
+  annotated_count: number
+}
+
 export interface DuplicateGroupSummary {
   canonical: string
   duplicates: string[]
@@ -1947,6 +1953,8 @@ export const api = {
     postJson<{ affected_count: number; retention_days: number }>(`/frame-batches/${batchId}/frames/trash`, input),
   listRecycledFrames: (page = 1, pageSize = 30) => getJson<RecycledFramePage>(`/recycle-bin/frames?page=${page}&page_size=${pageSize}`),
   getRecycleBinSummary: () => getJson<RecycleBinSummary>('/recycle-bin/summary'),
+  getRejectedFramesSummary: (batchId: string) => getJson<RejectedFramesSummary>(`/frame-batches/${encodeURIComponent(batchId)}/rejected-frames/summary`),
+  purgeRejectedFrames: (batchId: string, confirmCount: number) => postJson<{ deleted_count: number; released_bytes: number; failed_keys: string[] }>(`/frame-batches/${encodeURIComponent(batchId)}/rejected-frames/purge`, { confirm_count: confirmCount, request_id: createRequestId() }),
   restoreRecycledFrames: (ids: string[]) => postJson<{ affected_count: number }>('/recycle-bin/frames/restore', { ids, request_id: createRequestId() }),
   purgeRecycledFrames: (ids: string[]) => mutateJson<{ deleted_count: number; released_bytes: number }>('DELETE', '/recycle-bin/frames', { ids, request_id: createRequestId(), confirm_count: ids.length }),
   purgeExpiredRecycledFrames: () => postJson<{ deleted_count: number; released_bytes: number }>('/recycle-bin/purge-expired', {}),

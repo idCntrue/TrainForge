@@ -5,6 +5,7 @@ import {
   formatRecycleExpiry,
   recyclePurgeConfirmation,
   recycleTrashConfirmation,
+  rejectedPurgeConfirmation,
 } from './frameRecyclePresentation'
 
 describe('frame recycle presentation', () => {
@@ -26,5 +27,16 @@ describe('frame recycle presentation', () => {
   it('formats expiry as a concrete local time', () => {
     expect(formatRecycleExpiry('2026-07-23T04:30:00Z')).toContain('2026-07-23')
     expect(formatRecycleExpiry(null)).toBe('--')
+  })
+
+
+  it('explains rejected-image purge consequences and annotations', () => {
+    const text = rejectedPurgeConfirmation(12, 2 * 1024 * 1024, 0)
+    expect(text).toContain('12 张已排除图片')
+    expect(text).toContain('2 MB')
+    expect(text).toContain('原始视频保留')
+    expect(text).toContain('数据集版本不受影响')
+    expect(text).not.toContain('标注记录，将一并删除')
+    expect(rejectedPurgeConfirmation(3, 1024, 1)).toContain('其中 1 张图片有标注记录，将一并删除')
   })
 })

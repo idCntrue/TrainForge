@@ -24,3 +24,8 @@ export function recycleTrashConfirmation(count: number): string {
 export function recyclePurgeConfirmation(count: number): string {
   return `将永久删除 ${count} 张图片及其原标注，删除后无法恢复。`
 }
+
+export function rejectedPurgeConfirmation(count: number, bytes: number, annotatedCount: number): string {
+  const base = `将永久删除本批 ${count} 张已排除图片（约 ${formatRecycleBytes(bytes)}）及其标注记录，不可恢复。原始视频保留，可重新生成图片；已发布的数据集版本不受影响。`
+  return annotatedCount > 0 ? `${base}其中 ${annotatedCount} 张图片有标注记录，将一并删除。` : base
+}

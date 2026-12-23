@@ -12,7 +12,7 @@ from sqlalchemy import delete, func, select
 
 from yolo_factory.registry.database import Registry, session_scope
 from yolo_factory.registry.models import (
-    AnnotationImageRecord, AnnotationShapeRecord, FrameAsset, VideoAsset,
+    AnnotationImageRecord, AnnotationShapeRecord, FrameAsset, FrameBatch, VideoAsset, VideoCollection,
 )
 from yolo_factory.storage.objects import LocalObjectStorage, ObjectStorage
 
@@ -29,6 +29,13 @@ class RecycleSummary:
     item_count: int
     total_bytes: int
     earliest_purge_after: datetime | None
+
+
+@dataclass(frozen=True)
+class RejectedSummary:
+    count: int
+    total_bytes: int
+    annotated_count: int
 
 
 class FrameRecycleBin:
@@ -139,6 +146,16 @@ class FrameRecycleBin:
                     source = session.get(VideoAsset, video_id)
                     if source is not None:
                         session.delete(source)
+        failed = list(self._delete_stored_keys(keys))
+        result = PurgeResult(len(frame_ids), released, tuple(failed))
+        self._store_operation("purge", request_id, {
+            "deleted_count": result.deleted_count,
+            "released_bytes": result.released_bytes,
+            "failed_keys": list(result.failed_keys),
+        })
+        return result
+
+    def _delete_stored_keys(self, keys: list[str]) -> tuple[str, ...]:
         failed: list[str] = []
         for key in keys:
             try:
@@ -154,8 +171,76 @@ class FrameRecycleBin:
                     failed.append(key)
             except OSError:
                 failed.append(key)
+        return tuple(failed)
+
+    def rejected_summary(self, batch_id: str) -> RejectedSummary:
+        with session_scope(self.registry) as session:
+            if session.get(FrameBatch, batch_id) is None:
+                raise KeyError(batch_id)
+            rows = list(session.execute(
+                select(FrameAsset.id, FrameAsset.size_bytes).where(
+                    FrameAsset.batch_id == batch_id,
+                    FrameAsset.lifecycle_status == "active",
+                    FrameAsset.status.in_(("rejected", "duplicate")),
+                )
+            ))
+            ids = [frame_id for frame_id, _ in rows]
+            annotated = 0
+            if ids:
+                annotated = int(session.scalar(
+                    select(func.count()).select_from(AnnotationImageRecord).where(AnnotationImageRecord.frame_id.in_(ids))
+                ) or 0)
+        return RejectedSummary(len(rows), sum(int(size or 0) for _, size in rows), annotated)
+
+    def purge_rejected(self, batch_id: str, *, confirm_count: int, request_id: str | None = None) -> PurgeResult:
+        action = f"purge-rejected:{batch_id}"
+        cached = self._load_operation(action, request_id)
+        if cached is not None:
+            return PurgeResult(int(cached["deleted_count"]), int(cached["released_bytes"]), tuple(cached.get("failed_keys", [])))
+        keys: list[str] = []
+        frame_ids: list[str] = []
+        released = 0
+        task_id: str | None = None
+        with session_scope(self.registry) as session:
+            batch = session.get(FrameBatch, batch_id)
+            if batch is None:
+                raise KeyError(batch_id)
+            collection = session.get(VideoCollection, batch.collection_id)
+            task_id = collection.task_id if collection is not None else None
+            frames = list(session.scalars(
+                select(FrameAsset).where(
+                    FrameAsset.batch_id == batch_id,
+                    FrameAsset.lifecycle_status == "active",
+                    FrameAsset.status.in_(("rejected", "duplicate")),
+                )
+            ))
+            if confirm_count != len(frames):
+                raise ValueError(f"confirmation count does not match: expected {len(frames)} rejected images")
+            for frame in frames:
+                keys.append(frame.storage_key or frame.stored_path)
+                released += int(frame.size_bytes or 0)
+                frame_ids.append(frame.id)
+                session.execute(delete(AnnotationShapeRecord).where(AnnotationShapeRecord.frame_id == frame.id))
+                session.execute(delete(AnnotationImageRecord).where(AnnotationImageRecord.frame_id == frame.id))
+                session.delete(frame)
+            session.flush()
+        failed = list(self._delete_stored_keys(keys))
+        if isinstance(self.storage, LocalObjectStorage):
+            for frame_id in frame_ids:
+                digest = hashlib.sha256(frame_id.encode("utf-8")).hexdigest()
+                for group in ("frames", "annotations"):
+                    try:
+                        (self.storage.root / "thumbnails" / group / f"{digest}.jpg").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            if task_id:
+                from yolo_factory.frames.selection import sync_selection
+                try:
+                    sync_selection(batch_id, self.storage.root / "frame-batches" / task_id / batch_id, self.registry)
+                except (OSError, ValueError):
+                    pass
         result = PurgeResult(len(frame_ids), released, tuple(failed))
-        self._store_operation("purge", request_id, {
+        self._store_operation(action, request_id, {
             "deleted_count": result.deleted_count,
             "released_bytes": result.released_bytes,
             "failed_keys": list(result.failed_keys),

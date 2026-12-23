@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -101,3 +102,57 @@ def test_repeated_request_id_returns_the_original_mutation_result(tmp_path: Path
     repeated = recycle.purge(["frame"], request_id="purge-request-1")
 
     assert repeated == first
+
+def test_rejected_summary_and_purge_rejected_keeps_video_and_selected_frames(tmp_path: Path) -> None:
+    registry = create_registry(tmp_path / "registry" / "factory.db")
+    batch_dir = tmp_path / "frame-batches" / "task" / "batch"
+    rejected = batch_dir / "rejected" / "blur" / "bad.jpg"
+    kept = batch_dir / "selected" / "keep.jpg"
+    rejected.parent.mkdir(parents=True)
+    kept.parent.mkdir(parents=True)
+    rejected.write_bytes(b"bad-image")
+    kept.write_bytes(b"good-image")
+    raw_video = tmp_path / "raw-videos" / "task" / "video.mp4"
+    raw_video.parent.mkdir(parents=True)
+    raw_video.write_bytes(b"raw-video")
+    with session_scope(registry) as session:
+        session.add(Task(id="task", task_type="detect", annotation_format="yolo-detect", classes_json='["sign"]'))
+        session.add(VideoCollection(id="collection", task_id="task"))
+    with session_scope(registry) as session:
+        session.add(VideoAsset(id="video", collection_id="collection", original_name="video.mp4", stored_path=raw_video.relative_to(tmp_path).as_posix(), sha256="b" * 64, size_bytes=9))
+        session.add(FrameBatch(id="batch", collection_id="collection", manifest_path=(batch_dir / "manifest.yaml").relative_to(tmp_path).as_posix()))
+    with session_scope(registry) as session:
+        session.add(FrameAsset(id="bad", batch_id="batch", video_id="video", stored_path=rejected.resolve().as_posix(), sha256="c" * 64, timestamp_ms=0, frame_index=0, status="rejected", rejection_reason="blur", storage_key=rejected.relative_to(tmp_path).as_posix(), size_bytes=9))
+        session.add(FrameAsset(id="keep", batch_id="batch", video_id="video", stored_path=kept.resolve().as_posix(), sha256="d" * 64, timestamp_ms=1000, frame_index=1, status="selected", storage_key=kept.relative_to(tmp_path).as_posix(), size_bytes=10))
+    with session_scope(registry) as session:
+        session.add(AnnotationImageRecord(frame_id="bad", task_id="task", image_path=rejected.relative_to(tmp_path).as_posix(), width=10, height=10, status="pending", revision=1))
+        session.add(AnnotationShapeRecord(id="shape-bad", frame_id="bad", class_id=0, class_name="sign", shape_type="box", coordinates_json="[0,0,1,1]", source="manual"))
+    digest = hashlib.sha256(b"bad").hexdigest()
+    for group in ("frames", "annotations"):
+        thumb = tmp_path / "thumbnails" / group / f"{digest}.jpg"
+        thumb.parent.mkdir(parents=True)
+        thumb.write_bytes(b"thumb")
+    recycle = FrameRecycleBin(registry, LocalObjectStorage(tmp_path), operations_root=tmp_path / "recycle-bin/operations")
+
+    summary = recycle.rejected_summary("batch")
+    assert (summary.count, summary.total_bytes, summary.annotated_count) == (1, 9, 1)
+    with pytest.raises(ValueError, match="confirmation count"):
+        recycle.purge_rejected("batch", confirm_count=2)
+    assert rejected.exists()
+
+    result = recycle.purge_rejected("batch", confirm_count=1, request_id="purge-rejected-1")
+    assert result.deleted_count == 1
+    assert result.released_bytes == 9
+    assert result.failed_keys == ()
+    assert not rejected.exists()
+    assert kept.exists()
+    assert raw_video.exists()
+    assert not (tmp_path / "thumbnails" / "frames" / f"{digest}.jpg").exists()
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "bad") is None
+        assert session.get(FrameAsset, "keep") is not None
+        assert session.get(VideoAsset, "video") is not None
+        assert session.get(AnnotationImageRecord, "bad") is None
+        assert session.get(AnnotationShapeRecord, "shape-bad") is None
+    assert recycle.rejected_summary("batch").count == 0
+    assert recycle.purge_rejected("batch", confirm_count=1, request_id="purge-rejected-1").deleted_count == 1
