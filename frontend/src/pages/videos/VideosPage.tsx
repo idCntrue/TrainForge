@@ -194,7 +194,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
       const lastPage = Math.max(1, Math.ceil(result.total / 12))
       if (page > lastPage) setPage(lastPage)
     } catch (e) {
-      if (requestGate.current.isCurrent(id)) setError(e instanceof Error ? e.message : '???????')
+      if (requestGate.current.isCurrent(id)) setError(e instanceof Error ? e.message : '读取素材组失败')
     } finally {
       if (requestGate.current.isCurrent(id)) setLoading(false)
     }
@@ -481,9 +481,9 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
               onChange={(value) => { requestGate.current.invalidate(); resetPageForFilter(setPage, () => setTaskFilter(value)) }}
               options={[{ value: 'all', label: '全部任务' }, ...tasks.map((task) => ({ value: task.id, label: taskQualifiedName(task) }))]}
             />
-            <Select aria-label="??" value={sort} onChange={(value) => { requestGate.current.invalidate(); resetPageForFilter(setPage, () => setSort(value)) }} options={[
-              { value: 'recent_activity', label: '????' },
-              { value: 'recent_created', label: '????' },
+            <Select aria-label="排序方式" value={sort} onChange={(value) => { requestGate.current.invalidate(); resetPageForFilter(setPage, () => setSort(value)) }} options={[
+              { value: 'recent_activity', label: '按最近活动' },
+              { value: 'recent_created', label: '按创建时间' },
             ]} />
           </div>
         </div>
@@ -520,7 +520,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           </Empty>
         ) : null}
 
-        {!loading && !rows.length && stageCounts.all > 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="????????" /> : null}
+        {!loading && !rows.length && stageCounts.all > 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的素材组" /> : null}
 
         {rows.length > 0 ? <div className="video-card-list" aria-busy={loading}>
           {visible.map((row) => {
@@ -532,7 +532,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
                 <div className="video-card-head">
                   <strong title={taskQualifiedName(tasks.find((task) => task.id === row.task_id) ?? { id: row.task_id, display_name: null })}>{taskName(row.task_id)}</strong>
                   <Tag color={collectionStageColor[stage]}>{collectionStageLabel[stage]}</Tag>
-                  {Object.values(generatingJobs).includes(row.id) ? <Tag color="processing">?????</Tag> : null}
+                  {Object.values(generatingJobs).includes(row.id) ? <Tag color="processing">生成中</Tag> : null}
                   <code>{row.id}</code>
                 </div>
                 <div className="video-card-meta">
@@ -573,12 +573,12 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           })}
           {!visible.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的素材组" /> : null}
         </div> : null}
-        <div className="video-pagination" aria-label="?????">
-          <span>? {total} ?</span>
+        <div className="video-pagination" aria-label="分页">
+          <span>共 {total} 条</span>
           <div>
-            <Button disabled={page <= 1 || loading} onClick={() => { requestGate.current.invalidate(); setPage((value) => value - 1) }}>???</Button>
+            <Button disabled={page <= 1 || loading} onClick={() => { requestGate.current.invalidate(); setPage((value) => value - 1) }}>上一页</Button>
             <span className="video-page-number">{page} / {Math.max(1, Math.ceil(total / 12))}</span>
-            <Button disabled={page * 12 >= total || loading} onClick={() => { requestGate.current.invalidate(); setPage((value) => value + 1) }}>???</Button>
+            <Button disabled={page * 12 >= total || loading} onClick={() => { requestGate.current.invalidate(); setPage((value) => value + 1) }}>下一页</Button>
           </div>
         </div>
       </section>
