@@ -1,0 +1,6 @@
+.duplicate-loading { padding: 32px; text-align: center; color: #64748b; }
+.duplicate-groups .duplicate-group-grid { flex-wrap: wrap; overflow-x: visible; }
+.duplicate-card { max-width: 100%; }
+.duplicate-group .duplicate-card img { width: 100%; height: 150px; object-fit: contain; background: #f1f5f9; }
+.duplicate-card .ant-card-meta-title, .duplicate-card .ant-card-meta-description { overflow-wrap: anywhere; }
+@media (max-width: 480px) { .duplicate-groups .duplicate-group-grid { gap: 10px; } .duplicate-card { width: 100%; } }

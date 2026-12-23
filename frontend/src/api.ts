@@ -604,6 +604,8 @@ export interface RecycleBinSummary {
 export interface DuplicateGroupSummary {
   canonical: string
   duplicates: string[]
+  canonical_frame_id?: string | null
+  duplicate_frame_ids?: string[]
 }
 
 export type TrainingRunStatus = 'queued' | 'running' | 'evaluating' | 'exporting' | 'verifying' | 'completed' | 'failed' | 'cancelled' | 'interrupted'

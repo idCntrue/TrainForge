@@ -278,3 +278,39 @@ def test_task_cascade_deletes_managed_uploaded_base_weight(tmp_path: Path) -> No
 
     assert response.status_code == 204
     assert not upload_directory.exists()
+
+
+def test_duplicate_cache_filters_frames_and_refreshes(tmp_path, monkeypatch):
+    from PIL import Image
+    from yolo_factory.frames import deduplication
+
+    storage = _storage(tmp_path)
+    registry = create_registry(storage / "registry" / "factory.db")
+    batch_dir = storage / "frame-batches/lights/batch-1"
+    with session_scope(registry) as session:
+        for index, (status, lifecycle) in enumerate([("selected", "active"), ("rejected/duplicate", "active"), ("candidate", "trashed")], 2):
+            path = batch_dir / f"{index}.png"
+            Image.new("RGB", (32, 32), "red").save(path)
+            session.add(FrameAsset(id=f"frame-{index}", batch_id="batch-1", video_id="video-1", stored_path=str(path), sha256="b" * 64, timestamp_ms=0, frame_index=index, status=status, lifecycle_status=lifecycle))
+    first = batch_dir / "candidates/frame.jpg"
+    first.parent.mkdir(parents=True)
+    Image.new("RGB", (32, 32), "red").save(first, format="PNG")
+    calls = []
+    original = deduplication.find_duplicate_groups
+    def counted(*args):
+        calls.append(1)
+        return original(*args)
+    monkeypatch.setattr(deduplication, "find_duplicate_groups", counted)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        url = "/api/frame-batches/batch-1/duplicates"
+        result = client.get(url).json()
+        assert len(result) == 1
+        assert {result[0]["canonical_frame_id"], *result[0]["duplicate_frame_ids"]} == {"frame-1", "frame-2"}
+        assert (batch_dir / "duplicate-cache.json").is_file()
+        assert client.get(url).json() == result
+        assert len(calls) == 1
+        assert client.get(url, params={"refresh": "true"}).json() == result
+        assert len(calls) == 2
+        first.unlink()
+        assert client.get(url).json() == []
+        assert len(calls) == 3

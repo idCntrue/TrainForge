@@ -1,3 +1,5 @@
+import { DUPLICATE_PAGE_SIZE, duplicateDisplayState, visibleDuplicateGroups } from './pages/review/duplicatePresentation'
+import './pages/review/reviewDuplicates.css'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
@@ -613,6 +615,22 @@ function ReviewWorkspace(props: {
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(initialUrlState.batch)
   const [frames, setFrames] = useState<FrameAssetSummary[]>([])
   const [duplicates, setDuplicates] = useState<DuplicateGroupSummary[]>([])
+  const [duplicatesLoading, setDuplicatesLoading] = useState(false)
+  const [duplicatesError, setDuplicatesError] = useState(false)
+  const [duplicateLimit, setDuplicateLimit] = useState(DUPLICATE_PAGE_SIZE)
+  const duplicateRequest = useRef(0)
+  const loadDuplicates = async (batchId: string) => {
+    const request = ++duplicateRequest.current
+    setDuplicatesLoading(true); setDuplicatesError(false); setDuplicateLimit(DUPLICATE_PAGE_SIZE)
+    try {
+      const result = await api.getBatchDuplicates(batchId)
+      if (request === duplicateRequest.current) setDuplicates(result)
+    } catch {
+      if (request === duplicateRequest.current) setDuplicatesError(true)
+    } finally {
+      if (request === duplicateRequest.current) setDuplicatesLoading(false)
+    }
+  }
   const [loading, setLoading] = useState(false)
 
   // Selections change buffer: filename -> targetStatus
@@ -701,8 +719,8 @@ function ReviewWorkspace(props: {
     const nextPage = resetContext ? 1 : page
     const nextFilter = resetContext ? 'all' : statusFilter
     const nextSearch = resetContext ? '' : search
-    const [, dupRes] = await Promise.all([loadFramePage(batchId, nextPage, pageSize, nextFilter, nextSearch), api.getBatchDuplicates(batchId)])
-    setDuplicates(dupRes)
+    void loadDuplicates(batchId)
+    await loadFramePage(batchId, nextPage, pageSize, nextFilter, nextSearch)
   }
 
   useEffect(() => {
@@ -716,6 +734,7 @@ function ReviewWorkspace(props: {
       restoreInitialContext.current = false
       void loadBatchDetails(selectedBatchId, !shouldRestore)
     }
+    return () => { duplicateRequest.current++ }
   }, [selectedBatchId])
 
   useEffect(() => {
@@ -966,11 +985,8 @@ function ReviewWorkspace(props: {
       setPage(1)
       setSearch('')
       setSearchInput('')
-      const [, duplicateResult] = await Promise.all([
-        loadFramePage(selectedBatchId, 1, pageSize, 'candidate', ''),
-        api.getBatchDuplicates(selectedBatchId),
-      ])
-      setDuplicates(duplicateResult)
+      void loadDuplicates(selectedBatchId)
+      await loadFramePage(selectedBatchId, 1, pageSize, 'candidate', '')
       props.refreshDashboard()
       message.success(`已追加 ${result.imported_count} 张图片，已切换到待筛选`)
     } catch (error) {
@@ -1235,7 +1251,7 @@ function ReviewWorkspace(props: {
           <Tabs defaultActiveKey="frames" items={[
             {
               key: 'duplicates',
-              label: `重复图片（${duplicates.length} 组）`,
+              label: duplicatesLoading ? '重复图片（检查中…）' : duplicatesError ? '重复图片（检查失败）' : `重复图片（${duplicates.length} 组）`,
               children: (
                 <div>
                   <Alert
@@ -1243,14 +1259,18 @@ function ReviewWorkspace(props: {
                     showIcon
                     message="下面这些图几乎是同一个画面"
                     description="系统按图像指纹找出的重复帧。每组留一张主帧，其余标成重复，免得同一个画面在训练集里反复出现。"
-                    action={<Button size="small" type="primary" disabled={duplicates.length === 0} onClick={handleQuickMarkDuplicates}>把副本都标成重复</Button>}
+                    action={<Button size="small" type="primary" disabled={duplicatesLoading || duplicatesError || duplicates.length === 0} onClick={handleQuickMarkDuplicates}>把副本都标成重复</Button>}
                     style={{ marginBottom: 16 }}
                   />
-                  {duplicates.length === 0 ? (
+                  {duplicateDisplayState(duplicatesLoading, duplicatesError, duplicates.length) === 'loading' ? (
+                    <div className="duplicate-loading"><Spin /> 正在检查重复图片…</div>
+                  ) : duplicateDisplayState(duplicatesLoading, duplicatesError, duplicates.length) === 'error' ? (
+                    <Alert type="error" message="重复图片检查失败" action={<Button onClick={() => selectedBatchId && void loadDuplicates(selectedBatchId)}>重试</Button>} />
+                  ) : duplicateDisplayState(duplicatesLoading, duplicatesError, duplicates.length) === 'empty' ? (
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未发现近重复图片" />
                   ) : (
                     <div className="duplicate-groups">
-                      {duplicates.map((group, idx) => (
+                      {visibleDuplicateGroups(duplicates, duplicateLimit).map((group, idx) => (
                         <div className="duplicate-group" key={idx}>
                           <div className="duplicate-group-header">
                             <span>第 {idx + 1} 组</span>
@@ -1258,7 +1278,7 @@ function ReviewWorkspace(props: {
                           </div>
                           <div className="duplicate-group-grid">
                             <div className="duplicate-card">
-                              <Card hoverable cover={<img alt="main" className="image-card-img" src={api.getFrameAssetUrl(group.canonical)} />}>
+                              <Card hoverable cover={<img alt="main" className="image-card-img" loading="lazy" decoding="async" src={group.canonical_frame_id ? api.getFrameThumbnailUrl(group.canonical_frame_id) : api.getFrameAssetUrl(group.canonical)} />}>
                                 <Card.Meta title="主帧 (保留)" description={group.canonical.split('/').pop()} />
                               </Card>
                             </div>
@@ -1272,7 +1292,7 @@ function ReviewWorkspace(props: {
                                 <div className="duplicate-card" key={dupIdx}>
                                   <Card
                                     hoverable
-                                    cover={<img alt="dup" className="image-card-img" src={api.getFrameAssetUrl(dupPath)} />}
+                                    cover={<img alt="dup" className="image-card-img" loading="lazy" decoding="async" src={group.duplicate_frame_ids?.[dupIdx] ? api.getFrameThumbnailUrl(group.duplicate_frame_ids[dupIdx]) : api.getFrameAssetUrl(dupPath)} />}
                                     actions={[
                                       currentStatus === 'rejected/duplicate' ? (
                                         <Button size="small" type="dashed" danger onClick={() => changeStatus(dupFilename, 'candidate')}>
@@ -1300,6 +1320,7 @@ function ReviewWorkspace(props: {
                           </div>
                         </div>
                       ))}
+                      {duplicateLimit < duplicates.length && <Button onClick={() => setDuplicateLimit((limit) => limit + DUPLICATE_PAGE_SIZE)}>加载更多</Button>}
                     </div>
                   )}
                 </div>
