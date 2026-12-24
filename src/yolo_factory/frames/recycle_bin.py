@@ -22,6 +22,7 @@ class PurgeResult:
     deleted_count: int
     released_bytes: int
     failed_keys: tuple[str, ...] = ()
+    skipped_annotated_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,20 @@ class RecycleSummary:
 class RejectedSummary:
     count: int
     total_bytes: int
-    annotated_count: int
+    skipped_annotated_count: int
+    skipped_annotated_bytes: int
+
+
+def _annotated_frame_ids(session, frame_ids: list[str]) -> set[str]:
+    if not frame_ids:
+        return set()
+    image_ids = session.scalars(
+        select(AnnotationImageRecord.frame_id).where(AnnotationImageRecord.frame_id.in_(frame_ids))
+    )
+    shape_ids = session.scalars(
+        select(AnnotationShapeRecord.frame_id).where(AnnotationShapeRecord.frame_id.in_(frame_ids))
+    )
+    return set(image_ids) | set(shape_ids)
 
 
 class FrameRecycleBin:
@@ -184,19 +198,26 @@ class FrameRecycleBin:
                     FrameAsset.status.in_(("rejected", "duplicate")),
                 )
             ))
-            ids = [frame_id for frame_id, _ in rows]
-            annotated = 0
-            if ids:
-                annotated = int(session.scalar(
-                    select(func.count()).select_from(AnnotationImageRecord).where(AnnotationImageRecord.frame_id.in_(ids))
-                ) or 0)
-        return RejectedSummary(len(rows), sum(int(size or 0) for _, size in rows), annotated)
+            annotated_ids = _annotated_frame_ids(session, [frame_id for frame_id, _ in rows])
+            deletable = [(frame_id, size) for frame_id, size in rows if frame_id not in annotated_ids]
+            skipped = [(frame_id, size) for frame_id, size in rows if frame_id in annotated_ids]
+        return RejectedSummary(
+            len(deletable),
+            sum(int(size or 0) for _, size in deletable),
+            len(skipped),
+            sum(int(size or 0) for _, size in skipped),
+        )
 
     def purge_rejected(self, batch_id: str, *, confirm_count: int, request_id: str | None = None) -> PurgeResult:
         action = f"purge-rejected:{batch_id}"
         cached = self._load_operation(action, request_id)
         if cached is not None:
-            return PurgeResult(int(cached["deleted_count"]), int(cached["released_bytes"]), tuple(cached.get("failed_keys", [])))
+            return PurgeResult(
+                int(cached["deleted_count"]),
+                int(cached["released_bytes"]),
+                tuple(cached.get("failed_keys", [])),
+                int(cached.get("skipped_annotated_count", 0)),
+            )
         keys: list[str] = []
         frame_ids: list[str] = []
         released = 0
@@ -207,15 +228,18 @@ class FrameRecycleBin:
                 raise KeyError(batch_id)
             collection = session.get(VideoCollection, batch.collection_id)
             task_id = collection.task_id if collection is not None else None
-            frames = list(session.scalars(
+            candidates = list(session.scalars(
                 select(FrameAsset).where(
                     FrameAsset.batch_id == batch_id,
                     FrameAsset.lifecycle_status == "active",
                     FrameAsset.status.in_(("rejected", "duplicate")),
                 )
             ))
+            annotated_ids = _annotated_frame_ids(session, [frame.id for frame in candidates])
+            frames = [frame for frame in candidates if frame.id not in annotated_ids]
+            skipped_annotated_count = len(candidates) - len(frames)
             if confirm_count != len(frames):
-                raise ValueError(f"confirmation count does not match: expected {len(frames)} rejected images")
+                raise ValueError(f"confirmation count does not match: expected {len(frames)} rejected images without annotations")
             for frame in frames:
                 keys.append(frame.storage_key or frame.stored_path)
                 released += int(frame.size_bytes or 0)
@@ -239,11 +263,12 @@ class FrameRecycleBin:
                     sync_selection(batch_id, self.storage.root / "frame-batches" / task_id / batch_id, self.registry)
                 except (OSError, ValueError):
                     pass
-        result = PurgeResult(len(frame_ids), released, tuple(failed))
+        result = PurgeResult(len(frame_ids), released, tuple(failed), skipped_annotated_count)
         self._store_operation(action, request_id, {
             "deleted_count": result.deleted_count,
             "released_bytes": result.released_bytes,
             "failed_keys": list(result.failed_keys),
+            "skipped_annotated_count": result.skipped_annotated_count,
         })
         return result
 

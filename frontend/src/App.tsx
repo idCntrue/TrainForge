@@ -65,7 +65,7 @@ import { useAuth } from './auth/AuthContext'
 import { navigationDecision } from './navigationGuard'
 import { historyTravel } from './navigationHistory'
 import { applyBulkStatus, effectiveFrameStatus, selectFrameRange, type ReviewStatusFilter } from './pages/review/bulkSelection'
-import { formatRecycleBytes, formatRecycleExpiry, recyclePurgeConfirmation, recycleTrashConfirmation, rejectedPurgeConfirmation } from './pages/review/frameRecyclePresentation'
+import { formatRecycleBytes, formatRecycleExpiry, recyclePurgeConfirmation, recycleTrashConfirmation, rejectedPurgeConfirmation, rejectedPurgeTooltip } from './pages/review/frameRecyclePresentation'
 import { formatReleaseSplit } from './pages/datasets/releaseSplit'
 import { formatDatasetReleaseLabel } from './pages/datasets/datasetReleasePresentation'
 import DatasetTreeTable from './pages/datasets/DatasetTreeTable'
@@ -667,7 +667,7 @@ function ReviewWorkspace(props: {
   const [recyclePage, setRecyclePage] = useState(1)
   const [recycleTotal, setRecycleTotal] = useState(0)
   const [recycleSummary, setRecycleSummary] = useState<RecycleBinSummary>({ item_count: 0, total_bytes: 0, earliest_purge_after: null })
-  const [rejectedSummary, setRejectedSummary] = useState<RejectedFramesSummary>({ count: 0, total_bytes: 0, annotated_count: 0 })
+  const [rejectedSummary, setRejectedSummary] = useState<RejectedFramesSummary>({ count: 0, total_bytes: 0, skipped_annotated_count: 0, skipped_annotated_bytes: 0 })
   const [purgingRejected, setPurgingRejected] = useState(false)
   const [prelabelOpen, setPrelabelOpen] = useState(false)
   const [prelabelLoading, setPrelabelLoading] = useState(false)
@@ -720,7 +720,7 @@ function ReviewWorkspace(props: {
     try {
       setRejectedSummary(await api.getRejectedFramesSummary(batchId))
     } catch {
-      setRejectedSummary({ count: 0, total_bytes: 0, annotated_count: 0 })
+      setRejectedSummary({ count: 0, total_bytes: 0, skipped_annotated_count: 0, skipped_annotated_bytes: 0 })
     }
   }
 
@@ -1071,13 +1071,17 @@ function ReviewWorkspace(props: {
   const purgeRejected = () => {
     if (!selectedBatchId) return
     const pending = Object.keys(pendingSelections).length
-    if (pending > 0) return message.warning('请先保存当前修改，再清空已排除图片')
-    if (rejectedSummary.count === 0) return message.info('当前批次没有已排除的图片')
+    if (pending > 0) return message.warning('请先保存当前修改，再永久删除已排除图片')
+    if (rejectedSummary.count === 0) {
+      return message.info(rejectedSummary.skipped_annotated_count > 0
+        ? `还有 ${rejectedSummary.skipped_annotated_count} 张带标注的已排除图片已保留，不会被删除`
+        : '当前批次没有可删除的已排除图片')
+    }
     const batchId = selectedBatchId
     const summary = rejectedSummary
     Modal.confirm({
       title: `永久删除已排除图片（${summary.count} 张）？`,
-      content: rejectedPurgeConfirmation(summary.count, summary.total_bytes, summary.annotated_count),
+      content: rejectedPurgeConfirmation(summary.count, summary.total_bytes, summary.skipped_annotated_count),
       okText: '永久删除',
       okButtonProps: { danger: true },
       onOk: async () => {
@@ -1087,13 +1091,14 @@ function ReviewWorkspace(props: {
           setSelectedFrameNames([]); setAllMatching(false); setExcludedFrameIds([]); setSelectionAnchor(null)
           await Promise.all([loadBatchDetails(batchId), refreshRecycleSummary()])
           props.refreshDashboard()
+          const skipped = result.skipped_annotated_count > 0 ? `；已保留 ${result.skipped_annotated_count} 张带标注图片` : ''
           if (result.failed_keys.length > 0) {
-            message.warning(`已删除 ${result.deleted_count} 张，释放 ${formatRecycleBytes(result.released_bytes)}；${result.failed_keys.length} 个文件未能从磁盘移除`)
+            message.warning(`已删除 ${result.deleted_count} 张，释放 ${formatRecycleBytes(result.released_bytes)}；${result.failed_keys.length} 个文件未能从磁盘移除${skipped}`)
           } else {
-            message.success(`已永久删除 ${result.deleted_count} 张已排除图片，释放 ${formatRecycleBytes(result.released_bytes)}`)
+            message.success(`已永久删除 ${result.deleted_count} 张已排除图片，释放 ${formatRecycleBytes(result.released_bytes)}${skipped}`)
           }
         } catch (error) {
-          message.error(error instanceof Error ? error.message : '清空已排除图片失败')
+          message.error(error instanceof Error ? error.message : '永久删除已排除图片失败')
           void refreshRejectedSummary(batchId)
           throw error
         } finally {
@@ -1282,7 +1287,7 @@ function ReviewWorkspace(props: {
             <div className="review-batch-danger-actions">
               <Button icon={<FolderArchive size={15} />} onClick={() => { setRecycleOpen(true); void loadRecycle(1) }}>回收站（{recycleSummary.item_count}）</Button>
               <Button danger icon={<Trash2 size={15} />} disabled={!allMatching && selectedFrameNames.length === 0} onClick={trashSelected}>移入回收站</Button>
-              <Button danger icon={<X size={15} />} loading={purgingRejected} disabled={!selectedBatchId || rejectedSummary.count === 0 || pendingCount > 0 || submitting} title={pendingCount > 0 ? '请先保存当前修改' : '永久删除本批次已排除的图片文件（保留原始视频）'} onClick={purgeRejected}>清空已排除（{rejectedSummary.count}）</Button>
+              <Button danger icon={<X size={15} />} loading={purgingRejected} disabled={!selectedBatchId || rejectedSummary.count === 0 || pendingCount > 0 || submitting} title={pendingCount > 0 ? '请先保存当前修改' : rejectedPurgeTooltip(rejectedSummary.count, rejectedSummary.skipped_annotated_count)} onClick={purgeRejected}>永久删除已排除（{rejectedSummary.count}）</Button>
               <Dropdown menu={{ items: [
                 { key: 'delete-record', danger: true, label: '删除批次记录（保留文件）', onClick: () => selectedBatchId && Modal.confirm({ title:'删除这个批次？', content:'批次里的筛选记录和标注记录会一起删除，抽出来的图片文件保留。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteFrameBatch(selectedBatchId,false);setSelectedBatchId(null);setFrames([]);await loadBatchesList();props.refreshDashboard();message.success('批次已删除')}catch(error){message.error(error instanceof Error?error.message:'删除批次失败');throw error}} }) },
                 { key: 'delete-artifacts', danger: true, label: '批次和图片一起删除', onClick: () => selectedBatchId && Modal.confirm({ title:'连图片文件一起删除？', content:'抽出来的图片、筛选记录和标注记录都会被永久删除，不能恢复。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteFrameBatch(selectedBatchId,true);setSelectedBatchId(null);setFrames([]);await loadBatchesList();props.refreshDashboard();message.success('批次和图片已删除')}catch(error){message.error(error instanceof Error?error.message:'删除批次失败');throw error}} }) },

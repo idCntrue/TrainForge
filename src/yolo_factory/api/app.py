@@ -4472,7 +4472,12 @@ def create_app(
             summary = recycle_bin.rejected_summary(batch_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="batch not found") from exc
-        return {"count": summary.count, "total_bytes": summary.total_bytes, "annotated_count": summary.annotated_count}
+        return {
+            "count": summary.count,
+            "total_bytes": summary.total_bytes,
+            "skipped_annotated_count": summary.skipped_annotated_count,
+            "skipped_annotated_bytes": summary.skipped_annotated_bytes,
+        }
 
     @app.post("/api/frame-batches/{batch_id}/rejected-frames/purge")
     def purge_rejected_frames(batch_id: str, req: RejectedPurgeRequest) -> dict:
@@ -4482,7 +4487,12 @@ def create_app(
             raise HTTPException(status_code=404, detail="batch not found") from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return {"deleted_count": result.deleted_count, "released_bytes": result.released_bytes, "failed_keys": list(result.failed_keys)}
+        return {
+            "deleted_count": result.deleted_count,
+            "released_bytes": result.released_bytes,
+            "failed_keys": list(result.failed_keys),
+            "skipped_annotated_count": result.skipped_annotated_count,
+        }
 
     def _bulk_frame_selection(job_id: str, args: dict) -> None:
         batch_id = args["batch_id"]
