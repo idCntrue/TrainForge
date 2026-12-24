@@ -40,7 +40,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-import paramiko
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -70,6 +69,8 @@ class RemoteRelease:
 
 
 def connect() -> paramiko.SSHClient:
+    import paramiko
+
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     kwargs: dict[str, Any] = {
@@ -94,6 +95,8 @@ def connect() -> paramiko.SSHClient:
 
 def remote(command: str, attempts: int = 4, timeout: float = 1800) -> str:
     """Run a command on the host. The link drops; retry the whole command."""
+    import paramiko
+
     last: Exception | None = None
     for attempt in range(attempts):
         client = None
