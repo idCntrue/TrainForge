@@ -34,7 +34,10 @@ import {
 } from 'lucide-react'
 
 import { api } from '../../api'
-import type { TaskOverview, TaskUsage } from '../../api'
+import type { TaskClassExample, TaskOverview, TaskUsage } from '../../api'
+import { ClassExampleEditor } from './ClassExampleEditor'
+import { ClassExampleOverlay } from './ClassExampleOverlay'
+import { MAX_CLASS_EXAMPLES } from './classExamplePresentation'
 import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { statusLabel } from '../../components/platform/statusPresentation'
@@ -131,6 +134,9 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
   const [drawerId, setDrawerId] = useState<string>()
   const [createOpen, setCreateOpen] = useState(false)
   const [editingTask, setEditingTask] = useState<TaskOverview>()
+  const [taskExamples, setTaskExamples] = useState<TaskClassExample[]>([])
+  const [examplesLoading, setExamplesLoading] = useState(false)
+  const [exampleEditor, setExampleEditor] = useState<{ classKey: string; existing?: TaskClassExample } | null>(null)
   const [appendRows, setAppendRows] = useState<AppendedClass[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<{ task: TaskOverview; cascade: boolean }>()
@@ -211,9 +217,42 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
   const openEdit = (task: TaskOverview) => {
     setEditingTask(task)
     setAppendRows([])
+    setTaskExamples([])
+    setExampleEditor(null)
     editForm.setFieldsValue({
       display_name: task.display_name ?? '',
       rows: taskDisplayNameRows(task.classes, task.class_display_names),
+    })
+    void reloadExamples(task.id)
+  }
+
+  const reloadExamples = async (taskId: string) => {
+    setExamplesLoading(true)
+    try {
+      setTaskExamples(await api.listTaskClassExamples(taskId))
+    } catch {
+      setTaskExamples([])
+    } finally {
+      setExamplesLoading(false)
+    }
+  }
+
+  const deleteClassExample = (taskId: string, example: TaskClassExample) => {
+    Modal.confirm({
+      title: '删除这张示例图？',
+      content: '示例图和手工画的轮廓会一起删除，不影响任务类别和已有标注。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api.deleteTaskClassExample(taskId, example.id)
+          await reloadExamples(taskId)
+          message.success('示例图已删除')
+        } catch (error) {
+          message.error(error instanceof Error ? error.message : '删除示例图失败')
+          throw error
+        }
+      },
     })
   }
 
@@ -491,9 +530,9 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
         cancelText="取消"
         confirmLoading={submitting}
         onOk={() => void saveEdit()}
-        onCancel={() => setEditingTask(undefined)}
+        onCancel={() => { setEditingTask(undefined); setExampleEditor(null) }}
         destroyOnHidden
-        width={560}
+        width={680}
       >
         <Alert type="info" showIcon message="任务名称只影响界面显示；系统标识、Class ID、英文类别和顺序已锁定，不会影响已有标注与训练记录。" style={{ marginBottom: 16 }} />
         <Form form={editForm} layout="vertical">
@@ -503,17 +542,53 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
           <Form.List name="rows">{(fields) => <Space direction="vertical" style={{ width: '100%' }}>
             {fields.map((field, index) => {
               const meta = editingTask ? classContractRows(editingTask)[index] : undefined
-              return <div className="task-class-edit-row" key={field.key}>
-                <div>
-                  <strong>ID {meta?.classId ?? index}</strong>
-                  <code>{meta?.className ?? ''}</code>
-                  <small>{meta?.instances ?? 0} 个标注实例</small>
+              const classKey = meta?.className ?? ''
+              const classExamples = taskExamples.filter((example) => example.class_key === classKey)
+              const classLabel = editingTask?.class_display_names[classKey] || classKey
+              return <div className="task-class-edit-block" key={field.key}>
+                <div className="task-class-edit-row">
+                  <div>
+                    <strong>ID {meta?.classId ?? index}</strong>
+                    <code>{classKey}</code>
+                    <small>{meta?.instances ?? 0} 个标注实例</small>
+                  </div>
+                  <Form.Item name={[field.name, 'classId']} hidden><Input /></Form.Item>
+                  <Form.Item name={[field.name, 'className']} hidden><Input /></Form.Item>
+                  <Form.Item name={[field.name, 'displayName']} label="中文显示名称" style={{ margin: 0 }}>
+                    <Input allowClear placeholder="例如：电梯编号标签" />
+                  </Form.Item>
                 </div>
-                <Form.Item name={[field.name, 'classId']} hidden><Input /></Form.Item>
-                <Form.Item name={[field.name, 'className']} hidden><Input /></Form.Item>
-                <Form.Item name={[field.name, 'displayName']} label="中文显示名称" style={{ margin: 0 }}>
-                  <Input allowClear placeholder="例如：电梯编号标签" />
-                </Form.Item>
+                {editingTask && classKey ? <div className="task-class-example-manager">
+                  <div className="task-class-example-head">
+                    <span>示例图 <b>{classExamples.length}/{MAX_CLASS_EXAMPLES}</b></span>
+                    <Tooltip title={classExamples.length >= MAX_CLASS_EXAMPLES ? `每个类别最多 ${MAX_CLASS_EXAMPLES} 张示例图` : ''}>
+                      <Button
+                        size="small"
+                        icon={<Plus size={13} />}
+                        loading={examplesLoading}
+                        disabled={classExamples.length >= MAX_CLASS_EXAMPLES}
+                        onClick={() => setExampleEditor({ classKey })}
+                      >添加示例图</Button>
+                    </Tooltip>
+                  </div>
+                  {classExamples.length
+                    ? <div className="task-class-example-grid">
+                      {classExamples.map((example) => <div className="task-class-example-item" key={example.id}>
+                        <button type="button" className="task-class-example-thumb" onClick={() => setExampleEditor({ classKey, existing: example })} aria-label="编辑示例图">
+                          <img loading="lazy" src={api.getTaskClassExampleThumbnailUrl(example.id)} alt={example.caption ?? `${classLabel} 示例`} />
+                          <ClassExampleOverlay shapes={example.shapes} color="#e5484d" />
+                        </button>
+                        <div className="task-class-example-meta">
+                          <span title={example.caption ?? ''}>{example.caption || '未填写说明'}</span>
+                          <Space size={2}>
+                            <Button size="small" type="text" icon={<Pencil size={13} />} onClick={() => setExampleEditor({ classKey, existing: example })}>编辑</Button>
+                            <Button size="small" type="text" danger icon={<Trash2 size={13} />} onClick={() => deleteClassExample(editingTask.id, example)}>删除</Button>
+                          </Space>
+                        </div>
+                      </div>)}
+                    </div>
+                    : <p className="task-class-example-empty">还没有示例图。添加后会在标注页显示给标注员参考。</p>}
+                </div> : null}
               </div>
             })}
           </Space>}</Form.List>
@@ -534,6 +609,17 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
           </section>
         </Form>
       </Modal>
+
+      {editingTask && exampleEditor ? <ClassExampleEditor
+        open
+        taskId={editingTask.id}
+        taskType={editingTask.task_type}
+        classKey={exampleEditor.classKey}
+        classLabel={editingTask.class_display_names[exampleEditor.classKey] || exampleEditor.classKey}
+        existing={exampleEditor.existing}
+        onCancel={() => setExampleEditor(null)}
+        onSaved={() => { setExampleEditor(null); void reloadExamples(editingTask.id) }}
+      /> : null}
 
       <Modal
         title={deleteTarget?.cascade ? `级联删除任务「${deleteTarget.task.display_name || deleteTarget.task.id}」` : `删除任务「${deleteTarget?.task.display_name || deleteTarget?.task.id || ''}」`}

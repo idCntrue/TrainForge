@@ -344,6 +344,23 @@ export interface TaskOverview extends TaskSummary {
   usage: TaskUsage
 }
 
+export interface TaskClassExampleShape {
+  shape_type: 'box' | 'polygon'
+  points: number[]
+}
+
+export interface TaskClassExample {
+  id: string
+  task_id: string
+  class_key: string
+  caption: string | null
+  shapes: TaskClassExampleShape[]
+  sort_order: number
+  created_at: string
+  thumbnail_url: string
+  image_url: string
+}
+
 export interface VideoCollectionSummary {
   id: string
   task_id: string
@@ -1574,6 +1591,16 @@ async function postForm<T>(path: string, form: FormData): Promise<T> {
   return response.json() as Promise<T>
 }
 
+async function sendForm<T>(method: 'POST' | 'PATCH', path: string, form: FormData): Promise<T> {
+  const response = await apiRequest(path, { method, body: form })
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => '')
+    const detail = errorDetail(errorText)
+    throw new Error(detail || `API request failed: HTTP ${response.status}`)
+  }
+  return response.json() as Promise<T>
+}
+
 async function postFormWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void): Promise<T> {
   try {
     return await uploadWithProgress<T>(path, form, onProgress)
@@ -1672,6 +1699,12 @@ export const api = {
   createTask: (input: CreateTaskRequest) => postJson<TaskSummary>('/tasks', input),
   updateTask: (id: string, payload: { class_display_names: Record<string, string>; display_name: string; append_classes: { name: string; display_name?: string }[] }) => mutateJson<TaskSummary>('PATCH', `/tasks/${id}`, payload),
   deleteTask: (id: string, deleteArtifacts = true, cascade = false) => deleteResource(`/tasks/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
+  listTaskClassExamples: (taskId: string) => getJson<TaskClassExample[]>(`/tasks/${encodeURIComponent(taskId)}/class-examples`),
+  createTaskClassExample: (taskId: string, form: FormData) => sendForm<TaskClassExample>('POST', `/tasks/${encodeURIComponent(taskId)}/class-examples`, form),
+  updateTaskClassExample: (taskId: string, exampleId: string, form: FormData) => sendForm<TaskClassExample>('PATCH', `/tasks/${encodeURIComponent(taskId)}/class-examples/${encodeURIComponent(exampleId)}`, form),
+  deleteTaskClassExample: (taskId: string, exampleId: string) => deleteResource(`/tasks/${encodeURIComponent(taskId)}/class-examples/${encodeURIComponent(exampleId)}`),
+  getTaskClassExampleImageUrl: (exampleId: string) => `${API_BASE_URL}/task-class-examples/${encodeURIComponent(exampleId)}/image`,
+  getTaskClassExampleThumbnailUrl: (exampleId: string) => `${API_BASE_URL}/task-class-examples/${encodeURIComponent(exampleId)}/thumbnail`,
   collections: () => getJson<VideoCollectionSummary[]>('/video-collections'),
   collectionOverviews: () => getJson<VideoCollectionOverview[]>('/video-collections/overview'),
   collectionOverviewsPage: (input: VideoCollectionPageQuery) => {

@@ -2,13 +2,16 @@ import { Alert, Button, Empty, Select, Tag } from 'antd'
 import { Check, CheckCheck, ChevronRight, LockKeyhole, Pencil, RotateCcw, ScanLine, Trash2, X } from 'lucide-react'
 
 import type { AnnotationImageApiResponse, AnnotationStatus } from '../../api'
+import { api } from '../../api'
 import { formatClassLabel } from './classLabels'
+import { ClassExampleTrigger, type ClassExampleGuideContext } from './ClassExampleGuide'
 import type { AnnotationInteractionState } from './annotationInteraction'
 import { classColor, type AnnotationObjectPresentation } from './annotationPresentation'
 
 export interface AnnotationInspectorProps {
   image: AnnotationImageApiResponse
   displayNames?: Record<string, string>
+  exampleContext?: ClassExampleGuideContext
   interaction: AnnotationInteractionState
   objects: AnnotationObjectPresentation[]
   busy: boolean
@@ -37,10 +40,19 @@ export function returnStatusForObjects(objectCount: number): AnnotationStatus {
 export function AnnotationInspector(props: AnnotationInspectorProps) {
   const { image, interaction, objects, busy } = props
   const selected = objects.find((object) => object.id === interaction.selectedShapeId)
-  const classOptions = image.classes.map((name, index) => ({
-    value: index,
-    label: <span className="annotation-class-option"><i style={{ backgroundColor: classColor(index) }} /> <b>{index + 1}</b> {formatClassLabel(name, props.displayNames)}</span>,
-  }))
+  const classOptions = image.classes.map((name, index) => {
+    const example = props.exampleContext?.examplesByClass[name]?.[0]
+    return {
+      value: index,
+      label: <span className="annotation-class-option">
+        <i style={{ backgroundColor: classColor(index) }} /> <b>{index + 1}</b> {formatClassLabel(name, props.displayNames)}
+        {example && <span className="annotation-class-option-example">
+          <img loading="lazy" src={apiAssetUrl(example.id)} alt="" />
+          <span>示例</span>
+        </span>}
+      </span>,
+    }
+  })
   const createClassName = image.classes[interaction.newClassId] ?? ''
   const readonly = image.status === 'reviewed' || interaction.readonly
 
@@ -146,6 +158,7 @@ function CreateContext(props: AnnotationInspectorProps & { classOptions: Array<{
       placeholder="请选择类别"
     />
     <p className="annotation-context-hint">画出来的新对象用这个类别；已有对象不受影响。{props.createClassName ? `当前：${formatClassLabel(props.createClassName, props.displayNames)}` : ''}</p>
+    {props.exampleContext && props.createClassName && <ClassExampleTrigger classKey={props.createClassName} context={props.exampleContext} />}
     {props.createControls}
   </section>
 }
@@ -183,6 +196,7 @@ function EditClassContext(props: AnnotationInspectorProps & { selected: Annotati
     </header>
     <label>目标类别</label>
     <Select value={props.interaction.classDraft} options={props.classOptions} onChange={props.onClassDraftChange} disabled={props.busy} />
+    {props.exampleContext && props.interaction.classDraft !== undefined && props.image.classes[props.interaction.classDraft] && <ClassExampleTrigger classKey={props.image.classes[props.interaction.classDraft]} context={props.exampleContext} />}
     <div className="annotation-selected-actions">
       <Button type="primary" icon={<Check size={14} />} onClick={props.onSaveClass} loading={props.busy}>保存</Button>
       <Button icon={<X size={14} />} onClick={props.onCancelClassEdit} disabled={props.busy}>取消</Button>
@@ -209,4 +223,8 @@ function sourceLabel(source: 'manual' | 'sam2' | 'model') {
   if (source === 'sam2') return '智能分割'
   if (source === 'model') return '模型预标注'
   return '手动'
+}
+
+function apiAssetUrl(exampleId: string): string {
+  return api.getTaskClassExampleThumbnailUrl(exampleId)
 }

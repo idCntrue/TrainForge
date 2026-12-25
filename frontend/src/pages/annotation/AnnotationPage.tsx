@@ -2,11 +2,14 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Empty, Input, InputNumber, List, Modal, Pagination, Progress, Segmented, Select, Slider, Space, Tag, Tooltip, message } from 'antd'
 import { ArrowLeft, Box, ChevronLeft, ChevronRight, MousePointer2, Pentagon, Redo2, RefreshCw, RotateCcw, ScanEye, ScanSearch, ShieldCheck, Sparkles, Undo2, Upload } from 'lucide-react'
 
-import { api, type AiConnection, type AiFrameReviewApiResponse, type AnnotationImageApiResponse, type AnnotationImageSummaryApiResponse, type AnnotationQualityIssueApiResponse, type AnnotationQualityReportApiResponse, type AnnotationShapeApiResponse, type AnnotationStatus, type AnnotationTool, type DatasetReleaseSummary, type LabelModelApiResponse, type SamModel, type TaskSummary } from '../../api'
+import { api, type AiConnection, type AiFrameReviewApiResponse, type AnnotationImageApiResponse, type AnnotationImageSummaryApiResponse, type AnnotationQualityIssueApiResponse, type AnnotationQualityReportApiResponse, type AnnotationShapeApiResponse, type AnnotationStatus, type AnnotationTool, type DatasetReleaseSummary, type LabelModelApiResponse, type SamModel, type TaskClassExample, type TaskSummary } from '../../api'
 import AnnotationCanvas from './AnnotationCanvas'
 import AnnotationImageEnhancementControl from './AnnotationImageEnhancementControl'
 import { AnnotationInspector } from './AnnotationInspector'
 import { AnnotationQualityPanel } from './AnnotationQualityPanel'
+import { ClassExamplePin, ClassExamplesDrawer, ClassExampleTrigger, ClassExamplesEntryButton, type ClassExampleGuideContext } from './ClassExampleGuide'
+import { groupExamplesByClass } from '../tasks/classExamplePresentation'
+import { useMobileViewport } from '../../responsive/useMobileViewport'
 import { isPointInsidePolygon } from './annotationGeometry'
 import {
   ANNOTATION_IMAGE_ENHANCEMENT_PRESETS,
@@ -40,6 +43,10 @@ const statusLabels = annotationStatusLabels
 type StatusFilter = AnnotationStatus | undefined
 
 export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: { tasks: TaskSummary[]; onNavigate: WorkflowNavigate; refreshDashboard: () => void }) {
+  const isMobile = useMobileViewport()
+  const [classExamples, setClassExamples] = useState<TaskClassExample[]>([])
+  const [examplesOpen, setExamplesOpen] = useState(false)
+  const [pinnedClassKey, setPinnedClassKey] = useState<string>()
   const [handoff] = useState(() => parseAnnotationHandoff(window.location.search))
   const pendingFrameRef = useRef(handoff.frameId)
   const [taskId, setTaskId] = useState<string | undefined>(handoff.taskId)
@@ -156,6 +163,16 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
   useEffect(() => {
     if (!taskId && tasks.length) setTaskId(tasks[0].id)
   }, [taskId, tasks])
+  useEffect(() => {
+    setPinnedClassKey(undefined)
+    setExamplesOpen(false)
+    if (!taskId) { setClassExamples([]); return }
+    let active = true
+    void api.listTaskClassExamples(taskId)
+      .then((examples) => { if (active) setClassExamples(examples) })
+      .catch(() => { if (active) setClassExamples([]) })
+    return () => { active = false }
+  }, [taskId])
   useEffect(() => {
     if (!taskId) { setLabelModels([]); return }
     let active = true
@@ -474,6 +491,13 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
         return
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key === '?') {
+        if (classExamples.length) {
+          event.preventDefault()
+          setExamplesOpen((value) => !value)
+        }
+        return
+      }
       if (event.key === 'ArrowLeft') { event.preventDefault(); moveBy(-1); return }
       if (event.key === 'ArrowRight') { event.preventDefault(); moveBy(1); return }
       if ((event.key === 'Delete' || event.key === 'Backspace') && interaction.selectedShapeId && !interaction.readonly) {
@@ -491,7 +515,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
     }
     window.addEventListener('keydown', keyboard)
     return () => window.removeEventListener('keydown', keyboard)
-  }, [interaction, current, selectedShape, samPreview, samPrompts, busy, images, page, total])
+  }, [interaction, current, selectedShape, samPreview, samPrompts, busy, images, page, total, classExamples.length])
 
   const sync = async () => {
     if (!taskId) return message.warning('请先选择任务')
@@ -744,6 +768,14 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
   const reviewedCountForTask = statusCounts.reviewed
   const reviewPercent = allCount > 0 ? Math.round((reviewedCountForTask / allCount) * 100) : 0
   const activeTask = tasks.find((task) => task.id === (current?.task_id ?? taskId))
+  const examplesByClass = useMemo(() => groupExamplesByClass(classExamples), [classExamples])
+  const exampleContext: ClassExampleGuideContext = {
+    classes: current?.classes ?? activeTask?.classes ?? [],
+    examplesByClass,
+    displayNames: activeTask?.class_display_names ?? displayNames,
+    pinnedClassKey,
+    onPin: setPinnedClassKey,
+  }
   const maximumPage = Math.max(1, Math.ceil(total / pageSize))
   const reviewConnection = aiConnections.find((item) => item.id === reviewConnectionId)
   const reviewModelEntry = reviewConnection?.models.find((item) => item.id === reviewModel)
@@ -782,6 +814,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
             <span><b>{reviewedCountForTask}</b> / {allCount} 张已审核</span>
             <Progress percent={reviewPercent} showInfo={false} size="small" strokeColor="#17816b" />
           </div>
+          <ClassExamplesEntryButton context={exampleContext} onClick={() => setExamplesOpen(true)} />
           <Button icon={<RotateCcw size={15} />} onClick={() => void sync()} loading={busy}>同步新图片</Button>
           <Tooltip title="检查重复框、越界框、极小或超大目标、低置信草稿。只读，不会修改标注。">
             <Button icon={<ShieldCheck size={15} />} disabled={busy || !resolveAnnotationTaskId(taskId, current?.task_id)} onClick={openQuality}>
@@ -904,6 +937,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
             </div>
           </div>
         </div>
+        {!isMobile && pinnedClassKey && <ClassExamplePin context={exampleContext} onClose={() => setPinnedClassKey(undefined)} />}
         <div className="annotation-stage-canvas">
           {current ? <AnnotationCanvas image={current} imageUrl={api.getAnnotationImageUrl(current.frame_id)} imageEnhancement={resolveAnnotationImageEnhancement(imageEnhancement, previewOriginalImage)} tool={interaction.tool} objects={objects} selectedShapeId={interaction.selectedShapeId} disabled={current.status === 'reviewed' || busy} samPendingPoint={samPendingPoint} samPrompts={samPrompts} samPreviewPolygon={samPreview} samPreviewMode={samPreviewMode} onSelect={(shapeId) => dispatchInteraction({ type: 'select-shape', shapeId })} onCreate={(shapeType, coordinates) => void createShape(shapeType, coordinates)} onUpdate={updateShape} onSamPoint={samPoint} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="从左边选一张图片开始" />}
           {current && hintVisible && <div className="annotation-canvas-hint">{hint}</div>}
@@ -912,17 +946,19 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
           <span className="annotation-palette-label">类别</span>
           {current.classes.map((name, index) => {
             const active = interaction.newClassId === index
-            return <button
-              key={name}
-              type="button"
-              className={active ? 'active' : ''}
-              disabled={busy || current.status === 'reviewed'}
-              onClick={() => dispatchInteraction({ type: 'set-new-class', classId: index })}
-              title={`${index + 1} · ${name}`}
-            >
-              <i style={{ backgroundColor: classColor(index) }} />
-              {displayNames[name] ?? name}
-            </button>
+            return <span className="annotation-class-palette-item" key={name}>
+              <button
+                type="button"
+                className={active ? 'active' : ''}
+                disabled={busy || current.status === 'reviewed'}
+                onClick={() => dispatchInteraction({ type: 'set-new-class', classId: index })}
+                title={`${index + 1} · ${name}`}
+              >
+                <i style={{ backgroundColor: classColor(index) }} />
+                {displayNames[name] ?? name}
+              </button>
+              <ClassExampleTrigger classKey={name} context={exampleContext} variant="palette" />
+            </span>
           })}
           <em className="annotation-palette-hint">新对象用这个类别 · 按 1–{Math.min(9, current.classes.length)} 切换</em>
         </div>}
@@ -932,6 +968,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
         {current ? <AnnotationInspector
           image={current}
           displayNames={displayNames}
+          exampleContext={exampleContext}
           interaction={interaction}
           objects={objects}
           busy={busy}
@@ -1125,6 +1162,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
         </>}
       </Space>
     </Modal>
+    <ClassExamplesDrawer open={examplesOpen} onClose={() => setExamplesOpen(false)} mobile={isMobile} context={exampleContext} />
     <Drawer
       title="标注质检"
       placement="right"

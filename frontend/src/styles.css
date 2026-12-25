@@ -1656,3 +1656,77 @@ button, input { font: inherit; }
 .video-pagination { margin-top: auto; }
 .content:has(.video-console) { display: flex; flex-direction: column; overflow: hidden; }
 .content:has(.video-console) > .video-console { height: auto; flex: 1 1 auto; }
+
+/* Task class examples (annotation guide) */
+.class-example-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; display: block; }
+.annotation-stage-panel { position: relative; }
+.class-example-figure { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.class-example-figure-image { position: relative; display: block; width: 100%; padding: 0; border: 1px solid #dce4e1; border-radius: 6px; overflow: hidden; background: #eef2f0; cursor: zoom-in; }
+.class-example-figure-image img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }
+.class-example-zoom { position: absolute; right: 4px; bottom: 4px; display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; border-radius: 4px; background: rgba(16, 23, 21, .68); color: #fff; font-size: 10px; pointer-events: none; }
+.class-example-figure figcaption { color: #5f6d68; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.class-example-card { display: flex; flex-direction: column; gap: 8px; }
+.class-example-card header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.class-example-card-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.class-example-card-title i, .class-examples-gallery-section h3 i { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 2px; }
+.class-example-card-title strong { font-size: 12px; color: #1f2d28; }
+.class-example-card-title code { color: #7b8884; font-size: 10px; }
+.class-example-card-figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.class-example-card-figures .class-example-figure.compact .class-example-figure-image img { aspect-ratio: auto; max-height: 150px; object-fit: contain; background: #f2f5f4; }
+.class-example-popover .ant-popover-inner { padding: 10px; }
+.class-example-popover-body { width: 320px; max-width: 84vw; max-height: 58vh; overflow: auto; }
+.class-example-trigger { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 3px; border: 1px solid #cfe0d9; border-radius: 999px; background: #f4faf7; color: #176a58; font-size: 11px; font-weight: 600; cursor: pointer; }
+.class-example-trigger:hover { border-color: #2f7a5a; background: #e9f5f0; }
+.class-example-trigger-thumb { position: relative; width: 34px; height: 24px; flex: 0 0 34px; border-radius: 999px; overflow: hidden; background: #e3ebe8; }
+.class-example-trigger-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.class-example-trigger-label { white-space: nowrap; }
+.class-example-palette-trigger { padding: 0 5px !important; min-width: 18px; height: 18px; font-size: 10px; line-height: 1; border-color: #53d6b4 !important; color: #8ff0d6 !important; }
+.annotation-class-palette-item { display: inline-flex; align-items: center; gap: 2px; }
+.annotation-class-palette-item > button:first-child { cursor: pointer; }
+.annotation-class-option-example { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; color: #8a9792; font-size: 10px; }
+.annotation-class-option-example img { width: 28px; height: 20px; object-fit: cover; border-radius: 3px; border: 1px solid #d7e1dd; }
+.class-example-pin { position: absolute; right: 12px; bottom: 56px; z-index: 20; width: 240px; display: flex; flex-direction: column; background: #fff; border: 1px solid #c6dad2; border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .28); overflow: hidden; }
+.class-example-pin-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #eef6f3; border-bottom: 1px solid #d9e6e1; }
+.class-example-pin-head > span { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; color: #176a58; font-size: 11px; font-weight: 700; }
+.class-example-pin-head .ant-select { flex: 1 1 auto; min-width: 0; }
+.class-example-pin-body { padding: 8px; max-height: 42vh; overflow: auto; }
+.class-examples-drawer .ant-drawer-body { padding: 14px 16px; }
+.class-examples-gallery { display: flex; flex-direction: column; gap: 14px; }
+.class-examples-gallery-tip { margin: 0; color: #6c7a75; font-size: 12px; line-height: 1.6; }
+.class-examples-gallery-tip kbd { padding: 1px 5px; border: 1px solid #d4ded9; border-radius: 3px; background: #f4f7f6; font-size: 11px; }
+.class-examples-gallery-section { padding: 10px 12px; border: 1px solid #e0e8e4; border-radius: 8px; background: #fbfdfc; }
+.class-examples-gallery-section h3 { margin: 0 0 8px; display: flex; align-items: center; gap: 6px; font-size: 13px; color: #1f2d28; }
+.class-examples-gallery-section h3 code { color: #7b8884; font-size: 10px; font-weight: 500; }
+.class-examples-entry-count { margin-inline-start: 4px !important; margin-inline-end: 0 !important; padding: 0 4px !important; font-size: 10px !important; line-height: 16px !important; }
+
+/* Task class example editor */
+.class-example-editor { display: flex; flex-direction: column; gap: 10px; }
+.class-example-editor-count { color: #72807b; font-size: 11px; margin-left: auto; }
+.class-example-editor-canvas { display: flex; align-items: center; justify-content: center; min-height: 180px; max-height: 58vh; padding: 8px; background: #f3f6f5; border: 1px solid #e0e8e4; border-radius: 6px; overflow: auto; }
+.class-example-editor-stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; touch-action: none; user-select: none; cursor: crosshair; }
+.class-example-editor-stage img { display: block; max-width: 100%; max-height: 54vh; width: auto; height: auto; pointer-events: none; -webkit-user-drag: none; }
+.class-example-editor-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; color: #8b9994; font-size: 12px; }
+.class-example-editor-caption { display: flex; flex-direction: column; gap: 4px; color: #4c5a55; font-size: 12px; }
+.class-example-editor-hint { color: #9a6a16; font-size: 12px; }
+
+/* Task edit modal class examples */
+.task-class-edit-block { display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; border-bottom: 1px dashed #e2e9e6; }
+.task-class-edit-block:last-child { border-bottom: 0; padding-bottom: 0; }
+.task-class-example-manager { padding: 8px 10px; border: 1px solid #e2eae6; border-radius: 6px; background: #f8fbfa; }
+.task-class-example-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: #4c5a55; font-size: 12px; }
+.task-class-example-head b { color: #176a58; }
+.task-class-example-empty { margin: 0; color: #8b9994; font-size: 11px; }
+.task-class-example-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.task-class-example-item { display: flex; flex-direction: column; gap: 3px; min-width: 0; border: 1px solid #e0e8e4; border-radius: 6px; background: #fff; padding: 4px; }
+.task-class-example-thumb { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: #eef2f0; cursor: pointer; aspect-ratio: 4 / 3; }
+.task-class-example-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.task-class-example-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.task-class-example-meta > span { color: #5f6d68; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.class-example-large { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+.class-example-large img { display: block; max-width: 100%; max-height: 76vh; width: auto; height: auto; }
+@media (max-width: 768px) {
+  .class-example-popover-body { width: 280px; }
+  .class-example-editor-canvas { max-height: 46vh; }
+  .class-example-editor-stage img { max-height: 42vh; }
+  .task-class-example-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+}
