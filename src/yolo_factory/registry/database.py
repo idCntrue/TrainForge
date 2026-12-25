@@ -23,6 +23,7 @@ from yolo_factory.migrations.imported_models import migrate_imported_models
 from yolo_factory.migrations.inference_archive import migrate_inference_archive
 from yolo_factory.migrations.model_versions import migrate_model_versions
 from yolo_factory.migrations.task_display_name import migrate_task_display_name
+from yolo_factory.migrations.task_class_examples import migrate_task_class_examples
 from yolo_factory.migrations.video_collection_indexes import migrate_video_collection_indexes
 from yolo_factory.migrations.training_run_indexes import migrate_training_run_indexes
 from yolo_factory.migrations.training_run_note import migrate_training_run_note
@@ -65,6 +66,7 @@ def create_registry(path: Path) -> Registry:
     migrate_inference_archive(path)
     migrate_model_versions(path)
     migrate_task_display_name(path)
+    migrate_task_class_examples(path)
     migrate_video_collection_indexes(path)
     migrate_training_run_indexes(path)
     migrate_training_run_note(path)

@@ -26,6 +26,31 @@ class Task(Base, TimestampMixin):
     classes_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class TaskClassExample(Base, TimestampMixin):
+    """Hand-annotated reference image that explains what a task class looks like.
+
+    Stored separately from frame assets so it never enters the recycle bin,
+    dataset releases, or training data. Rows are keyed by the class name
+    (``class_key``) rather than class id so class editing cannot drift.
+    """
+
+    __tablename__ = "task_class_examples"
+
+    id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    class_key: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    storage_key: Mapped[str] = mapped_column(Text, nullable=False)
+    thumb_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    caption: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    shapes_json: Mapped[str] = mapped_column(Text, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(default=utc_now, nullable=False)
+
+
 class VideoCollection(Base, TimestampMixin):
     __tablename__ = "video_collections"
 

@@ -57,6 +57,7 @@ from yolo_factory.api.schemas import (
     RecycleMutationRequest,
     RecyclePurgeRequest,
     RejectedPurgeRequest,
+    TaskClassExampleResponse,
     SamPreviewRequest,
     DuplicateGroupSummary,
     SelectionUpdateRequest,
@@ -110,7 +111,7 @@ from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.operations.lifecycle import ApplicationLifecycle, PeriodicAction, lifespan_for
 from yolo_factory.operations.health import OperationalHealthCollector
 from yolo_factory.operations.database_backup import DatabaseBackup, DatabaseBackupService
-from yolo_factory.registry.models import AnnotationExport, AnnotationImageRecord, AnnotationShapeRecord, DatasetRelease, EvaluationRunRecord, InferenceRunRecord, ModelVersionRecord, Task, TrainingRunRecord, VideoCollection, VideoAsset, FrameBatch, FrameAsset
+from yolo_factory.registry.models import AnnotationExport, AnnotationImageRecord, AnnotationShapeRecord, DatasetRelease, EvaluationRunRecord, InferenceRunRecord, ModelVersionRecord, Task, TaskClassExample, TrainingRunRecord, VideoCollection, VideoAsset, FrameBatch, FrameAsset
 from yolo_factory.training.executor import ActiveTrainingRunError, LocalTrainingExecutor
 from yolo_factory.training.models import TrainingRun, TrainingRunSpec
 from yolo_factory.training.repository import ActiveTrainingRunDeletion, InvalidTrainingTransition, ReferencedTrainingRunDeletion, TrainingRunRepository
@@ -160,6 +161,10 @@ from yolo_factory.frames.deduplication import cached_duplicate_groups
 from yolo_factory.frames.selection import IMAGE_EXTENSIONS, sync_selection
 from yolo_factory.frames.recycle_bin import FrameRecycleBin
 from yolo_factory.storage.objects import LocalObjectStorage
+from yolo_factory.tasks.class_examples import ALLOWED_EXTENSIONS as CLASS_EXAMPLE_EXTENSIONS
+from yolo_factory.tasks.class_examples import MAX_IMAGE_BYTES as CLASS_EXAMPLE_MAX_BYTES
+from yolo_factory.tasks.class_examples import THUMBNAIL_SIZE as CLASS_EXAMPLE_THUMBNAIL_SIZE
+from yolo_factory.tasks.class_examples import TaskClassExamplesService
 from yolo_factory.annotations.package_service import build_roboflow_package
 from yolo_factory.annotations.exporter import export_reviewed_annotations
 from yolo_factory.annotations.geometry import GeometryError
@@ -820,6 +825,28 @@ def _thumbnail_response(
     return FileResponse(cache_path, media_type="image/jpeg")
 
 
+_CLASS_EXAMPLE_MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def _class_example_response(example: TaskClassExample) -> TaskClassExampleResponse:
+    return TaskClassExampleResponse(
+        id=example.id,
+        task_id=example.task_id,
+        class_key=example.class_key,
+        caption=example.caption,
+        shapes=json.loads(example.shapes_json),
+        sort_order=example.sort_order,
+        created_at=example.created_at,
+        thumbnail_url=f"/api/task-class-examples/{example.id}/thumbnail",
+        image_url=f"/api/task-class-examples/{example.id}/image",
+    )
+
+
 def _annotation_response(image) -> AnnotationImageResponse:
     return AnnotationImageResponse(
         frame_id=image.frame_id, task_id=image.task_id, task_type=image.task_type,
@@ -901,6 +928,8 @@ def create_app(
     object_storage = LocalObjectStorage(root)
     recycle_bin = FrameRecycleBin(registry, object_storage, operations_root=root / "recycle-bin" / "operations")
     app.state.recycle_bin = recycle_bin
+    class_examples = TaskClassExamplesService(registry, root)
+    app.state.class_examples = class_examples
     heavy_operation_guard = HeavyOperationGuard(registry)
     app.state.heavy_operation_guard = heavy_operation_guard
     training_repository = TrainingRunRepository(registry)
@@ -1102,6 +1131,24 @@ def create_app(
         if Path(filename).suffix.lower() not in allowed_extensions:
             raise HTTPException(status_code=422, detail=f"unsupported {kind} extension: {filename}")
         return filename
+
+    async def read_class_example_upload(upload: UploadFile) -> tuple[str, bytes]:
+        filename = safe_upload_name(upload, set(CLASS_EXAMPLE_EXTENSIONS), "class example")
+        extension = Path(filename).suffix.lower()
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            while chunk := await upload.read(256 * 1024):
+                total += len(chunk)
+                if total > CLASS_EXAMPLE_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="class example image exceeds 5 MB")
+                chunks.append(chunk)
+        finally:
+            await upload.close()
+        content = b"".join(chunks)
+        if not content:
+            raise HTTPException(status_code=422, detail="class example image must not be empty")
+        return extension, content
 
     def require_path_within(candidate: Path, parent: Path, detail: str) -> Path:
         resolved = candidate.expanduser().resolve()
@@ -1532,6 +1579,113 @@ def create_app(
                 created_at=task.created_at,
             )
 
+    @app.get("/api/tasks/{task_id}/class-examples", response_model=list[TaskClassExampleResponse])
+    def list_class_examples(task_id: str) -> list[TaskClassExampleResponse]:
+        try:
+            examples = class_examples.list(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task not found") from exc
+        return [_class_example_response(example) for example in examples]
+
+    @app.post(
+        "/api/tasks/{task_id}/class-examples",
+        response_model=TaskClassExampleResponse,
+        status_code=201,
+        dependencies=[Depends(require_operator)],
+    )
+    async def create_class_example(
+        task_id: str,
+        file: UploadFile = File(...),
+        class_key: str = Form(...),
+        shapes_json: str = Form(...),
+        caption: str | None = Form(None),
+    ) -> TaskClassExampleResponse:
+        extension, content = await read_class_example_upload(file)
+        try:
+            example = class_examples.create(
+                task_id,
+                class_key=class_key,
+                caption=caption,
+                shapes_json=shapes_json,
+                extension=extension,
+                content=content,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _class_example_response(example)
+
+    @app.patch(
+        "/api/tasks/{task_id}/class-examples/{example_id}",
+        response_model=TaskClassExampleResponse,
+        dependencies=[Depends(require_operator)],
+    )
+    async def update_class_example(
+        task_id: str,
+        example_id: str,
+        shapes_json: str | None = Form(None),
+        caption: str | None = Form(None),
+        sort_order: int | None = Form(None),
+        file: UploadFile | None = File(None),
+    ) -> TaskClassExampleResponse:
+        extension: str | None = None
+        content: bytes | None = None
+        if file is not None:
+            extension, content = await read_class_example_upload(file)
+        try:
+            example = class_examples.update(
+                task_id,
+                example_id,
+                caption=caption,
+                shapes_json=shapes_json,
+                sort_order=sort_order,
+                extension=extension,
+                content=content,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="class example not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _class_example_response(example)
+
+    @app.delete(
+        "/api/tasks/{task_id}/class-examples/{example_id}",
+        status_code=204,
+        dependencies=[Depends(require_operator)],
+    )
+    def delete_class_example(task_id: str, example_id: str) -> Response:
+        try:
+            class_examples.delete(task_id, example_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="class example not found") from exc
+        return Response(status_code=204)
+
+    @app.get("/api/task-class-examples/{example_id}/image")
+    def class_example_image(example_id: str) -> FileResponse:
+        try:
+            example = class_examples.get(example_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="class example not found") from exc
+        path = class_examples.media_path(example, "image")
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="class example image not found")
+        return FileResponse(path, media_type=_CLASS_EXAMPLE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+
+    @app.get("/api/task-class-examples/{example_id}/thumbnail")
+    def class_example_thumbnail(example_id: str) -> FileResponse:
+        try:
+            example = class_examples.get(example_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="class example not found") from exc
+        thumb = class_examples.media_path(example, "thumbnail")
+        if thumb.is_file():
+            return FileResponse(thumb, media_type="image/jpeg")
+        source = class_examples.media_path(example, "image")
+        if not source.is_file():
+            raise HTTPException(status_code=404, detail="class example image not found")
+        return _thumbnail_response(root, source, example.id, cache_group="task-class-examples", size=CLASS_EXAMPLE_THUMBNAIL_SIZE)
+
     @app.delete("/api/tasks/{task_id}", status_code=204, dependencies=[Depends(require_operator)])
     def delete_task(task_id: str, delete_artifacts: bool = False, cascade: bool = False) -> Response:
         artifact_paths: list[Path] = []
@@ -1592,6 +1746,9 @@ def create_app(
                     session.execute(delete(VideoAsset).where(VideoAsset.collection_id.in_(collection_ids)))
                     session.execute(delete(VideoCollection).where(VideoCollection.id.in_(collection_ids)))
 
+            # Class examples are task metadata, not downstream data: removing
+            # them must never block a safe delete, so always clean them up.
+            artifact_paths.extend(class_examples.remove_for_task(session, task_id))
             session.delete(task)
 
         validate_artifact_paths(artifact_paths)

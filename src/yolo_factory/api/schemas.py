@@ -356,6 +356,18 @@ class RejectedPurgeRequest(BaseModel):
     request_id: str | None = Field(default=None, min_length=8, max_length=128)
 
 
+class TaskClassExampleResponse(BaseModel):
+    id: str
+    task_id: str
+    class_key: str
+    caption: str | None = None
+    shapes: List[Dict[str, Any]]
+    sort_order: int
+    created_at: datetime
+    thumbnail_url: str
+    image_url: str
+
+
 class DuplicateGroupSummary(BaseModel):
     canonical: str
     duplicates: List[str]
