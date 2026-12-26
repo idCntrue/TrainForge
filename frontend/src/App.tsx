@@ -69,6 +69,7 @@ import { formatRecycleBytes, formatRecycleExpiry, recyclePurgeConfirmation, recy
 import { formatReleaseSplit } from './pages/datasets/releaseSplit'
 import { formatDatasetReleaseLabel } from './pages/datasets/datasetReleasePresentation'
 import DatasetTreeTable from './pages/datasets/DatasetTreeTable'
+import { ReleaseCoverage } from './pages/datasets/ClassCoverage'
 import { taskDisplayName, taskOptionLabel, taskQualifiedName } from './taskPresentation'
 import { IMAGE_UPLOAD_GUIDANCE, uploadLimitError } from './uploadPolicy'
 import { parseReviewUrlState, reviewUrlSearch } from './pages/review/reviewUrlState'
@@ -1864,6 +1865,7 @@ function DatasetWorkspace({ data, tasks, refreshDashboard, onNavigate }: { data:
       </Form>
     </Modal>
     <Modal title={browseRelease ? `${formatDatasetReleaseLabel(browseRelease)} · ${releaseImages.length} 张图片` : '数据集图片'} open={Boolean(browseRelease)} footer={null} width="min(1100px, 92vw)" onCancel={() => { setBrowseRelease(undefined); setReleaseImages([]) }}>
+      {browseRelease && <ReleaseCoverage releaseId={browseRelease.id} />}
       {browsing ? <Spin /> : releaseImages.length === 0 ? <Empty description="该版本未发现图片" /> : <div className="dataset-image-grid">{releaseImages.map((image) => <a key={image.path} href={api.getDatasetReleaseImageUrl(browseRelease!.id, image.path)} target="_blank" rel="noreferrer"><img src={api.getDatasetReleaseImageUrl(browseRelease!.id, image.path)} alt={image.name} loading="lazy" /><span>{image.name}</span><small>{formatBytes(image.size_bytes)}</small></a>)}</div>}
     </Modal>
     <ReleaseCompareModal target={compareTarget} releases={data} onClose={() => setCompareTarget(undefined)} />

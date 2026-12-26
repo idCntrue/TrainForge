@@ -4,7 +4,7 @@ import { metricText } from './trainingDetails'
 import { qualityPresentation } from './trainingQualityPresentation'
 import { ClassMetricsTable } from './ClassMetricsTable'
 
-export function TrainingQualitySummary({ report, metrics }: { report: TrainingQualityReport; metrics: TestMetricsReport | null }) {
+export function TrainingQualitySummary({ report, metrics, testCounts }: { report: TrainingQualityReport; metrics: TestMetricsReport | null; testCounts?: Record<string, Record<string, number>> }) {
   const view = qualityPresentation(report)
   const overall = metrics?.overall ?? {}
   return <section className="training-quality-summary">
@@ -19,6 +19,6 @@ export function TrainingQualitySummary({ report, metrics }: { report: TrainingQu
       <Statistic title="宽松综合精度 mAP50" value={metricText(overall.map50)} />
       <Statistic title="严格综合精度 mAP50-95" value={metricText(overall.map50_95)} />
     </div>
-    {metrics?.per_class.length ? <ClassMetricsTable rows={metrics.per_class} /> : null}
+    {metrics?.per_class.length ? <ClassMetricsTable rows={metrics.per_class} testCounts={testCounts} /> : null}
   </section>
 }

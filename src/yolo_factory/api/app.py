@@ -128,6 +128,7 @@ from yolo_factory.training.storage_cleanup import cleanup_training_storage
 from yolo_factory.training.recovery import plan_safe_retry, resume_point
 from yolo_factory.training.presets import resolve_training_preset
 from yolo_factory.datasets.quality import analyze_dataset_quality
+from yolo_factory.datasets.class_coverage import class_coverage
 from yolo_factory.datasets.reconciliation import DatasetReconciliationError, register_orphan_release, scan_dataset_releases
 from yolo_factory.datasets.release_diff import DatasetReleaseComparisonError, compare_dataset_releases
 from yolo_factory.models.domain import ModelVersionSpec
@@ -1856,6 +1857,18 @@ def create_app(
             release_path = (root / release.release_path).resolve()
         return analyze_dataset_quality(release_path, class_names=class_names).model_dump()
 
+    @app.get("/api/dataset-releases/{release_id}/class-coverage")
+    def dataset_release_class_coverage(release_id: str) -> dict:
+        with session_scope(registry) as session:
+            release = session.get(DatasetRelease, release_id)
+            if release is None or release.status != "published":
+                raise HTTPException(status_code=404, detail="published dataset release not found")
+            release_path = (root / release.release_path).resolve()
+        try:
+            return {"release_id": release_id, **class_coverage(release_path)}
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            raise HTTPException(status_code=409, detail=f"无法读取数据集覆盖统计：{exc}") from exc
+
     def start_training_run(req: TrainingRunCreateRequest) -> TrainingRunResponse:
         require_compute_idle()
         if req.preset_id != "custom":
@@ -1894,6 +1907,16 @@ def create_app(
                     status_code=409,
                     detail="dataset quality blockers: " + ", ".join(quality_report.blockers),
                 )
+            try:
+                coverage = class_coverage(release_path)
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                raise HTTPException(status_code=409, detail=f"无法读取数据集覆盖统计：{exc}") from exc
+            if not coverage["labels_available"]["train"]:
+                raise HTTPException(status_code=409, detail="训练集图片或标签缺失，无法确认类别覆盖，请检查数据集。")
+            train_counts = {item["class_name"]: item["splits"]["train"]["instance_count"] for item in coverage["classes"]}
+            missing_classes = [name for name in selected_classes if train_counts.get(name, 0) == 0]
+            if missing_classes:
+                raise HTTPException(status_code=409, detail="训练集没有实例的类别：" + "、".join(missing_classes) + "。请补标注后发布新版本或取消选择这些类别。")
         try:
             resource_policy.validate_request(
                 req.task_type,

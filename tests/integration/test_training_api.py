@@ -1135,3 +1135,30 @@ def test_resume_does_not_reuse_a_retry_child_with_the_same_request_id(tmp_path: 
     assert resumed.json()["id"] != retried.json()["id"]
     assert resumed.json()["execution_mode"] == "resume"
     assert resumed.json()["retry_strategy"] == "resume"
+
+
+def test_class_coverage_and_zero_instance_guard(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    release = storage / "dataset-releases" / "lights" / "dataset-v1.0.0"
+    (release / "data.yaml").write_text("path: .\ntrain: train/images\nval: val/images\nnames: [light, rare]\n", encoding="utf-8")
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.get(Task, "lights").classes_json = json.dumps(["light", "rare"])
+    app = create_app(storage_root=storage, training_engine="simulation")
+    with TestClient(app) as client:
+        assert client.get('/api/dataset-releases/missing/class-coverage').status_code == 404
+        coverage = client.get('/api/dataset-releases/dataset-lights-1.0.0/class-coverage')
+        assert coverage.status_code == 200
+        assert coverage.json()['classes'][1]['splits']['train']['instance_count'] == 0
+        response = client.post('/api/training-runs', json=_request() | {'selected_classes': ['rare']})
+        assert response.status_code == 409
+        assert 'rare' in response.json()['detail']
+        assert '补标注后发布新版本或取消选择' in response.json()['detail']
+        _assert_no_training_side_effects(app, storage)
+        form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
+        form['selected_classes'] = json.dumps(['rare'])
+        form['close_mosaic'] = '0'
+        uploaded = client.post('/api/training-runs/upload', data=form, files={'base_model_file': ('model.pt', b'weights', 'application/octet-stream')})
+        assert uploaded.status_code == 409
+        assert 'rare' in uploaded.json()['detail']
+        _assert_no_training_side_effects(app, storage)

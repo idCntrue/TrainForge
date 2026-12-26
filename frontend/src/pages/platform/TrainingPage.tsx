@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Select, Space, Spin, Tabs, Tooltip } from 'antd'
 import { Bell, BellOff, Box, ChevronRight, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Square } from 'lucide-react'
 
-import { ApiError, api, type TrainingResourceCleanupResult, type TrainingRunCountsApiResponse, type TrainingRunDetailsApiResponse, type TrainingStorageErrorDetail } from '../../api'
+import { ApiError, api, type DatasetClassCoverage, type TrainingResourceCleanupResult, type TrainingRunCountsApiResponse, type TrainingRunDetailsApiResponse, type TrainingStorageErrorDetail } from '../../api'
+import { ClassCoverage } from '../datasets/ClassCoverage'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { StatusTag } from '../../components/platform/StatusTag'
 import { TaskTag } from '../../components/platform/TaskTag'
@@ -115,6 +116,14 @@ export default function TrainingPage() {
   const activeDevice = Form.useWatch('device', { form, preserve: true }) ?? 'cpu'
   const activePreset = Form.useWatch('presetId', { form, preserve: true }) ?? 'cpu-balanced'
   const selectedReleaseId = Form.useWatch('datasetReleaseId', { form, preserve: true })
+  const [coverage, setCoverage] = useState<DatasetClassCoverage>()
+  const [coverageError, setCoverageError] = useState('')
+  useEffect(() => {
+    let active = true
+    setCoverage(undefined); setCoverageError('')
+    if (selectedReleaseId) void api.datasetClassCoverage(selectedReleaseId).then((value) => { if (active) setCoverage(value) }).catch((error) => { if (active) setCoverageError(error instanceof Error ? error.message : '覆盖统计加载失败') })
+    return () => { active = false }
+  }, [selectedReleaseId])
   const selectedDatasetTaskId = releases.find((release) => release.id === selectedReleaseId)?.task_id
   const creationTasks = selectedDatasetTaskId ? tasks.filter((item) => item.id === selectedDatasetTaskId) : tasks
   const datasetOptions = releases.map((release) => ({ value: release.id, label: formatDatasetReleaseLabel(release) }))
@@ -225,6 +234,9 @@ export default function TrainingPage() {
 
   const createRun = async (values: CreateTrainingRunInput) => {
     try {
+      if (!coverage || coverage.release_id !== values.datasetReleaseId) return message.error(coverageError || '数据集覆盖统计尚未加载')
+      const missing = (values.selectedClasses ?? []).filter((name) => !coverage.classes.find((item) => item.class_name === name)?.splits.train.instance_count)
+      if (missing.length) return message.error(`类别 ${missing.join('、')} 训练集无实例，请补标注后发布新版本或取消选择这些类别`)
       if (useCustomWeight && !customWeightFile) return message.warning('请选择一个 .pt 权重文件')
       const created = useCustomWeight && customWeightFile
         ? mapTrainingRun(await api.createTrainingRunWithWeight({
@@ -593,6 +605,7 @@ export default function TrainingPage() {
       releases={datasetOptions.map((item) => ({ id: item.value, label: item.label }))}
       tasks={creationTasks}
       selectedClasses={selectedClasses}
+      coverageContent={coverage ? <ClassCoverage coverage={coverage} selected={selectedClasses} /> : selectedReleaseId ? <Alert type={coverageError ? 'error' : 'info'} message={coverageError || '正在加载类别覆盖统计'} /> : null}
       activeTask={activeTask}
       activeDevice={activeDevice}
       activePreset={activePreset}

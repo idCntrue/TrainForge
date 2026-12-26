@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Alert, AutoComplete, Button, Collapse, Drawer, Form, Input, InputNumber, Progress, Segmented, Select, Space, Steps, Tag, Upload as AntUpload } from 'antd'
 import type { FormInstance } from 'antd'
 import { Upload } from 'lucide-react'
@@ -22,6 +22,7 @@ interface ContentProps {
   releases: WizardRelease[]
   tasks: WizardTask[]
   selectedClasses: string[]
+  coverageContent?: ReactNode
   activeTask: TaskType
   activeDevice: string
   activePreset: PresetId
@@ -144,6 +145,7 @@ export function TrainingCreationWizardContent(props: ContentProps) {
         <Form.Item name="selectedClasses" rules={[{ required: true, message: '至少选择一个已标注的类别' }]}>
           <Select mode="multiple" placeholder={classOptions.length ? '选择要训练的类别' : '先选择数据集版本'} options={classOptions} maxTagCount="responsive" />
         </Form.Item>
+        {props.coverageContent}
         {classOptions.length > 0 && <div className="training-class-select-actions">
           <span>已选 {props.selectedClasses.length} / {classOptions.length} 个类别</span>
           <Button type="link" size="small" onClick={() => props.form.setFieldValue('selectedClasses', classOptions.map((item) => item.value))}>全选</Button>

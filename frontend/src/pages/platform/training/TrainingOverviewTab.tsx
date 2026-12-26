@@ -78,7 +78,7 @@ export function TrainingOverviewTab({ run, details, recoveryPending = false, onR
         {details.recovery_options?.can_evaluate_best && <Button loading={recoveryPending} onClick={onEvaluateBest}>评估最佳权重</Button>}
       </Space>
     </section>}
-    {run.status === 'completed' && details.quality_report && <TrainingQualitySummary report={details.quality_report} metrics={details.test_metrics} />}
+    {run.status === 'completed' && details.quality_report && <TrainingQualitySummary report={details.quality_report} metrics={details.test_metrics} testCounts={details.dataset_quality?.class_instances} />}
     {details.dataset_quality && <TrainingEvidencePanel report={details.dataset_quality} />}
 
     {active && <section className="training-run-strip" aria-label="训练运行状态">

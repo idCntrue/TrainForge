@@ -1650,6 +1650,13 @@ function uploadWithProgress<T>(path: string, form: FormData, onProgress?: (perce
   })
 }
 
+export interface DatasetClassCoverage {
+  release_id: string
+  split_available: Record<string, boolean>
+  labels_available?: Record<string, boolean>
+  classes: Array<{ class_id: number; class_name: string; splits: Record<string, { instance_count: number; image_count: number; source_group_count: number | null; zero_instances: boolean }> }>
+}
+
 export const api = {
   dashboard: () => getJson<DashboardSummary>('/dashboard'),
   workspaceOverview: () => getJson<WorkspaceOverview>('/workspace-overview'),
@@ -1718,6 +1725,7 @@ export const api = {
     getJson<VideoCollectionContents>(`/video-collections/${encodeURIComponent(id)}/contents?asset_page=${page}&asset_page_size=${pageSize}`),
   getFrameThumbnailUrl: (frameId: string) => `${API_BASE_URL}/frame-assets/${encodeURIComponent(frameId)}/thumbnail`,
   releases: () => getJson<DatasetReleaseSummary[]>('/dataset-releases'),
+  datasetClassCoverage: (id: string) => getJson<DatasetClassCoverage>(`/dataset-releases/${encodeURIComponent(id)}/class-coverage`),
   compareDatasetReleases: (baseId: string, targetId: string) => getJson<DatasetReleaseComparison>(
     `/dataset-releases/compare?base_id=${encodeURIComponent(baseId)}&target_id=${encodeURIComponent(targetId)}`,
   ),
