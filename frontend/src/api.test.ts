@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, api } from './api'
+import { ApiError, ImageImportBatchError, api, imageImportFailures } from './api'
 
 describe('cascade delete requests', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -340,6 +340,31 @@ describe('frame recycle requests', () => {
     expect(maxActiveRequests).toBe(1)
     expect(result.imported_count).toBe(501)
     expect(onProgress).toHaveBeenLastCalledWith(501, 501)
+  })
+
+  it('continues after a fully rejected batch and retains per-file failures', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 422, clone: () => ({ json: async () => ({}) }), text: async () => JSON.stringify({ detail: { code: 'image_validation_failed', message: '所有图片校验失败', failures: [{ filename: 'bad.jpg', reason: '图片损坏' }] } }) })
+      .mockResolvedValueOnce({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ batch_id: 'batch-1', imported_count: 1, frames: [], failures: [{ filename: 'bad2.jpg', reason: '文件为空' }] }) })
+    vi.stubGlobal('fetch', fetchMock)
+    const files = Array.from({ length: 51 }, (_, index) => new File(['image'], `image-${index}.jpg`))
+    const result = await api.appendBatchImages('batch-1', files)
+    expect(result.imported_count).toBe(1)
+    expect(result.failures).toEqual([{ filename: 'bad.jpg', reason: '图片损坏' }, { filename: 'bad2.jpg', reason: '文件为空' }])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('exposes all-invalid upload details and keeps prior failures after an interruption', async () => {
+    const detail = { code: 'image_validation_failed', message: '所有图片校验失败', failures: [{ filename: 'bad.jpg', reason: '文件为空' }] }
+    const rejected = () => ({ ok: false, status: 422, text: async () => JSON.stringify({ detail }) })
+    const fetchMock = vi.fn().mockResolvedValueOnce(rejected()).mockResolvedValueOnce(rejected()).mockRejectedValueOnce(new Error('offline'))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(api.uploadImages('task', 'batch', [new File([], 'bad.jpg')])).rejects.toMatchObject({ status: 422, detail })
+    expect(imageImportFailures(new ApiError(detail.message, 422, detail))).toEqual(detail.failures)
+    const files = Array.from({ length: 51 }, (_, index) => new File(['image'], `image-${index}.jpg`))
+    const error = await api.appendBatchImages('batch', files).catch((reason) => reason)
+    expect(error).toBeInstanceOf(ImageImportBatchError)
+    expect(error.failures).toEqual(detail.failures)
   })
 
   it('serializes cross-page trash filters and exclusions', async () => {

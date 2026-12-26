@@ -21,7 +21,8 @@ import type { ColumnsType } from 'antd/es/table'
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ClipboardCheck, Play, RefreshCw, ShieldAlert } from 'lucide-react'
 
-import { api } from '../../api'
+import { api, imageImportFailures } from '../../api'
+import { showImageImportFailures } from '../../components/ImageImportFailures'
 import type {
   CreateEvaluationRunApiRequest,
   EvaluationErrorImage,
@@ -418,9 +419,12 @@ function FalseAlarmTab() {
     try {
       const response = await api.createNegativeSamples(run.id, { task_id: taskId, frame_indices: selectedFrames })
       message.success(`已加入 ${response.imported_count} 帧到标注批次 ${response.batch_id}${response.annotation_synced ? '' : '（标注同步稍后自动进行）'}`)
+      if (response.failures?.length) showImageImportFailures(response.failures, response.imported_count)
       setSelectedFrames([])
     } catch (error) {
-      message.error(error instanceof Error ? error.message : '加入负样本失败')
+      const failures = imageImportFailures(error)
+      if (failures) showImageImportFailures(failures, 0)
+      else message.error(error instanceof Error ? error.message : '加入负样本失败')
     }
   }
 

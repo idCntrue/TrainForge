@@ -71,13 +71,15 @@ import { formatDatasetReleaseLabel } from './pages/datasets/datasetReleasePresen
 import DatasetTreeTable from './pages/datasets/DatasetTreeTable'
 import { ReleaseCoverage } from './pages/datasets/ClassCoverage'
 import { taskDisplayName, taskOptionLabel, taskQualifiedName } from './taskPresentation'
-import { IMAGE_UPLOAD_GUIDANCE, uploadLimitError } from './uploadPolicy'
+import { IMAGE_UPLOAD_GUIDANCE, partitionImageUploads, uploadLimitError } from './uploadPolicy'
 import { parseReviewUrlState, reviewUrlSearch } from './pages/review/reviewUrlState'
 import { reviewStatusLabel } from './pages/review/reviewStatusPresentation'
 import { annotationHandoffSearch, createReviewSaveLock, resolveReviewTaskId, reviewHandoffSearch, saveAndHandoff, type WorkflowNavigate, type WorkflowNavigationOptions } from './workflowHandoff'
 import { createRequestId } from './requestId'
 import ChangePasswordModal from './components/ChangePasswordModal'
 import FeedbackBoard from './pages/feedback/FeedbackBoard'
+import { showImageImportFailures, showImageSelectionFailures } from './components/ImageImportFailures'
+import { ImageImportBatchError, imageImportFailures } from './api'
 import { SideDock } from './components/SideDock'
 import { MobileBottomNavigation } from './components/mobile/MobileBottomNavigation'
 import { MobileRecordCard } from './components/mobile/MobileRecordCard'
@@ -991,6 +993,10 @@ function ReviewWorkspace(props: {
         setAppendProgress(Math.round(completed / total * 100))
         setAppendFiles(filesToUpload.slice(completed))
       })
+      if (result.imported_count === 0) {
+        showImageImportFailures(result.failures, 0)
+        return
+      }
       setAppendVisible(false)
       setAppendFiles([])
       setAppendProgress(0)
@@ -1000,14 +1006,22 @@ function ReviewWorkspace(props: {
       setSearchInput('')
       void loadDuplicates(selectedBatchId)
       void refreshRejectedSummary(selectedBatchId)
+      if (result.failures.length) showImageImportFailures(result.failures, result.imported_count)
       await loadFramePage(selectedBatchId, 1, pageSize, 'candidate', '')
       props.refreshDashboard()
       message.success(`已追加 ${result.imported_count} 张图片，已切换到待筛选`)
     } catch (error) {
       const detail = error instanceof Error ? error.message : '追加图片失败'
       message.error(completedFiles > 0
-        ? `已追加 ${completedFiles} 张，剩余 ${filesToUpload.length - completedFiles} 张仍保留在列表中：${detail}`
+        ? `已处理 ${completedFiles} 张，剩余 ${filesToUpload.length - completedFiles} 张仍保留在列表中：${detail}`
         : detail)
+      if (error instanceof ImageImportBatchError) {
+        if (error.failures.length) showImageImportFailures(error.failures, error.importedCount)
+        if (error.importedCount) {
+          void loadFramePage(selectedBatchId, 1, pageSize, 'candidate', '')
+          props.refreshDashboard()
+        }
+      }
     } finally {
       setAppendUploading(false)
     }
@@ -1589,7 +1603,9 @@ function ReviewWorkspace(props: {
           fileList={[]}
           beforeUpload={(file, incomingFiles) => {
             if (file.uid === incomingFiles[0]?.uid) {
-              const combined = [...appendFiles, ...(incomingFiles as File[])]
+              const { accepted, failures } = partitionImageUploads(incomingFiles as File[])
+              if (failures.length) showImageSelectionFailures(failures)
+              const combined = [...appendFiles, ...accepted]
               const error = uploadLimitError(combined, 'image')
               if (error) message.error(error)
               else {
@@ -1800,11 +1816,12 @@ function DatasetWorkspace({ data, tasks, refreshDashboard, onNavigate }: { data:
       setUploadOpen(false); setUploadFiles([]); uploadForm.resetFields(); refreshDashboard()
       Modal.success({
         title: '已上传 ' + result.imported_count + ' 张图片',
-        content: '新建批次的图片已默认保留。请检查筛选结果，再点击“保存并进入原生标注”；不会直接加入已发布的数据集。',
+        content: <div><p>新建批次的图片已默认保留。请检查筛选结果，再点击“保存并进入原生标注”；不会直接加入已发布的数据集。</p>{result.failures?.length > 0 && <p>另有 {result.failures.length} 张未导入，请查看失败详情。</p>}</div>,
         okText: '前往数据筛选',
         onOk: () => onNavigate('review', { search: reviewHandoffSearch(result.batch_id) }),
       })
-    } catch (error) { message.error(error instanceof Error ? error.message : '图片上传失败') } finally { setUploading(false) }
+      if (result.failures?.length) showImageImportFailures(result.failures, result.imported_count)
+    } catch (error) { const failures = imageImportFailures(error); if (failures) showImageImportFailures(failures, 0); else message.error(error instanceof Error ? error.message : '图片上传失败') } finally { setUploading(false) }
   }
 
   const scanReleases = async (open = true) => {
@@ -1861,7 +1878,7 @@ function DatasetWorkspace({ data, tasks, refreshDashboard, onNavigate }: { data:
       <Form form={uploadForm} layout="vertical" initialValues={{ batch_id: `images-${dayjs().format('YYYYMMDD-HHmm')}` }}>
         <Form.Item name="task_id" label="业务任务" rules={[{ required: true }]}><Select options={tasks.map((task) => ({ value: task.id, label: taskQualifiedName(task) }))} /></Form.Item>
         <Form.Item name="batch_id" label="图片批次 ID" rules={[{ required: true }]}><Input /></Form.Item>
-        <AntUpload.Dragger multiple accept=".jpg,.jpeg,.png,.bmp,.webp" beforeUpload={() => false} fileList={uploadFiles.map((file, index) => ({ uid: `${index}-${file.name}`, name: file.name, status: 'done', originFileObj: file } as any))} onChange={({ fileList }) => { const files = fileList.map((item) => item.originFileObj).filter(Boolean) as File[]; const error = uploadLimitError(files, 'image'); if (error) message.error(error); else setUploadFiles(files) }} onRemove={(file) => { setUploadFiles((items) => items.filter((item) => item.name !== file.name)); return true }}><p className="ant-upload-drag-icon"><Images size={38} /></p><p>拖入图片或点击选择</p><p className="ant-upload-hint">{IMAGE_UPLOAD_GUIDANCE}</p></AntUpload.Dragger>
+        <AntUpload.Dragger multiple accept=".jpg,.jpeg,.png,.bmp,.webp" beforeUpload={() => false} fileList={uploadFiles.map((file, index) => ({ uid: `${index}-${file.name}`, name: file.name, status: 'done', originFileObj: file } as any))} onChange={({ fileList }) => { const files = fileList.map((item) => item.originFileObj).filter(Boolean) as File[]; const { accepted, failures } = partitionImageUploads(files); if (failures.length) showImageSelectionFailures(failures); const error = uploadLimitError(accepted, 'image'); if (error) message.error(error); else setUploadFiles(accepted) }} onRemove={(file) => { setUploadFiles((items) => items.filter((item) => item.name !== file.name)); return true }}><p className="ant-upload-drag-icon"><Images size={38} /></p><p>拖入图片或点击选择</p><p className="ant-upload-hint">{IMAGE_UPLOAD_GUIDANCE}</p></AntUpload.Dragger>
       </Form>
     </Modal>
     <Modal title={browseRelease ? `${formatDatasetReleaseLabel(browseRelease)} · ${releaseImages.length} 张图片` : '数据集图片'} open={Boolean(browseRelease)} footer={null} width="min(1100px, 92vw)" onCancel={() => { setBrowseRelease(undefined); setReleaseImages([]) }}>

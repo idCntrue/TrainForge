@@ -35,12 +35,13 @@ import {
 } from 'lucide-react'
 import dayjs from 'dayjs'
 
-import { api } from '../../api'
+import { api, imageImportFailures } from '../../api'
+import { showImageImportFailures, showImageSelectionFailures } from '../../components/ImageImportFailures'
 import type { TaskSummary, VideoCollectionContents, VideoCollectionOverview, VideoCollectionSort, VideoCollectionStage } from '../../api'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
 import { taskDisplayName, taskQualifiedName } from '../../taskPresentation'
-import { uploadLimitError, IMAGE_UPLOAD_GUIDANCE } from '../../uploadPolicy'
+import { uploadLimitError, partitionImageUploads, IMAGE_UPLOAD_GUIDANCE } from '../../uploadPolicy'
 import { annotationHandoffSearch, reviewHandoffSearch } from '../../workflowHandoff'
 import type { WorkflowNavigate } from '../../workflowHandoff'
 import {
@@ -289,6 +290,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
         setUploadOpen(false)
         setUploadFiles([])
         message.success(`已导入 ${result.imported_count} 张图片，可以直接去标注`)
+        if (result.failures?.length) showImageImportFailures(result.failures, result.imported_count)
       } else {
         const willExtract = values.autoExtract !== false
         if (willExtract) {
@@ -318,7 +320,9 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
       }
       await reloadAll()
     } catch (e) {
-      message.error(e instanceof Error ? e.message : '上传失败')
+      const failures = imageImportFailures(e)
+      if (failures) showImageImportFailures(failures, 0)
+      else message.error(e instanceof Error ? e.message : '上传失败')
     } finally {
       setUploading(false)
       setUploadProgress(0)
@@ -721,9 +725,11 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
               fileList={uploadFiles.map((file, index) => ({ uid: `${index}-${file.name}-${file.size}`, name: file.name, size: file.size, status: 'done', originFileObj: file } as never))}
               onChange={({ fileList: next }) => {
                 const files = next.map((item) => item.originFileObj).filter(Boolean) as File[]
-                const limit = uploadLimitError(files, uploadMode)
+                const partition = uploadMode === 'image' ? partitionImageUploads(files) : { accepted: files, failures: [] }
+                if (partition.failures.length) showImageSelectionFailures(partition.failures)
+                const limit = uploadLimitError(partition.accepted, uploadMode)
                 if (limit) message.error(limit)
-                else setUploadFiles(files)
+                else setUploadFiles(partition.accepted)
               }}
               onRemove={(file) => {
                 setUploadFiles((items) => items.filter((item) => item.name !== file.name))

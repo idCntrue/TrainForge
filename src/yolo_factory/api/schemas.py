@@ -761,6 +761,7 @@ class NegativeSampleResponse(BaseModel):
     imported_count: int
     frame_ids: list[str]
     annotation_synced: bool
+    failures: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ThresholdRecommendationResponse(BaseModel):

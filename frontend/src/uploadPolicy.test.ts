@@ -6,9 +6,16 @@ import {
   IMAGE_UPLOAD_LIMIT_BYTES,
   splitImageUploadBatches,
   uploadLimitError,
+  partitionImageUploads,
 } from './uploadPolicy'
 
 describe('upload preflight policy', () => {
+  it('keeps valid files when other selected images are empty or oversized', () => {
+    const files = [{ name: 'good.jpg', size: 32 }, { name: 'empty.png', size: 0 }, { name: 'large.jpg', size: IMAGE_UPLOAD_LIMIT_BYTES + 1 }]
+    const result = partitionImageUploads(files)
+    expect(result.accepted).toEqual([files[0]])
+    expect(result.failures).toEqual([{ filename: 'empty.png', reason: '文件为空' }, { filename: 'large.jpg', reason: '文件超过 50 MB 上限' }])
+  })
   it('matches the backend single-image limit', () => {
     expect(IMAGE_UPLOAD_LIMIT_BYTES).toBe(50 * 1024 * 1024)
     expect(uploadLimitError([{ name: 'large.jpg', size: IMAGE_UPLOAD_LIMIT_BYTES + 1 }], 'image')).toContain('large.jpg')

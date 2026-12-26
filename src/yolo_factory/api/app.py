@@ -165,6 +165,7 @@ from yolo_factory.video.import_service import VIDEO_EXTENSIONS, import_video_col
 from yolo_factory.frames.extractor import extract_interval_frames
 from yolo_factory.frames.video_append import append_videos_to_batch
 from yolo_factory.frames.deduplication import cached_duplicate_groups
+from yolo_factory.frames.image_validation import MAX_IMAGE_BYTES, image_validation_error
 from yolo_factory.frames.selection import IMAGE_EXTENSIONS, sync_selection
 from yolo_factory.frames.recycle_bin import FrameRecycleBin
 from yolo_factory.storage.objects import LocalObjectStorage
@@ -1149,13 +1150,14 @@ def create_app(
             while chunk := await upload.read(256 * 1024):
                 total += len(chunk)
                 if total > CLASS_EXAMPLE_MAX_BYTES:
-                    raise HTTPException(status_code=413, detail="class example image exceeds 5 MB")
+                    raise HTTPException(status_code=413, detail=f"{filename}：示例图片超过 5 MB 上限")
                 chunks.append(chunk)
         finally:
             await upload.close()
         content = b"".join(chunks)
-        if not content:
-            raise HTTPException(status_code=422, detail="class example image must not be empty")
+        reason = image_validation_error(filename, content)
+        if reason:
+            raise HTTPException(status_code=422, detail=f"{filename}：{reason}")
         return extension, content
 
     def require_path_within(candidate: Path, parent: Path, detail: str) -> Path:
@@ -3724,12 +3726,21 @@ def create_app(
         selected_directory = batch_directory / "selected"
         selected_directory.mkdir(parents=True, exist_ok=False)
         imported: list[dict] = []
+        failures: list[dict[str, str]] = []
         assets: list[VideoAsset] = []
         frames: list[FrameAsset] = []
         try:
             for index, frame in enumerate(saved_frames):
-                content = frame["path"].read_bytes()
                 stored_name = f"{index:05d}-frame-{frame['frame_index']:08d}.jpg"
+                try:
+                    with frame["path"].open("rb") as stream:
+                        content = stream.read(MAX_IMAGE_BYTES + 1)
+                    reason = image_validation_error(stored_name, content)
+                except OSError:
+                    reason = "图片文件无法读取"
+                if reason:
+                    failures.append({"filename": frame["path"].name, "reason": reason})
+                    continue
                 stored_path = selected_directory / stored_name
                 stored_path.write_bytes(content)
                 relative_path = stored_path.relative_to(root).as_posix()
@@ -3743,6 +3754,8 @@ def create_app(
                     storage_key=relative_path, size_bytes=len(content),
                 ))
                 imported.append({"id": frame_id, "frame_index": frame["frame_index"], "stored_path": relative_path})
+            if not imported:
+                raise HTTPException(status_code=422, detail={"code": "image_validation_failed", "message": "所有图片校验失败，未导入任何文件", "failures": failures})
             manifest_path = batch_directory / "manifest.json"
             manifest_path.write_text(json.dumps({
                 "task_id": req.task_id,
@@ -3776,6 +3789,7 @@ def create_app(
             imported_count=len(frames),
             frame_ids=[frame.id for frame in frames],
             annotation_synced=annotation_synced,
+            failures=failures,
         )
 
     @app.get("/api/model-versions/{model_id}/threshold-recommendation", response_model=ThresholdRecommendationResponse)
@@ -4323,19 +4337,21 @@ def create_app(
         selected_directory = batch_directory / "selected"
         selected_directory.mkdir(parents=True, exist_ok=False)
         imported: list[dict] = []
+        failures: list[dict[str, str]] = []
         assets: list[VideoAsset] = []
         frames: list[FrameAsset] = []
         try:
             for index, upload in enumerate(files):
                 original_name = Path(upload.filename or f"image-{index}.jpg").name
-                extension = Path(original_name).suffix.lower()
-                if extension not in IMAGE_EXTENSIONS:
-                    raise HTTPException(status_code=422, detail=f"unsupported image format: {original_name}")
-                content = await upload.read()
-                if not content:
-                    raise HTTPException(status_code=422, detail=f"empty image: {original_name}")
-                if len(content) > 50 * 1024 * 1024:
-                    raise HTTPException(status_code=413, detail=f"image exceeds 50 MB: {original_name}")
+                try:
+                    content = await upload.read(MAX_IMAGE_BYTES + 1)
+                except OSError:
+                    failures.append({"filename": original_name, "reason": "图片文件无法读取"})
+                    continue
+                reason = image_validation_error(original_name, content)
+                if reason:
+                    failures.append({"filename": original_name, "reason": reason})
+                    continue
                 stored_name = f"{index:05d}-{uuid.uuid4().hex[:8]}-{original_name}"
                 stored_path = selected_directory / stored_name
                 stored_path.write_bytes(content)
@@ -4347,6 +4363,8 @@ def create_app(
                 frames.append(FrameAsset(id=frame_id, batch_id=batch_id, video_id=video_id, stored_path=relative_path, sha256=sha256, timestamp_ms=0, frame_index=index, status="selected", storage_key=relative_path, size_bytes=len(content)))
                 imported.append({"id": frame_id, "filename": stored_name, "stored_path": relative_path, "status": "selected", "frame_index": index})
 
+            if not imported:
+                raise HTTPException(status_code=422, detail={"code": "image_validation_failed", "message": "所有图片校验失败，未导入任何文件", "failures": failures})
             manifest_path = batch_directory / "manifest.json"
             manifest_path.write_text(json.dumps({"task_id": task_id, "batch_id": batch_id, "source": "image-upload", "frames": imported}, ensure_ascii=False, indent=2), encoding="utf-8")
             with session_scope(registry) as session:
@@ -4359,7 +4377,7 @@ def create_app(
         except Exception:
             shutil.rmtree(batch_directory, ignore_errors=True)
             raise
-        return {"collection_id": collection_id, "batch_id": batch_id, "imported_count": len(imported), "frames": imported}
+        return {"collection_id": collection_id, "batch_id": batch_id, "imported_count": len(imported), "frames": imported, "failures": failures}
 
     @app.post("/api/frame-batches/{batch_id}/images", status_code=201)
     async def append_batch_images(batch_id: str, files: list[UploadFile] = File(...)) -> dict:
@@ -4375,6 +4393,7 @@ def create_app(
             collection_id = collection.id
             manifest_key = batch.manifest_path
         imported: list[dict] = []
+        failures: list[dict[str, str]] = []
         assets: list[VideoAsset] = []
         frames: list[FrameAsset] = []
         next_index = int(max_index if max_index is not None else -1) + 1
@@ -4382,14 +4401,15 @@ def create_app(
         try:
             for upload in files:
                 original_name = Path(upload.filename or "image.jpg").name
-                extension = Path(original_name).suffix.lower()
-                if extension not in IMAGE_EXTENSIONS:
-                    raise HTTPException(status_code=422, detail=f"unsupported image format: {original_name}")
-                content = await upload.read()
-                if not content:
-                    raise HTTPException(status_code=422, detail=f"empty image: {original_name}")
-                if len(content) > 50 * 1024 * 1024:
-                    raise HTTPException(status_code=413, detail=f"image exceeds 50 MB: {original_name}")
+                try:
+                    content = await upload.read(MAX_IMAGE_BYTES + 1)
+                except OSError:
+                    failures.append({"filename": original_name, "reason": "图片文件无法读取"})
+                    continue
+                reason = image_validation_error(original_name, content)
+                if reason:
+                    failures.append({"filename": original_name, "reason": reason})
+                    continue
                 sha256 = hashlib.sha256(content).hexdigest()
                 stored_name = f"{next_index:05d}-{uuid.uuid4().hex[:8]}-{original_name}"
                 storage_key = f"frame-batches/{task_id}/{batch_id}/candidates/{stored_name}"
@@ -4410,6 +4430,9 @@ def create_app(
             for storage_key in stored_keys:
                 object_storage.delete(storage_key)
             raise
+
+        if not imported:
+            raise HTTPException(status_code=422, detail={"code": "image_validation_failed", "message": "所有图片校验失败，未导入任何文件", "failures": failures})
 
         with session_scope(registry) as session:
             manifest_frames = list(session.scalars(
@@ -4453,7 +4476,7 @@ def create_app(
         )
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(serialized_manifest, encoding="utf-8")
-        return {"batch_id": batch_id, "imported_count": len(imported), "frames": imported}
+        return {"batch_id": batch_id, "imported_count": len(imported), "frames": imported, "failures": failures}
 
     def _release_root(release_id: str) -> Path:
         with session_scope(registry) as session:

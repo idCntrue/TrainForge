@@ -315,6 +315,31 @@ def test_false_alarm_run_and_negative_samples_land_in_annotation(tmp_path: Path)
         assert [path.read_bytes() for path in stored_files] == [executor.jpeg]
 
 
+def test_negative_samples_skip_corrupt_alarm_images(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    video = storage / 'imports' / 'inputs' / 'clip.mp4'
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b'video')
+    executor = FakeEvaluation(storage, alarm_images=True)
+    with TestClient(_app(storage, executor)) as client:
+        model_id = _published_model(client)
+        inference_id = client.post('/api/inference-runs', json={
+            'model_version_id': model_id, 'mode': 'video', 'runtime': 'onnx',
+            'sources': [str(video)], 'confidence': 0.25,
+        }).json()['id']
+        run = client.post('/api/evaluations', json={
+            'kind': 'false_alarm', 'inference_run_id': inference_id,
+            'confidence': 0.5, 'consecutive': 3, 'cooldown_seconds': 30,
+        }).json()
+        corrupt = Path(run['result']['alarm_frames'][0]['image_path'])
+        corrupt.write_bytes(b'corrupt')
+        response = client.post(f"/api/evaluations/{run['id']}/negative-samples", json={'task_id': 'lights'})
+        assert response.status_code == 201, response.text
+        assert response.json()['imported_count'] == 1
+        assert response.json()['failures'][0]['filename'] == corrupt.name
+        assert '无法解码' in response.json()['failures'][0]['reason']
+
+
 def test_false_alarm_rejects_non_video_runs(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     source = storage / "imports" / "inputs" / "sample.jpg"

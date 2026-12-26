@@ -20,6 +20,58 @@ def _image_bytes(image_format: str = "JPEG") -> bytes:
     return stream.getvalue()
 
 
+def test_image_import_and_append_report_invalid_files_without_persisting_them(tmp_path: Path, monkeypatch) -> None:
+    storage = tmp_path / "storage"
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(Task(id="inspection", task_type="detect", annotation_format="yolo-detect", classes_json='["defect"]'))
+    original_read = UploadFile.read
+
+    async def sometimes_unreadable(upload, *args, **kwargs):
+        if upload.filename == 'read-fail.jpg':
+            raise OSError('read failed')
+        return await original_read(upload, *args, **kwargs)
+
+    monkeypatch.setattr(UploadFile, 'read', sometimes_unreadable)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        files = [
+            ("files", ("good.jpg", _image_bytes(), "image/jpeg")),
+            ("files", ("good.png", _image_bytes("PNG"), "image/png")),
+            ("files", ("empty.jpg", b"", "image/jpeg")),
+            ("files", ("bad.jpg", b"not an image", "image/jpeg")),
+            ("files", ("truncated.jpg", _image_bytes()[:-20], "image/jpeg")),
+            ("files", ("fake.jpg", _image_bytes("PNG"), "image/jpeg")),
+            ("files", ("unknown.gif", b"x", "image/gif")),
+            ("files", ("read-fail.jpg", _image_bytes(), "image/jpeg")),
+        ]
+        response = client.post('/api/image-imports', data={'task_id': 'inspection', 'batch_id': 'validation'}, files=files)
+        assert response.status_code == 201, response.text
+        assert response.json()['imported_count'] == 2
+        assert {failure['filename'] for failure in response.json()['failures']} == {'empty.jpg', 'bad.jpg', 'truncated.jpg', 'fake.jpg', 'unknown.gif', 'read-fail.jpg'}
+        assert all(failure['reason'] for failure in response.json()['failures'])
+        appended = client.post('/api/frame-batches/validation/images', files=files)
+        assert appended.status_code == 201, appended.text
+        assert appended.json()['imported_count'] == 2
+        assert len(appended.json()['failures']) == 6
+        manifest_path = storage / 'frame-batches' / 'inspection' / 'validation' / 'manifest.json'
+        before = manifest_path.read_bytes()
+        invalid = [('files', ('empty.jpg', b'', 'image/jpeg')), ('files', ('bad.jpg', b'no', 'image/jpeg'))]
+        all_bad_append = client.post('/api/frame-batches/validation/images', files=invalid)
+        assert all_bad_append.status_code == 422
+        assert all_bad_append.json()['detail']['code'] == 'image_validation_failed'
+        assert len(all_bad_append.json()['detail']['failures']) == 2
+        assert manifest_path.read_bytes() == before
+        all_bad_create = client.post('/api/image-imports', data={'task_id': 'inspection', 'batch_id': 'bad-only'}, files=invalid)
+        assert all_bad_create.status_code == 422
+        assert len(all_bad_create.json()['detail']['failures']) == 2
+        assert not (storage / 'frame-batches' / 'inspection' / 'bad-only').exists()
+    with session_scope(registry) as session:
+        assert session.query(FrameAsset).count() == 4
+        assert session.get(FrameBatch, 'bad-only') is None
+    stored = [path for path in (storage / 'frame-batches' / 'inspection' / 'validation').rglob('*') if path.is_file() and path.name != 'manifest.json']
+    assert len(stored) == 4
+
+
 def test_uploads_images_into_annotation_queue_and_browses_release_images(tmp_path: Path) -> None:
     storage = tmp_path / "storage"
     registry = create_registry(storage / "registry" / "factory.db")
@@ -38,7 +90,7 @@ def test_uploads_images_into_annotation_queue_and_browses_release_images(tmp_pat
         uploaded = client.post(
             "/api/image-imports",
             data={"task_id": "lights", "batch_id": "uploaded-images"},
-            files=[("files", ("one.jpg", b"one-image", "image/jpeg")), ("files", ("two.png", b"two-image", "image/png"))],
+            files=[("files", ("one.jpg", _image_bytes(), "image/jpeg")), ("files", ("two.png", _image_bytes("PNG"), "image/png"))],
         )
         images = client.get("/api/dataset-releases/release-1/images")
         content = client.get("/api/dataset-releases/release-1/images/content", params={"path": "images/train/sample.jpg"})
@@ -60,7 +112,7 @@ def test_paginates_frames_and_bulk_updates_all_matching_except_exclusions(tmp_pa
         uploaded = client.post(
             "/api/image-imports",
             data={"task_id": "inspection", "batch_id": "bulk-images"},
-            files=[("files", (f"image-{index}.jpg", f"image-{index}".encode(), "image/jpeg")) for index in range(3)],
+            files=[("files", (f"image-{index}.jpg", _image_bytes(), "image/jpeg")) for index in range(3)],
         ).json()
         first_id = uploaded["frames"][0]["id"]
 
@@ -100,13 +152,13 @@ def test_appends_images_and_manages_seven_day_recycle_bin(tmp_path: Path) -> Non
         created = client.post(
             "/api/image-imports",
             data={"task_id": "inspection", "batch_id": "append-images"},
-            files=[("files", ("one.jpg", b"one", "image/jpeg"))],
+            files=[("files", ("one.jpg", _image_bytes(), "image/jpeg"))],
         )
         appended = client.post(
             "/api/frame-batches/append-images/images",
             files=[
-                ("files", ("duplicate.jpg", b"one", "image/jpeg")),
-                ("files", ("two.jpg", b"two", "image/jpeg")),
+                ("files", ("duplicate.jpg", _image_bytes(), "image/jpeg")),
+                ("files", ("two.jpg", _image_bytes(), "image/jpeg")),
             ],
         )
         manifest = json.loads((storage / "frame-batches/inspection/append-images/manifest.json").read_text(encoding="utf-8"))
@@ -160,7 +212,7 @@ def test_trashes_selection_by_filename_across_pages(tmp_path: Path) -> None:
         uploaded = client.post(
             "/api/image-imports",
             data={"task_id": "inspection", "batch_id": "paged-trash"},
-            files=[("files", (f"image-{index}.jpg", f"image-{index}".encode(), "image/jpeg")) for index in range(3)],
+            files=[("files", (f"image-{index}.jpg", _image_bytes(), "image/jpeg")) for index in range(3)],
         ).json()
 
         # The browser only ever holds the current page, but the selection carries
@@ -195,9 +247,9 @@ def test_selection_save_moves_png_and_webp_frames(tmp_path: Path) -> None:
             "/api/image-imports",
             data={"task_id": "inspection", "batch_id": "mixed-formats"},
             files=[
-                ("files", ("one.png", b"png-image", "image/png")),
-                ("files", ("two.webp", b"webp-image", "image/webp")),
-                ("files", ("three.jpg", b"jpg-image", "image/jpeg")),
+                ("files", ("one.png", _image_bytes("PNG"), "image/png")),
+                ("files", ("two.webp", _image_bytes("WEBP"), "image/webp")),
+                ("files", ("three.jpg", _image_bytes(), "image/jpeg")),
             ],
         ).json()
         names = [frame["filename"] for frame in uploaded["frames"]]
@@ -242,7 +294,7 @@ def test_appends_images_to_video_batch_without_rewriting_video_manifest(tmp_path
     with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
         response = client.post(
             "/api/frame-batches/video-batch/images",
-            files=[("files", ("manual.jpg", b"manual-image", "image/jpeg"))],
+            files=[("files", ("manual.jpg", _image_bytes(), "image/jpeg"))],
         )
 
     assert response.status_code == 201, response.text
@@ -302,9 +354,9 @@ def test_appended_images_are_persisted_before_the_next_file_is_read(tmp_path: Pa
         response = client.post(
             "/api/frame-batches/append-streaming/images",
             files=[
-                ("files", ("one.jpg", b"one", "image/jpeg")),
-                ("files", ("two.jpg", b"two", "image/jpeg")),
-                ("files", ("three.jpg", b"three", "image/jpeg")),
+                ("files", ("one.jpg", _image_bytes(), "image/jpeg")),
+                ("files", ("two.jpg", _image_bytes(), "image/jpeg")),
+                ("files", ("three.jpg", _image_bytes(), "image/jpeg")),
             ],
         )
 

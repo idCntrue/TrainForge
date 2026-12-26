@@ -1246,6 +1246,7 @@ export interface NegativeSampleApiResponse {
   imported_count: number
   frame_ids: string[]
   annotation_synced: boolean
+  failures: ImageImportFailure[]
 }
 
 export interface ImportedModelApiResponse {
@@ -1459,6 +1460,23 @@ export class ApiError extends Error {
   }
 }
 
+export interface ImageImportFailure { filename: string; reason: string }
+
+export class ImageImportBatchError extends Error {
+  constructor(message: string, readonly importedCount: number, readonly failures: ImageImportFailure[]) {
+    super(message)
+    this.name = 'ImageImportBatchError'
+  }
+}
+
+export function imageImportFailures(error: unknown): ImageImportFailure[] | null {
+  if (!(error instanceof ApiError) || !error.detail || typeof error.detail !== 'object') return null
+  const detail = error.detail as { code?: unknown; failures?: unknown }
+  if (detail.code !== 'image_validation_failed' || !Array.isArray(detail.failures)) return null
+  return detail.failures.filter((item): item is ImageImportFailure =>
+    !!item && typeof item.filename === 'string' && typeof item.reason === 'string')
+}
+
 const API_BASE_URL = (import.meta as any).env?.VITE_API_BASE_URL ?? '/api'
 
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -1595,7 +1613,11 @@ async function postForm<T>(path: string, form: FormData): Promise<T> {
   const response = await apiRequest(path, { method: 'POST', body: form })
   if (!response.ok) {
     const errorText = await response.text().catch(() => '')
-    throw new Error(errorText || `API request failed: HTTP ${response.status}`)
+    const parsed = parseErrorResponse(errorText)
+    if (parsed.detail && typeof parsed.detail === 'object' && !Array.isArray(parsed.detail)) {
+      throw new ApiError(parsed.message, response.status, parsed.detail)
+    }
+    throw new Error(parsed.message || `API request failed: HTTP ${response.status}`)
   }
   return response.json() as Promise<T>
 }
@@ -1983,28 +2005,35 @@ export const api = {
     form.append('task_id', taskId)
     form.append('batch_id', batchId)
     files.forEach((file) => form.append('files', file))
-    return postForm<{ collection_id: string; batch_id: string; imported_count: number; frames: FrameAssetSummary[] }>('/image-imports', form)
+    return postForm<{ collection_id: string; batch_id: string; imported_count: number; frames: FrameAssetSummary[]; failures: ImageImportFailure[] }>('/image-imports', form)
   },
   appendBatchImages: async (batchId: string, files: File[], onProgress?: (completedFiles: number, totalFiles: number) => void) => {
     const batches = splitImageUploadBatches(files)
     const frames: FrameAssetSummary[] = []
+    const failures: ImageImportFailure[] = []
     let importedCount = 0
     let completedFiles = 0
 
     for (const batch of batches) {
       const form = new FormData()
       batch.forEach((file) => form.append('files', file))
-      const result = await postForm<{ batch_id: string; imported_count: number; frames?: FrameAssetSummary[] }>(
-        `/frame-batches/${encodeURIComponent(batchId)}/images`,
-        form,
-      )
-      importedCount += result.imported_count
-      frames.push(...(result.frames ?? []))
+      try {
+        const result = await postForm<{ batch_id: string; imported_count: number; frames?: FrameAssetSummary[]; failures?: ImageImportFailure[] }>(
+          `/frame-batches/${encodeURIComponent(batchId)}/images`, form,
+        )
+        importedCount += result.imported_count
+        frames.push(...(result.frames ?? []))
+        failures.push(...(result.failures ?? []))
+      } catch (error) {
+        const rejected = imageImportFailures(error)
+        if (!rejected) throw new ImageImportBatchError(error instanceof Error ? error.message : '上传中断', importedCount, failures)
+        failures.push(...rejected)
+      }
       completedFiles += batch.length
       onProgress?.(completedFiles, files.length)
     }
 
-    return { batch_id: batchId, imported_count: importedCount, frames }
+    return { batch_id: batchId, imported_count: importedCount, frames, failures }
   },
   appendBatchVideos: (batchId: string, files: File[], params: FrameExtractParams, onProgress?: (percent: number) => void) => {
     const form = new FormData()

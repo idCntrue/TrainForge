@@ -6,6 +6,17 @@ export const IMAGE_UPLOAD_GUIDANCE = '支持 JPG、PNG、BMP、WebP；单张不�
 
 type UploadFileLike = { name: string; size: number }
 
+export function partitionImageUploads<T extends UploadFileLike>(files: T[]) {
+  const accepted: T[] = []
+  const failures: Array<{ filename: string; reason: string }> = []
+  for (const file of files) {
+    const reason = file.size === 0 ? '文件为空' : file.size > IMAGE_UPLOAD_LIMIT_BYTES ? '文件超过 50 MB 上限' : null
+    if (reason) failures.push({ filename: file.name, reason })
+    else accepted.push(file)
+  }
+  return { accepted, failures }
+}
+
 export function uploadLimitError(files: UploadFileLike[], kind: 'image' | 'video' | 'archive'): string | null {
   if (kind === 'image') {
     const oversized = files.find((file) => file.size > IMAGE_UPLOAD_LIMIT_BYTES)
