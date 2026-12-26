@@ -142,7 +142,9 @@ export default function TrainingPage() {
     setMapping(undefined); setMappingError(''); setMappingConfirmed(false); setCheckedMappingKey(''); checkedWeightFile.current = null
     if (selectedReleaseId && ((weightMode === 'history' && selectedCandidate) || (weightMode === 'upload' && customWeightFile))) {
       const key = weightMappingKey(selectedReleaseId, JSON.parse(classesKey), JSON.parse(aliasesKey), weightMode, weightRef, customWeightFile)
-      void api.checkTrainingWeightMapping({ dataset_release_id: selectedReleaseId, selected_classes: JSON.parse(classesKey), class_aliases: JSON.parse(aliasesKey), base_weight_source: weightMode === 'upload' ? 'upload' : selectedCandidate!.source, base_weight_ref: selectedCandidate?.id }).then((value) => { if (active) { setMapping(value); setCheckedMappingKey(key); checkedWeightFile.current = customWeightFile } }).catch((error) => { if (active) setMappingError(error instanceof Error ? error.message : '类别映射检查失败') })
+      const input = { dataset_release_id: selectedReleaseId, selected_classes: JSON.parse(classesKey), class_aliases: JSON.parse(aliasesKey) }
+      const request = weightMode === 'upload' ? api.checkTrainingWeightMappingUpload(input, customWeightFile!) : api.checkTrainingWeightMapping({ ...input, base_weight_source: selectedCandidate!.source, base_weight_ref: selectedCandidate!.id })
+      void request.then((value) => { if (active) { setMapping(value); setCheckedMappingKey(key); checkedWeightFile.current = customWeightFile } }).catch((error) => { if (active) setMappingError(error instanceof Error ? error.message : '类别映射检查失败') })
     }
     return () => { active = false }
   }, [selectedReleaseId, weightMode, weightRef, candidates, customWeightFile, classesKey, aliasesKey])

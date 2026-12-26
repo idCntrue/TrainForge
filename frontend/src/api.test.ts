@@ -676,3 +676,19 @@ describe('training weight candidate requests', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(input)
   })
 })
+
+
+describe('uploaded weight inspection request', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('sends the actual file and selected classes to the multipart check endpoint', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ status: 'compatible' }) })
+    vi.stubGlobal('fetch', fetchMock)
+    const file = new File(['checkpoint'], 'weight.pt')
+    await api.checkTrainingWeightMappingUpload({ dataset_release_id: 'r', selected_classes: ['a'], class_aliases: { a: 'A' } }, file)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/training-weight-mapping/check-upload')
+    const form = fetchMock.mock.calls[0][1].body as FormData
+    expect(form.get('file')).toBe(file)
+    expect(JSON.parse(String(form.get('selected_classes')))).toEqual(['a'])
+    expect(JSON.parse(String(form.get('class_aliases')))).toEqual({ a: 'A' })
+  })
+})

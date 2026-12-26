@@ -1,4 +1,6 @@
 import os
+import asyncio
+import tempfile
 import json
 import logging
 import re
@@ -131,6 +133,7 @@ from yolo_factory.training.presets import resolve_training_preset
 from yolo_factory.datasets.quality import analyze_dataset_quality
 from yolo_factory.datasets.class_coverage import class_coverage
 from yolo_factory.training.weight_mapping import check_weight_mapping
+from yolo_factory.training.weight_inspection import inspect_weight_classes
 from yolo_factory.common.hashing import sha256_file
 from yolo_factory.datasets.reconciliation import DatasetReconciliationError, register_orphan_release, scan_dataset_releases
 from yolo_factory.datasets.release_diff import DatasetReleaseComparisonError, compare_dataset_releases
@@ -1907,7 +1910,7 @@ def create_app(
                 model.spec.pt_path, model.created_at, None, classes, model.spec.metrics, model.status)
         return candidates
 
-    def mapping_for(source: str, ref: str | None, release_id: str, selected: list[str], aliases: dict[str, str]) -> tuple[dict, dict | None]:
+    def mapping_for(source: str, ref: str | None, release_id: str, selected: list[str], aliases: dict[str, str], uploaded_classes: list[str] | None = None) -> tuple[dict, dict | None]:
         with session_scope(registry) as session:
             release = session.get(DatasetRelease, release_id)
             if release is None or release.status != "published":
@@ -1929,7 +1932,7 @@ def create_app(
             candidate = next((c for c in weight_candidates(release_id) if c["source"] == source and c["id"] == ref), None)
             if candidate is None:
                 raise HTTPException(status_code=409, detail="权重不存在、不可用或不属于当前任务")
-        known = candidate["class_names"] if candidate else None
+        known = candidate["class_names"] if candidate else uploaded_classes if source == "upload" else None
         mapping = check_weight_mapping(known, target)
         mapping["training_classes"] = target
         if source == "official":
@@ -1947,7 +1950,37 @@ def create_app(
         mapping, _ = mapping_for(req.base_weight_source, req.base_weight_ref, req.dataset_release_id, req.selected_classes, req.class_aliases)
         return mapping
 
-    def start_training_run(req: TrainingRunCreateRequest) -> TrainingRunResponse:
+    async def safe_inspect_weight(path: Path) -> list[str] | None:
+        try:
+            return await asyncio.to_thread(inspect_weight_classes, path)
+        except Exception:
+            logging.getLogger(__name__).warning("Weight class inspection failed", exc_info=True)
+            return None
+
+    @app.post("/api/training-weight-mapping/check-upload")
+    async def training_weight_mapping_check_upload(
+        file: UploadFile = File(...),
+        dataset_release_id: str = Form(...),
+        selected_classes: str = Form("[]"),
+        class_aliases: str = Form("{}"),
+    ) -> dict:
+        filename = safe_upload_name(file, {".pt"}, "model weight")
+        try:
+            selected = json.loads(selected_classes)
+            aliases = json.loads(class_aliases)
+            if not isinstance(selected, list) or not all(isinstance(item, str) for item in selected) or not isinstance(aliases, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in aliases.items()):
+                raise ValueError("invalid classes or aliases")
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail="selected_classes or class_aliases is invalid JSON") from exc
+        with tempfile.TemporaryDirectory(prefix="trainforge-weight-check-") as directory:
+            path = Path(directory) / filename
+            if await save_uploaded_file(file, path) == 0:
+                raise HTTPException(status_code=422, detail="model weight file is empty")
+            classes = await safe_inspect_weight(path)
+            mapping, _ = mapping_for("upload", None, dataset_release_id, selected, aliases, classes)
+            return mapping
+
+    def start_training_run(req: TrainingRunCreateRequest, uploaded_weight_classes: list[str] | None = None) -> TrainingRunResponse:
         require_compute_idle()
         if req.preset_id != "custom":
             try:
@@ -1997,7 +2030,7 @@ def create_app(
                 raise HTTPException(status_code=409, detail="训练集没有实例的类别：" + "、".join(missing_classes) + "。请补标注后发布新版本或取消选择这些类别。")
         weight_mapping = None
         if req.base_weight_source is not None:
-            weight_mapping, candidate = mapping_for(req.base_weight_source, req.base_weight_ref, req.dataset_release_id, selected_classes, class_aliases)
+            weight_mapping, candidate = mapping_for(req.base_weight_source, req.base_weight_ref, req.dataset_release_id, selected_classes, class_aliases, uploaded_weight_classes)
             if weight_mapping["requires_confirmation"] and not req.weight_mapping_confirmed:
                 weight_names = "、".join(weight_mapping["weight_classes"] or []) or "未知"
                 training_names = "、".join(weight_mapping["training_classes"])
@@ -2143,8 +2176,9 @@ def create_app(
                 augment_profile=augment_profile,
                 augmentation=parsed_augmentation,
             )
+            uploaded_classes = await safe_inspect_weight(destination) if base_weight_source == "upload" else None
             release_warm_models()
-            return start_training_run(req)
+            return start_training_run(req, uploaded_classes)
         except Exception:
             shutil.rmtree(staging_dir, ignore_errors=True)
             raise

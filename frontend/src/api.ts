@@ -1756,6 +1756,14 @@ export const api = {
   getTrainingRunDetails: (id: string) => getJson<TrainingRunDetailsApiResponse>(`/training-runs/${id}/details`),
   getTrainingWeightCandidates: (id: string) => getJson<TrainingWeightCandidate[]>(`/training-weight-candidates?dataset_release_id=${encodeURIComponent(id)}`),
   checkTrainingWeightMapping: (input: WeightMappingRequest) => postJson<TrainingWeightMapping>('/training-weight-mapping/check', input),
+  checkTrainingWeightMappingUpload: (input: Pick<WeightMappingRequest, 'dataset_release_id' | 'selected_classes' | 'class_aliases'>, file: File) => {
+    const form = new FormData()
+    form.append('dataset_release_id', input.dataset_release_id)
+    form.append('selected_classes', JSON.stringify(input.selected_classes))
+    form.append('class_aliases', JSON.stringify(input.class_aliases))
+    form.append('file', file)
+    return postForm<TrainingWeightMapping>('/training-weight-mapping/check-upload', form)
+  },
   createTrainingRun: (input: CreateTrainingRunApiRequest) => postJson<TrainingRunApiResponse>('/training-runs', input),
   createTrainingRunWithWeight: (input: CreateTrainingRunApiRequest, file: File, onProgress?: (percent: number) => void) => {
     const form = new FormData()

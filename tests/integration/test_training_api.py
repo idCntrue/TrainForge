@@ -1249,3 +1249,68 @@ def test_explicit_upload_unknown_mapping_requires_confirmation(tmp_path: Path) -
         manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
         assert manifest['spec']['base_weight_source'] == 'upload'
         assert manifest['spec']['weight_mapping']['weight_classes'] is None
+
+
+def test_uploaded_weight_inspection_check_and_create(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+    api_module = importlib.import_module('yolo_factory.api.app')
+    calls = []
+    def inspect(path):
+        calls.append(path.read_bytes())
+        return ['light'] if path.read_bytes() == b'exact' else ['other'] if path.read_bytes() == b'mismatch' else None
+    monkeypatch.setattr(api_module, 'inspect_weight_classes', inspect)
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine='simulation', training_step_seconds=0.01)
+    form = {'dataset_release_id': 'dataset-lights-1.0.0', 'selected_classes': '["light"]', 'class_aliases': '{}'}
+    create_form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
+    create_form.update(base_weight_source='upload', close_mosaic='0', selected_classes='["light"]')
+    with TestClient(app) as client:
+        for content, expected in ((b'exact', 'compatible'), (b'mismatch', 'needs_confirmation'), (b'bad', 'needs_confirmation')):
+            response = client.post('/api/training-weight-mapping/check-upload', data=form, files={'file': ('model.pt', content, 'application/octet-stream')})
+            assert response.status_code == 200
+            assert response.json()['status'] == expected
+        denied = client.post('/api/training-runs/upload', data=create_form, files={'base_model_file': ('model.pt', b'mismatch', 'application/octet-stream')})
+        assert denied.status_code == 409
+        assert 'other' in denied.json()['detail']
+        assert client.post('/api/training-runs/upload', data=create_form, files={'base_model_file': ('model.pt', b'bad', 'application/octet-stream')}).status_code == 409
+        _assert_no_training_side_effects(app, storage)
+        created = client.post('/api/training-runs/upload', data=create_form, files={'base_model_file': ('model.pt', b'exact', 'application/octet-stream')})
+        assert created.status_code == 201, created.text
+        manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['spec']['weight_mapping']['weight_classes'] == ['light']
+        assert calls.count(b'exact') == 2
+
+
+def test_mismatched_uploaded_weight_can_be_confirmed(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+    monkeypatch.setattr(importlib.import_module('yolo_factory.api.app'), 'inspect_weight_classes', lambda _: ['other'])
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine='simulation', training_step_seconds=0.01)
+    form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
+    form.update(base_weight_source='upload', close_mosaic='0', weight_mapping_confirmed='true')
+    with TestClient(app) as client:
+        created = client.post('/api/training-runs/upload', data=form, files={'base_model_file': ('model.pt', b'mismatch', 'application/octet-stream')})
+        assert created.status_code == 201, created.text
+        manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['spec']['weight_mapping']['weight_classes'] == ['other']
+
+
+def test_upload_inspection_exception_degrades_to_confirmation(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+    def fail(_):
+        raise RuntimeError('inspection failed')
+    monkeypatch.setattr(importlib.import_module('yolo_factory.api.app'), 'inspect_weight_classes', fail)
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine='simulation', training_step_seconds=0.01)) as client:
+        response = client.post('/api/training-weight-mapping/check-upload', data={'dataset_release_id': 'dataset-lights-1.0.0'}, files={'file': ('model.pt', b'bad', 'application/octet-stream')})
+        assert response.status_code == 200
+        assert response.json()['status'] == 'needs_confirmation'
+        assert response.json()['weight_classes'] is None
+        form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
+        form.update(base_weight_source='upload', close_mosaic='0', selected_classes='["light"]')
+        denied = client.post('/api/training-runs/upload', data=form, files={'base_model_file': ('model.pt', b'bad', 'application/octet-stream')})
+        assert denied.status_code == 409
+        created = client.post('/api/training-runs/upload', data=form | {'weight_mapping_confirmed': 'true'}, files={'base_model_file': ('model.pt', b'bad', 'application/octet-stream')})
+        assert created.status_code == 201, created.text
+        manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['spec']['weight_mapping']['weight_classes'] is None
