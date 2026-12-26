@@ -361,7 +361,7 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
           menu={{
             items: [
               { key: 'annotate', label: '进入标注' },
-              { key: 'edit', label: '编辑名称与类别中文名' },
+              { key: 'edit', label: '编辑任务信息（名称/类别/示例图）' },
               { type: 'divider' },
               { key: 'delete', label: '安全删除任务', danger: true },
               { key: 'cascade', label: '级联删除全部数据', danger: true },
