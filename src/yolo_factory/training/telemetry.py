@@ -40,6 +40,9 @@ def parse_epoch_history(path: Path) -> list[dict[str, float | int]]:
             for source, target in COLUMN_MAP.items():
                 if row.get(source):
                     item[target] = float(row[source])
+            for source, value in row.items():
+                if source.startswith(("train/", "val/", "metrics/")) and source not in COLUMN_MAP and value:
+                    item[source] = float(value)
             history.append(item)
     return history
 

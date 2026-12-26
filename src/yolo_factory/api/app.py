@@ -9,7 +9,7 @@ import threading
 import uuid
 import hashlib
 import yaml
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import wraps
 from pathlib import Path
 from typing import Literal
@@ -2345,6 +2345,54 @@ def create_app(
             return build_training_details(run, root, registry)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="training run not found") from exc
+
+    @app.post("/api/training-runs/{run_id}/reproduce", response_model=TrainingRunResponse, status_code=201, dependencies=[Depends(require_operator)])
+    def reproduce_training_run(run_id: str) -> TrainingRunResponse:
+        require_compute_idle()
+        try:
+            source = training_repository.get_required(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="训练记录不存在") from exc
+        if source.status != "completed":
+            raise HTTPException(status_code=409, detail="训练尚未完成或其他训练正在运行")
+        if any(run.status in {"queued", "running", "evaluating", "exporting", "verifying"} for run in training_repository.list()):
+            raise HTTPException(status_code=409, detail="训练尚未完成或其他训练正在运行")
+        try:
+            resource_policy.validate_request(source.spec.task_type, source.spec.device, batch=source.spec.batch, image_size=source.spec.image_size)
+            prepare_training_storage()
+        except UnsafeTrainingConfiguration as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except (InsufficientTrainingStorage, InsufficientTrainingMemory) as exc:
+            raise HTTPException(status_code=409, detail=exc.as_detail()) from exc
+        with session_scope(registry) as session:
+            release = session.get(DatasetRelease, source.spec.dataset_release_id)
+            if release is None or release.status != "published":
+                raise HTTPException(status_code=409, detail="数据集或训练目录不可用")
+            release_path = (root / release.release_path).resolve()
+            data_yaml_path = release_path / "data.yaml"
+            if not data_yaml_path.is_file():
+                raise HTTPException(status_code=409, detail="数据集或训练目录不可用")
+        spec = replace(source.spec, name=f"{source.spec.name} 复跑验证", source_run_id=source.id, execution_mode="train", retry_strategy="reproduce", request_id=None)
+        child = training_repository.create(spec, run_id=f"training-{uuid.uuid4().hex}")
+        release_warm_models()
+        return _training_response(start_training_child(child, dataset_release_path=release_path, data_yaml_path=data_yaml_path))
+
+    @app.get("/api/training-runs/{run_id}/reproducibility")
+    def training_reproducibility(run_id: str, baseline: str) -> dict:
+        from yolo_factory.training.reproducibility import compare_runs
+        try:
+            run = training_repository.get_required(run_id)
+            original = training_repository.get_required(baseline)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="训练记录不存在") from exc
+        if run.status != "completed" or original.status != "completed":
+            raise HTTPException(status_code=409, detail="两次训练均完成后才能比较")
+        if not run.run_directory or not original.run_directory:
+            raise HTTPException(status_code=409, detail="数据集或训练目录不可用")
+        try:
+            return compare_runs(Path(original.run_directory), Path(run.run_directory))
+        except (OSError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail=f"无法比较训练结果：{exc}") from exc
 
     @app.post("/api/training-runs/{run_id}/retry", response_model=TrainingRunResponse, status_code=201, dependencies=[Depends(require_operator)])
     def retry_training_run(run_id: str, req: TrainingRetryRequest, response: Response) -> TrainingRunResponse:

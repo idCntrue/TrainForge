@@ -98,3 +98,11 @@ def test_iter_result_items_rejects_a_result_without_items(tmp_path):
     path.write_text('{"media": []}', encoding="utf-8")
     with pytest.raises(ValueError):
         list(iter_result_items(path))
+
+
+def test_alarm_rate_uses_processed_frames_not_metadata():
+    frames = [{'index': i * 2, 'detections': [{'class_id': 0, 'class_name': 'x', 'confidence': 0.9}]} for i in range(4)]
+    result = analyze_alarms(frames, fps=10, confidence=0.5, consecutive=1, cooldown_seconds=0, frame_count=1000)
+    assert result['totals']['processed_frames'] == 4
+    assert result['totals']['alarms_per_1000_frames'] == 1000
+    assert analyze_alarms([], fps=10, confidence=0.5, consecutive=1, cooldown_seconds=0)['totals']['alarms_per_1000_frames'] is None

@@ -630,6 +630,24 @@ def build_delivery_report(
             candidates[0] if candidates else None,
         )
 
+    false_alarm = None
+    if model is not None:
+        from yolo_factory.inference.repository import InferenceRunRepository
+        inference_runs = InferenceRunRepository(registry)
+        for candidate in evaluation_repository.list(kind="false_alarm", status="completed", limit=500):
+            try:
+                source = inference_runs.get_required(candidate.get("inference_run_id") or "")
+            except KeyError:
+                continue
+            if source.get("model_version_id") != model.id:
+                continue
+            result_path = _inside(root, Path(candidate["result_path"])) if candidate.get("result_path") else None
+            raw = _read_json(result_path) if result_path and result_path.is_file() else None
+            payload = (raw or {}).get("result", raw)
+            if isinstance(payload, dict):
+                false_alarm = {"evaluation_id": candidate["id"], "inference_run_id": candidate["inference_run_id"], "totals": payload.get("totals") or {}}
+                break
+
     dataset = _dataset_section(
         root=root,
         release=release_payload,
@@ -711,6 +729,7 @@ def build_delivery_report(
         "training": training,
         "model": gates,
         "evaluation": evaluation,
+        "false_alarm": false_alarm,
         "verdict": verdict,
         "warnings": warnings,
         "evidence": evidence,

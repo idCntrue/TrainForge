@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Drawer, Empty, Switch, Tabs, Tooltip, Typography, message } from 'antd'
 import { Braces, ChevronLeft, ChevronRight, Download } from 'lucide-react'
 
-import { api } from '../../api'
+import { api, type FalseAlarmResult } from '../../api'
 import type { InferenceRun } from '../../platform/types'
 import { buildArtifactDownloads, downloadFilename, fileKind } from './inferenceFiles'
 import {
@@ -37,6 +37,16 @@ export function InferenceResultViewer({
   showStructuredMasks,
   onStructuredMasksChange,
 }: InferenceResultViewerProps) {
+  const [falseAlarm, setFalseAlarm] = useState<FalseAlarmResult | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    setFalseAlarm(null)
+    void api.listEvaluations({ kind: 'false_alarm', status: 'completed', inference_run_id: run.id, limit: 1 }).then((runs) => {
+      const result = runs[0]?.result
+      if (!cancelled && result?.kind === 'false_alarm') setFalseAlarm(result as FalseAlarmResult)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [run.id])
   const [activeIndex, setActiveIndex] = useState(0)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const touchStartX = useRef<number | null>(null)
@@ -129,6 +139,7 @@ export function InferenceResultViewer({
     aria-label={navigable ? `批量推理结果，当前第 ${safeIndex + 1} 张，共 ${resultCount} 张` : '推理结果'}
     onKeyDown={handleKeyDown}
   >
+    {falseAlarm && <p>视频误报测试：每小时 {falseAlarm.totals.alarms_per_hour ?? '—'} 次 · 每千帧 {falseAlarm.totals.alarms_per_1000_frames ?? '—'} 次（实际处理 {falseAlarm.totals.processed_frames ?? '—'} 帧）</p>}
     <div className="inference-result-summary"><span>共 {resultCount} 个素材（{imageCount} 图片 · {videoCount} 视频）｜总检出 {run.results.reduce((sum, item) => sum + item.detections, 0)} 个｜失败 {failedCount} 个</span><Button size="small" icon={<Download size={14} />} disabled={!downloads.length} onClick={downloadAll}>下载全部标注产物 ({downloads.length})</Button></div>
     <div
       className="inference-result-media"

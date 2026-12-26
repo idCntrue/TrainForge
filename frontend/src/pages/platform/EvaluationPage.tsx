@@ -467,6 +467,7 @@ function FalseAlarmTab() {
           : <>
               <div className="evaluation-best">
                 <Statistic title="每小时报警" value={result.totals.alarms_per_hour ?? 0} precision={1} />
+                <Statistic title="每千帧报警" value={result.totals.alarms_per_1000_frames ?? "—"} precision={1} />
                 <Statistic title="报警次数" value={result.totals.alarms} />
                 <Statistic title="有检出帧数" value={result.totals.frames_with_detections} />
                 <Statistic title="视频时长" value={result.video.duration_seconds} precision={1} suffix="秒" />

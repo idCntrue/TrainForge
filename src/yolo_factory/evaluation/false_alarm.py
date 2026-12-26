@@ -193,6 +193,9 @@ def analyze_alarms(
         "totals": {
             "alarms": total_alarms,
             "alarms_per_hour": round(total_alarms / (duration_seconds / 3600), 3) if duration_seconds > 0 else None,
+            # Count actual result frames; source metadata can overstate processed frames.
+            "alarms_per_1000_frames": round(total_alarms * 1000 / len(ordered), 3) if ordered else None,
+            "processed_frames": len(ordered),
             "frames_with_detections": frames_with_detections,
         },
         "per_class": per_class,

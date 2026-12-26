@@ -1143,7 +1143,7 @@ export interface FalseAlarmPerClass {
 export interface FalseAlarmResult {
   kind: 'false_alarm'
   video: { fps: number; frame_count: number; duration_seconds: number }
-  totals: { alarms: number; alarms_per_hour: number | null; frames_with_detections: number }
+  totals: { alarms: number; alarms_per_hour: number | null; alarms_per_1000_frames?: number | null; processed_frames?: number; frames_with_detections: number }
   per_class: FalseAlarmPerClass[]
   alarm_frames: FalseAlarmFrame[]
   alarm_frames_truncated?: boolean
@@ -1745,6 +1745,8 @@ export const api = {
   listDatabaseBackups: () => getJson<DatabaseBackupInfo[]>('/operations/database-backups'),
   createDatabaseBackup: () => postJson<DatabaseBackupInfo>('/operations/database-backups', {}),
   cleanupTrainingResources: () => postJson<TrainingResourceCleanupResult>('/training-resources/cleanup', {}),
+  reproduceTrainingRun: (id: string) => postJson<TrainingRunApiResponse>(`/training-runs/${encodeURIComponent(id)}/reproduce`, {}),
+  getTrainingReproducibility: (id: string, baseline: string) => getJson<{ reproducible: boolean | null; reason: string; max_abs_diff: number | null; first_drift_epoch: number | null }>(`/training-runs/${encodeURIComponent(id)}/reproducibility?baseline=${encodeURIComponent(baseline)}`),
   listTrainingRuns: () => getJson<TrainingRunApiResponse[]>('/training-runs'),
   watchTrainingRuns: (windowMinutes = 15) => getJson<TrainingRunWatchApiResponse>(`/training-runs/watch?window_minutes=${windowMinutes}`),
   listTrainingRunPage: ({ group, taskType, search, limit, offset }: TrainingRunPageQuery) => {

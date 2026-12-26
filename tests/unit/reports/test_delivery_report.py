@@ -390,3 +390,11 @@ def test_report_uses_published_class_contract_after_task_grows(tmp_path: Path) -
     assert after["dataset"]["class_names"] == ["light"]
     assert after["project"]["display_names"] == {}
     assert data.read_bytes() == original
+
+
+def test_false_alarm_report_explains_actual_processed_frames():
+    from yolo_factory.reports.document import _false_alarm_section
+    html = _false_alarm_section({"false_alarm": {"evaluation_id": "e1", "inference_run_id": "i1", "totals": {"alarms_per_hour": 10, "alarms_per_1000_frames": 25, "processed_frames": 400}}})
+    assert "每千帧误报" in html
+    assert "25" in html
+    assert "实际处理帧数" in html

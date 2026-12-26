@@ -779,6 +779,16 @@ def _evaluation_section(report: dict) -> str:
     return _section("06", "独立评估", "在什么阈值下、每类错在哪", body)
 
 
+def _false_alarm_section(report: dict) -> str:
+    record = report.get("false_alarm")
+    if not record:
+        return ""
+    totals = record.get("totals") or {}
+    body = f"<p>误报测试：{_e(record.get('evaluation_id'))}；推理记录：{_e(record.get('inference_run_id'))}</p>"
+    body += _facts([("每小时误报", _num(totals.get("alarms_per_hour"), 3), "按报警次数计算"), ("每千帧误报", _num(totals.get("alarms_per_1000_frames"), 3), "报警次数 / 实际处理帧数 × 1000"), ("已处理帧数", _int(totals.get("processed_frames")), "")])
+    return _section("", "真实视频误报", "报警统计", body)
+
+
 def _risk_section(report: dict) -> str:
     warnings = report.get("warnings") or []
     verdict = report["verdict"]
@@ -979,6 +989,7 @@ def render_report_html(report: dict) -> str:
         _training_section(report),
         _model_section(report),
         _evaluation_section(report),
+        _false_alarm_section(report),
         _risk_section(report),
         _evidence_section(report),
         _glossary_section(),

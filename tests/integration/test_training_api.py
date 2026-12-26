@@ -1410,3 +1410,52 @@ def test_upload_inspection_exception_degrades_to_confirmation(tmp_path: Path, mo
         assert created.status_code == 201, created.text
         manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
         assert manifest['spec']['weight_mapping']['weight_classes'] is None
+
+
+def test_reproduce_clones_completed_run_and_rejects_active(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.05)) as client:
+        original = client.post("/api/training-runs", json=_request()).json()["id"]
+        assert client.post(f"/api/training-runs/{original}/reproduce").status_code == 409
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            run = client.post(f"/api/training-runs/{original}/refresh").json()
+            if run["status"] == "completed":
+                break
+            time.sleep(0.05)
+        assert run["status"] == "completed"
+        clone = client.post(f"/api/training-runs/{original}/reproduce")
+        assert clone.status_code == 201, clone.text
+        assert clone.json()["id"] != original
+        assert client.get(f"/api/training-runs/{clone.json()['id']}/reproducibility", params={"baseline": original}).status_code == 409
+
+
+def test_reproducibility_endpoint_reports_matching_and_different_environment(tmp_path: Path) -> None:
+    from yolo_factory.training.manifest import write_manifest
+
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation")
+    spec = TrainingRunSpec(name="baseline", task_type="detect", dataset_release_id="dataset-lights-1.0.0", base_model="yolo.pt", epochs=1, batch=1, image_size=320, device="cpu")
+    environment = {"git_sha": "abc", "python": "3", "torch": "2", "ultralytics": "8", "platform": "test"}
+    for run_id in ("left", "right"):
+        app.state.training_repository.create(spec, run_id=run_id)
+        directory = storage / "training-runs" / run_id
+        directory.mkdir(parents=True)
+        write_manifest(directory / "manifest.json", run_id, spec, engine="test", environment=environment)
+        (directory / "ultralytics").mkdir()
+        (directory / "ultralytics" / "results.csv").write_text("epoch,train/box_loss\n1,0.2\n", encoding="utf-8")
+        with session_scope(app.state.registry) as session:
+            record = session.get(TrainingRunRecord, run_id)
+            record.status = "completed"
+            record.run_directory = str(directory)
+    with TestClient(app) as client:
+        response = client.get("/api/training-runs/right/reproducibility", params={"baseline": "left"})
+        assert response.status_code == 200
+        assert response.json()["reproducible"] is True
+        manifest_path = storage / "training-runs" / "right" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["environment"]["git_sha"] = "different"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        response = client.get("/api/training-runs/right/reproducibility", params={"baseline": "left"})
+        assert response.json()["reason"] == "environment_mismatch"
+        assert response.json()["reproducible"] is None
