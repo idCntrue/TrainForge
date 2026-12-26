@@ -38,6 +38,9 @@ class TrainingRunSpec:
     # some operators refuse it.  It is also ultralytics' own default, so keeping
     # it on preserves the behaviour of every run made before this field existed.
     deterministic: bool | None = True
+    # Non-blocking dataset/weight observations recorded at creation time,
+    # e.g. selected classes that have zero instances in the training split.
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

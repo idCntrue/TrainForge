@@ -1137,31 +1137,127 @@ def test_resume_does_not_reuse_a_retry_child_with_the_same_request_id(tmp_path: 
     assert resumed.json()["retry_strategy"] == "resume"
 
 
-def test_class_coverage_and_zero_instance_guard(tmp_path: Path) -> None:
+def _two_class_storage(tmp_path: Path, *, val_rare: bool = False, test_rare: bool = False) -> Path:
     storage = _storage(tmp_path)
     release = storage / "dataset-releases" / "lights" / "dataset-v1.0.0"
-    (release / "data.yaml").write_text("path: .\ntrain: train/images\nval: val/images\nnames: [light, rare]\n", encoding="utf-8")
+    (release / "val" / "labels" / "val.txt").write_text(
+        "0 0.5 0.5 0.2 0.2\n" + ("1 0.5 0.5 0.2 0.2\n" if val_rare else ""),
+        encoding="utf-8",
+    )
+    yaml_text = "path: .\ntrain: train/images\nval: val/images\nnames: [light, rare]\n"
+    if test_rare:
+        (release / "test" / "images").mkdir(parents=True)
+        (release / "test" / "labels").mkdir(parents=True)
+        (release / "test" / "images" / "test.jpg").write_bytes(b"jpg")
+        (release / "test" / "labels" / "test.txt").write_text("1 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+        yaml_text = "path: .\ntrain: train/images\nval: val/images\ntest: test/images\nnames: [light, rare]\n"
+    (release / "data.yaml").write_text(yaml_text, encoding="utf-8")
     registry = create_registry(storage / "registry" / "factory.db")
     with session_scope(registry) as session:
-        session.get(Task, "lights").classes_json = json.dumps(["light", "rare"])
-    app = create_app(storage_root=storage, training_engine="simulation")
+        session.get(Task, "lights").classes_json = json.dumps({
+            "classes": ["light", "rare"],
+            "display_names": {"light": "灯", "rare": "稀有目标"},
+        })
+    return storage
+
+
+def _add_history_candidate(app, storage: Path, run_id: str, classes: tuple[str, ...]) -> None:
+    from yolo_factory.registry.models import TrainingRunRecord
+    repository = app.state.training_repository
+    spec = TrainingRunSpec("old", "detect", "dataset-lights-1.0.0", "yolo11n.pt", 5, 2, 640, "cpu", selected_classes=classes)
+    repository.create(spec, run_id=run_id)
+    weight = storage / "training-runs" / run_id / "best.pt"
+    weight.parent.mkdir(parents=True, exist_ok=True)
+    weight.write_bytes(b"weights")
+    repository.update_runtime(run_id, artifacts={"best_pt": str(weight)})
+    with session_scope(create_registry(storage / "registry" / "factory.db")) as session:
+        session.get(TrainingRunRecord, run_id).status = "completed"
+
+
+def test_class_coverage_and_zero_instance_warning_without_weight(tmp_path: Path) -> None:
+    storage = _two_class_storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
     with TestClient(app) as client:
         assert client.get('/api/dataset-releases/missing/class-coverage').status_code == 404
         coverage = client.get('/api/dataset-releases/dataset-lights-1.0.0/class-coverage')
         assert coverage.status_code == 200
         assert coverage.json()['classes'][1]['splits']['train']['instance_count'] == 0
-        response = client.post('/api/training-runs', json=_request() | {'selected_classes': ['rare']})
-        assert response.status_code == 409
-        assert 'rare' in response.json()['detail']
-        assert '补标注后发布新版本或取消选择' in response.json()['detail']
-        _assert_no_training_side_effects(app, storage)
-        form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
-        form['selected_classes'] = json.dumps(['rare'])
-        form['close_mosaic'] = '0'
-        uploaded = client.post('/api/training-runs/upload', data=form, files={'base_model_file': ('model.pt', b'weights', 'application/octet-stream')})
-        assert uploaded.status_code == 409
-        assert 'rare' in uploaded.json()['detail']
-        _assert_no_training_side_effects(app, storage)
+        response = client.post('/api/training-runs', json=_request() | {'selected_classes': ['rare'], 'device': 'cpu'})
+        assert response.status_code == 201, response.text
+        warnings = response.json()['warnings']
+        assert any('训练集无实例' in item and '从零训练该类别学不到' in item for item in warnings)
+        assert any('稀有目标' in item for item in warnings)
+
+
+def test_zero_instance_guard_respects_base_weight_classes(tmp_path: Path) -> None:
+    storage = _two_class_storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
+    _add_history_candidate(app, storage, "source-rare", ("rare",))
+    _add_history_candidate(app, storage, "source-light", ("light",))
+    with TestClient(app) as client:
+        # Base weight carries the class: allow continuing even though train is empty.
+        continued = client.post('/api/training-runs', json=_request() | {
+            'selected_classes': ['rare'], 'device': 'cpu',
+            'base_weight_source': 'history_run', 'base_weight_ref': 'source-rare',
+        })
+        assert continued.status_code == 201, continued.text
+        assert any('续训将沿用基础权重能力' in item for item in continued.json()['warnings'])
+        manifest = json.loads((Path(continued.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['spec']['weight_mapping']['weight_classes'] == ['rare']
+        assert any('续训将沿用基础权重能力' in item for item in manifest['spec']['warnings'])
+
+    blocked_storage = _two_class_storage(tmp_path / 'blocked')
+    blocked_app = create_app(storage_root=blocked_storage, training_engine="simulation", training_step_seconds=0.01)
+    _add_history_candidate(blocked_app, blocked_storage, "source-light", ("light",))
+    with TestClient(blocked_app) as client:
+        blocked = client.post('/api/training-runs', json=_request() | {
+            'selected_classes': ['rare'], 'device': 'cpu',
+            'base_weight_source': 'history_run', 'base_weight_ref': 'source-light',
+        })
+        assert blocked.status_code == 409, blocked.text
+        detail = blocked.json()['detail']
+        assert '稀有目标' in detail
+        assert '补标注后发布新版本' in detail
+        assert '取消选择' in detail
+
+
+def test_zero_train_instances_with_val_examples_is_warning_only(tmp_path: Path) -> None:
+    storage = _two_class_storage(tmp_path, val_rare=True)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
+    _add_history_candidate(app, storage, "source-light", ("light",))
+    with TestClient(app) as client:
+        created = client.post('/api/training-runs', json=_request() | {
+            'selected_classes': ['rare'], 'device': 'cpu',
+            'base_weight_source': 'history_run', 'base_weight_ref': 'source-light',
+            'weight_mapping_confirmed': True,
+        })
+        assert created.status_code == 201, created.text
+        warnings = created.json()['warnings']
+        assert any('训练集无实例' in item and '验证/测试集有实例' in item for item in warnings)
+
+
+def test_zero_train_instances_with_test_examples_is_warning_only(tmp_path: Path) -> None:
+    storage = _two_class_storage(tmp_path, test_rare=True)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
+    with TestClient(app) as client:
+        created = client.post('/api/training-runs', json=_request() | {'selected_classes': ['rare'], 'device': 'cpu'})
+        assert created.status_code == 201
+        assert any('验证/测试集有实例' in item for item in created.json()['warnings'])
+
+
+def test_upload_unknown_weight_classes_do_not_trigger_zero_instance_block(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+    monkeypatch.setattr(importlib.import_module('yolo_factory.api.app'), 'inspect_weight_classes', lambda _: None)
+    storage = _two_class_storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
+    form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
+    form.update(base_weight_source='upload', close_mosaic='0', selected_classes='["rare"]', device='cpu', weight_mapping_confirmed='true')
+    with TestClient(app) as client:
+        created = client.post('/api/training-runs/upload', data=form, files={'base_model_file': ('model.pt', b'bad', 'application/octet-stream')})
+        assert created.status_code == 201, created.text
+        assert any('训练集无实例' in item for item in created.json()['warnings'])
+        manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['spec']['weight_mapping']['weight_classes'] is None
 
 
 def test_weight_candidates_mapping_confirmation_and_manifest(tmp_path: Path) -> None:

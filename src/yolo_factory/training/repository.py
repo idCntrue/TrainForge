@@ -77,6 +77,7 @@ class TrainingRunRepository:
                     "lr0": spec.lr0,
                     "seed": spec.seed,
                     "deterministic": spec.deterministic,
+                    "warnings": list(spec.warnings),
                 },
                 sort_keys=True,
             ),
@@ -417,6 +418,7 @@ def _to_domain(record: TrainingRunRecord) -> TrainingRun:
             # keeps the API honest: the run used ultralytics' defaults, not 42.
             seed=config.get("seed"),
             deterministic=config.get("deterministic"),
+            warnings=tuple(config.get("warnings", ())),
         ),
         status=record.status,
         progress=record.progress,

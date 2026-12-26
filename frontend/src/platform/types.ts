@@ -45,6 +45,7 @@ export interface TrainingRun {
   augmentProfile: 'conservative' | 'standard'
   augmentation: import('../api').TrainingAugmentationOptions
   note?: string
+  warnings?: string[]
 }
 
 export interface CreateTrainingRunInput {

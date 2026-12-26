@@ -50,6 +50,7 @@ export function mapTrainingRun(run: TrainingRunApiResponse): TrainingRun {
     augmentProfile: run.augment_profile,
     augmentation: run.augmentation,
     note: run.note?.trim() || undefined,
+    warnings: run.warnings ?? [],
   }
 }
 

@@ -298,6 +298,7 @@ export default function TrainingPage() {
         }, customWeightFile, setWeightUploadProgress))
         : await platformRepository.createTrainingRun({ ...values, classAliases: selectedAliases, baseModel: weightMode === 'history' ? '' : values.baseModel, baseWeightSource: weightMode === 'history' ? selectedCandidate!.source : 'official', baseWeightRef: weightMode === 'history' ? selectedCandidate!.id : undefined, weightMappingConfirmed: mappingConfirmed })
       message.success(`训练 ${created.name} 已启动`)
+      if (created.warnings?.length) message.warning(created.warnings.join('；'))
       setStorageFailure(undefined)
       setCreateOpen(false); form.resetFields(); setCustomWeightFile(null); setWeightMode('official'); setWeightRef(''); setMappingConfirmed(false)
       setFilter('all'); setPageNo(1); void reload(); setSelected(created)
@@ -644,7 +645,7 @@ export default function TrainingPage() {
       releases={datasetOptions.map((item) => ({ id: item.value, label: item.label }))}
       tasks={creationTasks}
       selectedClasses={selectedClasses}
-      coverageContent={coverage ? <ClassCoverage coverage={coverage} selected={selectedClasses} /> : selectedReleaseId ? <Alert type={coverageError ? 'error' : 'info'} message={coverageError || '正在加载类别覆盖统计'} /> : null}
+      coverageContent={coverage ? <ClassCoverage coverage={coverage} selected={selectedClasses} weightClasses={mapping?.weight_classes ?? null} /> : selectedReleaseId ? <Alert type={coverageError ? 'error' : 'info'} message={coverageError || '正在加载类别覆盖统计'} /> : null}
       activeTask={activeTask}
       activeDevice={activeDevice}
       activePreset={activePreset}

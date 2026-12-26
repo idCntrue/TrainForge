@@ -546,6 +546,7 @@ class TrainingRunResponse(BaseModel):
     note: str | None = None
     # True only when a surviving checkpoint lets POST /resume continue this run.
     can_resume: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class TrainingRunStatusCounts(BaseModel):

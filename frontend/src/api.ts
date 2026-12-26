@@ -703,6 +703,7 @@ export interface TrainingRunApiResponse {
   augment_profile: 'conservative' | 'standard'
   augmentation: TrainingAugmentationOptions
   note?: string | null
+  warnings?: string[]
 }
 
 export interface TrainingRunCountsApiResponse {

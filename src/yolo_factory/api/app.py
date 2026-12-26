@@ -585,6 +585,7 @@ def _training_response(run: TrainingRun) -> TrainingRunResponse:
         deterministic=run.spec.deterministic,
         note=run.note,
         can_resume=_can_resume_run(run),
+        warnings=list(run.spec.warnings),
     )
 
 
@@ -2001,7 +2002,7 @@ def create_app(
                 raise HTTPException(status_code=409, detail="dataset task is missing")
             if task.task_type != req.task_type:
                 raise HTTPException(status_code=409, detail="training task does not match dataset release")
-            task_classes, _ = decode_task_classes(task.classes_json)
+            task_classes, task_display_names = decode_task_classes(task.classes_json)
             selected_classes = req.selected_classes or task_classes
             if not selected_classes or any(class_name not in task_classes for class_name in selected_classes):
                 raise HTTPException(status_code=409, detail="selected classes must exist in the dataset task")
@@ -2024,19 +2025,62 @@ def create_app(
                 raise HTTPException(status_code=409, detail=f"无法读取数据集覆盖统计：{exc}") from exc
             if not coverage["labels_available"]["train"]:
                 raise HTTPException(status_code=409, detail="训练集图片或标签缺失，无法确认类别覆盖，请检查数据集。")
-            train_counts = {item["class_name"]: item["splits"]["train"]["instance_count"] for item in coverage["classes"]}
-            missing_classes = [name for name in selected_classes if train_counts.get(name, 0) == 0]
-            if missing_classes:
-                raise HTTPException(status_code=409, detail="训练集没有实例的类别：" + "、".join(missing_classes) + "。请补标注后发布新版本或取消选择这些类别。")
+            split_counts = {
+                item["class_name"]: {
+                    split: int((item["splits"].get(split) or {}).get("instance_count", 0))
+                    for split in ("train", "val", "test")
+                }
+                for item in coverage["classes"]
+            }
         weight_mapping = None
+        candidate = None
         if req.base_weight_source is not None:
             weight_mapping, candidate = mapping_for(req.base_weight_source, req.base_weight_ref, req.dataset_release_id, selected_classes, class_aliases, uploaded_weight_classes)
-            if weight_mapping["requires_confirmation"] and not req.weight_mapping_confirmed:
-                weight_names = "、".join(weight_mapping["weight_classes"] or []) or "未知"
-                training_names = "、".join(weight_mapping["training_classes"])
-                raise HTTPException(status_code=409, detail=f"权重类别：{weight_names}；训练类别：{training_names}。类别不一致或未知，请确认类别映射后再开启新训练")
             if candidate is not None:
                 req = req.model_copy(update={"base_model": candidate["path"]})
+
+        # Zero-instance classes are only a hard blocker when every split is
+        # empty AND the selected base weight is known not to carry that class.
+        # Continuing an old production model whose dataset has no train rows
+        # for a class (or starting from scratch) stays a warning.
+        weight_classes = weight_mapping["weight_classes"] if weight_mapping else None
+        weight_known = weight_classes is not None
+        weight_class_keys = {
+            str(name).strip().casefold()
+            for name in (weight_classes or [])
+        }
+        zero_instance_warnings: list[str] = []
+        blocked_classes: list[str] = []
+        for class_name in selected_classes:
+            counts = split_counts.get(class_name, {"train": 0, "val": 0, "test": 0})
+            if counts["train"] > 0:
+                continue
+            label = task_display_names.get(class_name)
+            display = f"{label}（{class_name}）" if label else class_name
+            weight_has_class = weight_known and class_name.strip().casefold() in weight_class_keys
+            has_eval_instances = counts["val"] > 0 or counts["test"] > 0
+            if weight_known and not weight_has_class and not has_eval_instances:
+                blocked_classes.append(display)
+                continue
+            if weight_has_class:
+                zero_instance_warnings.append(f"「{display}」训练集无实例，续训将沿用基础权重能力")
+            elif has_eval_instances:
+                zero_instance_warnings.append(f"「{display}」训练集无实例，但验证/测试集有实例，训练时该类别可能学不到")
+            elif req.base_weight_source is None:
+                zero_instance_warnings.append(f"「{display}」训练集无实例，从零训练该类别学不到")
+            else:
+                zero_instance_warnings.append(f"「{display}」训练集无实例，基础权重类别未知，训练时该类别可能学不到")
+        if blocked_classes:
+            raise HTTPException(
+                status_code=409,
+                detail="以下类别在训练集、验证集、测试集中都没有实例，且所选基础权重不包含这些类别："
+                + "、".join(blocked_classes)
+                + "。请补标注后发布新版本、取消选择这些类别，或更换包含这些类别的基础权重。",
+            )
+        if weight_mapping is not None and weight_mapping["requires_confirmation"] and not req.weight_mapping_confirmed:
+            weight_names = "、".join(weight_mapping["weight_classes"] or []) or "未知"
+            training_names = "、".join(weight_mapping["training_classes"])
+            raise HTTPException(status_code=409, detail=f"权重类别：{weight_names}；训练类别：{training_names}。类别不一致或未知，请确认类别映射后再开启新训练")
         try:
             resource_policy.validate_request(
                 req.task_type,
@@ -2076,6 +2120,7 @@ def create_app(
                 lr0=req.lr0,
                 seed=req.seed,
                 deterministic=req.deterministic,
+                warnings=tuple(zero_instance_warnings),
             ),
             run_id=f"training-{uuid.uuid4().hex}",
         )
