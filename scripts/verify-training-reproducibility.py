@@ -8,9 +8,35 @@ from pathlib import Path
 from yolo_factory.training.reproducibility import compare_runs
 
 
+def require_completed_directory(path: Path) -> None:
+    """Require the runner's final, fully written progress event to be completed."""
+    progress = path / "progress.jsonl"
+    last_event = None
+    try:
+        with progress.open("rb") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                if not line.endswith(b"\n"):
+                    raise ValueError(f"incomplete progress event: {progress}")
+                try:
+                    event = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValueError(f"invalid progress event: {progress}") from exc
+                if not isinstance(event, dict) or not isinstance(event.get("status"), str):
+                    raise ValueError(f"invalid progress event: {progress}")
+                last_event = event
+    except FileNotFoundError as exc:
+        raise ValueError(f"cannot verify training completion: missing {progress}") from exc
+    if not last_event or last_event["status"] != "completed":
+        status = last_event["status"] if last_event else "unknown"
+        raise ValueError(f"training run not completed: {path} (status: {status})")
+
+
 def resolve_run(value: str, database: str | None) -> Path:
     path = Path(value)
     if path.is_dir():
+        require_completed_directory(path)
         return path
     if not database:
         raise ValueError("run ID requires --database")
