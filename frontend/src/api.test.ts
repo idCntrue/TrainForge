@@ -641,3 +641,38 @@ describe('video collection pagination', () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ page: '2', page_size: '12', q: '路口 A', task_id: 'task/1', stage: 'ready', sort: 'recent_created' })
   })
 })
+
+it('sends upload weight source and confirmation in multipart form', async () => {
+  class FakeWeightRequest {
+    static instance: FakeWeightRequest
+    upload = {}
+    status = 201
+    responseText = '{}'
+    body?: FormData
+    onload?: () => void
+    onerror?: () => void
+    constructor() { FakeWeightRequest.instance = this }
+    open() {}
+    send(body: FormData) { this.body = body; this.onload?.() }
+  }
+  vi.stubGlobal('XMLHttpRequest', FakeWeightRequest)
+  await api.createTrainingRunWithWeight({ name: 'run', task_type: 'detect', dataset_release_id: 'r', base_model: '', epochs: 20, batch: 1, image_size: 640, device: 'cpu', selected_classes: ['a'], class_aliases: {}, weight_mapping_confirmed: true }, new File(['x'], 'model.pt'))
+  expect(FakeWeightRequest.instance.body?.get('base_weight_source')).toBe('upload')
+  expect(FakeWeightRequest.instance.body?.get('weight_mapping_confirmed')).toBe('true')
+  vi.unstubAllGlobals()
+})
+
+
+describe('training weight candidate requests', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('requests candidates and sends mapping fields', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, headers: { get: () => 'application/json' }, json: async () => [] })
+    vi.stubGlobal('fetch', fetchMock)
+    const input = { dataset_release_id: 'r 1', selected_classes: ['a'], class_aliases: { a: 'A' }, base_weight_source: 'history_run' as const, base_weight_ref: 'old' }
+    await api.getTrainingWeightCandidates('r 1')
+    await api.checkTrainingWeightMapping(input)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/training-weight-candidates?dataset_release_id=r%201')
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/training-weight-mapping/check')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(input)
+  })
+})

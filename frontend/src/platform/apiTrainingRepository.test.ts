@@ -102,6 +102,7 @@ describe('API training repository', () => {
       epochs: 100, batch: 2, imageSize: 640, device: 'cpu', presetId: 'custom',
       patience: 30, optimizer: 'AdamW', closeMosaic: 12, augmentProfile: 'standard',
       augmentation: { mosaic: 0.8, mixup: 0.1 },
+      baseWeightSource: 'history_run', baseWeightRef: 'old', weightMappingConfirmed: true,
     })
 
     expect(client.createTrainingRun).toHaveBeenCalledWith(expect.objectContaining({
@@ -111,6 +112,7 @@ describe('API training repository', () => {
       close_mosaic: 12,
       augment_profile: 'standard',
       augmentation: { mosaic: 0.8, mixup: 0.1 },
+      base_weight_source: 'history_run', base_weight_ref: 'old', weight_mapping_confirmed: true,
     }))
   })
 

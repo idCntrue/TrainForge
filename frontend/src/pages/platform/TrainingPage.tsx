@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Select, Space, Spin, Tabs, Tooltip } from 'antd'
 import { Bell, BellOff, Box, ChevronRight, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Square } from 'lucide-react'
 
-import { ApiError, api, type DatasetClassCoverage, type TrainingResourceCleanupResult, type TrainingRunCountsApiResponse, type TrainingRunDetailsApiResponse, type TrainingStorageErrorDetail } from '../../api'
+import { ApiError, api, type DatasetClassCoverage, type TrainingWeightCandidate, type TrainingWeightMapping, type TrainingResourceCleanupResult, type TrainingRunCountsApiResponse, type TrainingRunDetailsApiResponse, type TrainingStorageErrorDetail } from '../../api'
 import { ClassCoverage } from '../datasets/ClassCoverage'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { StatusTag } from '../../components/platform/StatusTag'
@@ -24,6 +24,7 @@ import { normalizeCpuTrainingValues } from './training/trainingResourcePolicy'
 import { suggestedRunName } from './training/trainingFormDefaults'
 import { createRequestId } from '../../requestId'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
+import { weightMappingError, weightMappingKey } from './training/weightSourcePresentation'
 import { nextPatchVersion } from './modelVersioning'
 import { startAdaptivePolling } from '../../polling'
 import {
@@ -82,7 +83,17 @@ export default function TrainingPage() {
   const [tasks, setTasks] = useState<Awaited<ReturnType<typeof api.tasks>>>([])
   const [details, setDetails] = useState<TrainingRunDetailsApiResponse>()
   const [detailsLoading, setDetailsLoading] = useState(false)
-  const [useCustomWeight, setUseCustomWeight] = useState(false)
+  const [weightMode, setWeightMode] = useState<'official' | 'history' | 'upload'>('official')
+  const useCustomWeight = weightMode === 'upload'
+  const [weightRef, setWeightRef] = useState('')
+  const [candidates, setCandidates] = useState<TrainingWeightCandidate[]>([])
+  const [candidateError, setCandidateError] = useState('')
+  const [candidatesLoading, setCandidatesLoading] = useState(false)
+  const [mapping, setMapping] = useState<TrainingWeightMapping>()
+  const [mappingError, setMappingError] = useState('')
+  const [mappingConfirmed, setMappingConfirmed] = useState(false)
+  const [checkedMappingKey, setCheckedMappingKey] = useState('')
+  const checkedWeightFile = useRef<File | null>(null)
   const [customWeightFile, setCustomWeightFile] = useState<File | null>(null)
   const [weightUploadProgress, setWeightUploadProgress] = useState(0)
   const [recoveryPending, setRecoveryPending] = useState(false)
@@ -116,6 +127,26 @@ export default function TrainingPage() {
   const activeDevice = Form.useWatch('device', { form, preserve: true }) ?? 'cpu'
   const activePreset = Form.useWatch('presetId', { form, preserve: true }) ?? 'cpu-balanced'
   const selectedReleaseId = Form.useWatch('datasetReleaseId', { form, preserve: true })
+  const classAliases = Form.useWatch('classAliases', { form, preserve: true }) ?? {}
+  const classesKey = JSON.stringify(selectedClasses)
+  const aliasesKey = JSON.stringify(Object.fromEntries(Object.entries(classAliases).filter(([name]) => selectedClasses.includes(name))))
+  const selectedCandidate = candidates.find((candidate) => `${candidate.source}:${candidate.id}` === weightRef)
+  useEffect(() => {
+    let active = true
+    setCandidates([]); setWeightRef(''); setCandidateError(''); setCandidatesLoading(Boolean(selectedReleaseId))
+    if (selectedReleaseId) void api.getTrainingWeightCandidates(selectedReleaseId).then((rows) => { if (active) setCandidates(rows) }).catch((error) => { if (active) setCandidateError(error instanceof Error ? error.message : '权重候选加载失败') }).finally(() => { if (active) setCandidatesLoading(false) })
+    return () => { active = false }
+  }, [selectedReleaseId])
+  useEffect(() => {
+    let active = true
+    setMapping(undefined); setMappingError(''); setMappingConfirmed(false); setCheckedMappingKey(''); checkedWeightFile.current = null
+    if (selectedReleaseId && ((weightMode === 'history' && selectedCandidate) || (weightMode === 'upload' && customWeightFile))) {
+      const key = weightMappingKey(selectedReleaseId, JSON.parse(classesKey), JSON.parse(aliasesKey), weightMode, weightRef, customWeightFile)
+      void api.checkTrainingWeightMapping({ dataset_release_id: selectedReleaseId, selected_classes: JSON.parse(classesKey), class_aliases: JSON.parse(aliasesKey), base_weight_source: weightMode === 'upload' ? 'upload' : selectedCandidate!.source, base_weight_ref: selectedCandidate?.id }).then((value) => { if (active) { setMapping(value); setCheckedMappingKey(key); checkedWeightFile.current = customWeightFile } }).catch((error) => { if (active) setMappingError(error instanceof Error ? error.message : '类别映射检查失败') })
+    }
+    return () => { active = false }
+  }, [selectedReleaseId, weightMode, weightRef, candidates, customWeightFile, classesKey, aliasesKey])
+
   const [coverage, setCoverage] = useState<DatasetClassCoverage>()
   const [coverageError, setCoverageError] = useState('')
   useEffect(() => {
@@ -193,7 +224,7 @@ export default function TrainingPage() {
           const values = initialTrainingHandoffValues(requestedReleaseId, nextReleases, nextTasks)
           form.resetFields()
           form.setFieldsValue(values)
-          setUseCustomWeight(false)
+          setWeightMode('official'); setWeightRef(''); setMappingConfirmed(false)
           setCustomWeightFile(null)
           setStorageFailure(undefined)
           setCreateOpen(true)
@@ -237,19 +268,25 @@ export default function TrainingPage() {
       if (!coverage || coverage.release_id !== values.datasetReleaseId) return message.error(coverageError || '数据集覆盖统计尚未加载')
       const missing = (values.selectedClasses ?? []).filter((name) => !coverage.classes.find((item) => item.class_name === name)?.splits.train.instance_count)
       if (missing.length) return message.error(`类别 ${missing.join('、')} 训练集无实例，请补标注后发布新版本或取消选择这些类别`)
-      if (useCustomWeight && !customWeightFile) return message.warning('请选择一个 .pt 权重文件')
+      const selectedAliases = Object.fromEntries(Object.entries(values.classAliases ?? {}).filter(([name]) => (values.selectedClasses ?? []).includes(name)))
+      const currentKey = weightMappingKey(values.datasetReleaseId, values.selectedClasses ?? [], selectedAliases, weightMode, weightRef, customWeightFile)
+      if (weightMode === 'upload' && customWeightFile !== checkedWeightFile.current) return message.error('请等待类别映射检查完成')
+      const weightError = weightMappingError(weightMode, selectedCandidate ? weightRef : '', customWeightFile, mapping, mappingConfirmed, checkedMappingKey, currentKey)
+      if (weightError) return message.error(mappingError || weightError)
       const created = useCustomWeight && customWeightFile
         ? mapTrainingRun(await api.createTrainingRunWithWeight({
           name: values.name,
           task_type: values.task,
           dataset_release_id: values.datasetReleaseId,
           base_model: '',
+          base_weight_source: 'upload',
+          weight_mapping_confirmed: mappingConfirmed,
           epochs: values.epochs,
           batch: values.batch,
           image_size: values.imageSize,
           device: values.device,
           selected_classes: values.selectedClasses ?? [],
-          class_aliases: values.classAliases ?? {},
+          class_aliases: selectedAliases,
           preset_id: values.presetId,
           patience: values.patience,
           optimizer: values.optimizer,
@@ -257,10 +294,10 @@ export default function TrainingPage() {
           augment_profile: values.augmentProfile,
           augmentation: values.augmentation,
         }, customWeightFile, setWeightUploadProgress))
-        : await platformRepository.createTrainingRun(values)
+        : await platformRepository.createTrainingRun({ ...values, classAliases: selectedAliases, baseModel: weightMode === 'history' ? '' : values.baseModel, baseWeightSource: weightMode === 'history' ? selectedCandidate!.source : 'official', baseWeightRef: weightMode === 'history' ? selectedCandidate!.id : undefined, weightMappingConfirmed: mappingConfirmed })
       message.success(`训练 ${created.name} 已启动`)
       setStorageFailure(undefined)
-      setCreateOpen(false); form.resetFields(); setCustomWeightFile(null); setUseCustomWeight(false)
+      setCreateOpen(false); form.resetFields(); setCustomWeightFile(null); setWeightMode('official'); setWeightRef(''); setMappingConfirmed(false)
       setFilter('all'); setPageNo(1); void reload(); setSelected(created)
     } catch (error) {
       if (error instanceof ApiError && isTrainingStorageError(error.detail)) setStorageFailure(error.detail)
@@ -271,7 +308,7 @@ export default function TrainingPage() {
   }
   const resetCreateDrawer = () => {
     form.resetFields()
-    setUseCustomWeight(false)
+    setWeightMode('official'); setWeightRef(''); setMappingConfirmed(false)
     setCustomWeightFile(null)
     setWeightUploadProgress(0)
   }
@@ -612,11 +649,22 @@ export default function TrainingPage() {
       gpuName={gpu?.name}
       gpuMemoryGb={gpu?.memoryGb}
       useCustomWeight={useCustomWeight}
+      weightMode={weightMode}
+      weightRef={weightRef}
+      candidates={candidates}
+      candidatesLoading={candidatesLoading}
+      candidateError={candidateError}
+      mapping={mapping}
+      mappingError={mappingError}
+      mappingConfirmed={mappingConfirmed}
+      onWeightRefChange={setWeightRef}
+      onMappingConfirmedChange={setMappingConfirmed}
+      onWeightSourceChange={(mode) => { setWeightMode(mode); setWeightRef(''); setCustomWeightFile(null); setMappingConfirmed(false) }}
       customWeightFile={customWeightFile}
       weightUploadProgress={weightUploadProgress}
       storageFailure={storageFailure}
       onDatasetChange={selectDataset}
-      onWeightModeChange={(custom) => { setUseCustomWeight(custom); setCustomWeightFile(null) }}
+      onWeightModeChange={(custom) => { setWeightMode(custom ? 'upload' : 'official'); setCustomWeightFile(null) }}
       onWeightFileChange={setCustomWeightFile}
       onStorageFailureClose={() => setStorageFailure(undefined)}
       onClose={closeCreateDrawer}

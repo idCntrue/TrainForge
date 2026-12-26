@@ -852,11 +852,19 @@ export interface TrainingRunDetailsApiResponse {
   quality_report: TrainingQualityReport | null
 }
 
+export type BaseWeightSource = 'official' | 'history_run' | 'model_version' | 'upload'
+export interface TrainingWeightCandidate { id: string; source: 'history_run' | 'model_version'; label: string; task_id: string; dataset_release_id: string; created_at: string; finished_at: string | null; sha256: string; class_names: string[] | null; metrics: Record<string, number | null>; status: string; path: string }
+export interface TrainingWeightMapping { status: 'compatible' | 'needs_confirmation' | 'unknown' | 'mismatch' | 'blocked'; requires_confirmation: boolean; weight_classes: string[] | null; training_classes: string[]; matched: string[]; new_classes: string[]; unused_classes: string[] }
+export interface WeightMappingRequest { dataset_release_id: string; selected_classes: string[]; class_aliases: Record<string, string>; base_weight_source: BaseWeightSource; base_weight_ref?: string }
+
 export interface CreateTrainingRunApiRequest {
   name: string
   task_type: string
   dataset_release_id: string
   base_model: string
+  base_weight_source?: BaseWeightSource
+  base_weight_ref?: string
+  weight_mapping_confirmed?: boolean
   epochs: number
   batch: number
   image_size: number
@@ -1746,6 +1754,8 @@ export const api = {
   },
   getTrainingRun: (id: string) => getJson<TrainingRunApiResponse>(`/training-runs/${id}`),
   getTrainingRunDetails: (id: string) => getJson<TrainingRunDetailsApiResponse>(`/training-runs/${id}/details`),
+  getTrainingWeightCandidates: (id: string) => getJson<TrainingWeightCandidate[]>(`/training-weight-candidates?dataset_release_id=${encodeURIComponent(id)}`),
+  checkTrainingWeightMapping: (input: WeightMappingRequest) => postJson<TrainingWeightMapping>('/training-weight-mapping/check', input),
   createTrainingRun: (input: CreateTrainingRunApiRequest) => postJson<TrainingRunApiResponse>('/training-runs', input),
   createTrainingRunWithWeight: (input: CreateTrainingRunApiRequest, file: File, onProgress?: (percent: number) => void) => {
     const form = new FormData()
@@ -1764,6 +1774,8 @@ export const api = {
     if (input.close_mosaic !== undefined) form.append('close_mosaic', String(input.close_mosaic))
     if (input.augment_profile !== undefined) form.append('augment_profile', input.augment_profile)
     if (input.augmentation !== undefined) form.append('augmentation', JSON.stringify(input.augmentation))
+    form.append('base_weight_source', 'upload')
+    form.append('weight_mapping_confirmed', String(input.weight_mapping_confirmed ?? false))
     form.append('base_model_file', file)
     return postFormWithProgress<TrainingRunApiResponse>('/training-runs/upload', form, onProgress)
   },

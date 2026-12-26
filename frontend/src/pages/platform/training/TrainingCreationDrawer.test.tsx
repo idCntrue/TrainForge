@@ -19,6 +19,13 @@ function Harness({ step, initialValues, overrides }: { step: number; initialValu
 }
 
 describe('TrainingCreationDrawer', () => {
+  it('shows history source and mapping confirmation', () => {
+    const html = renderToStaticMarkup(<Harness step={0} initialValues={{ datasetReleaseId: 'release-1' }} overrides={{ weightMode: 'history', weightRef: 'history_run:r1', candidates: [{ source: 'history_run', id: 'r1', label: '历史训练 A', dataset_release_id: 'release-1', sha256: '1234567890123456', class_names: ['door'], created_at: '2026-01-01', metrics: {} }], mapping: { status: 'needs_confirmation', requires_confirmation: true, weight_classes: null, training_classes: ['door'], matched: [], new_classes: ['door'], unused_classes: [] } }} />)
+    expect(html).toContain('历史训练 A')
+    expect(html).toContain('我已确认上述类别映射')
+    expect(html).toContain('断点续训')
+  })
+
   it('submits the complete preserved form store after validation', async () => {
     const complete = { name: 'run', task: 'segment', datasetReleaseId: 'release-1' }
     const form = { validateFields: async () => ({ optimizer: 'auto' }), getFieldsValue: (all?: boolean) => all ? complete : {} }
@@ -29,6 +36,9 @@ describe('TrainingCreationDrawer', () => {
     const html = renderToStaticMarkup(<Harness step={0} />)
     for (const label of ['数据与模型', '训练设置', '数据增强', '确认启动']) expect(html).toContain(label)
     expect(html).toContain('这次训练叫什么')
+    expect(html).toContain('本任务历史权重')
+    expect(html).toContain('上传自己的 .pt')
+    expect(html).toContain('官方 YOLO 预训练权重')
     expect(html).not.toContain('提前停止耐心值')
   })
 

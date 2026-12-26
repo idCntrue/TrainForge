@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Alert, AutoComplete, Button, Collapse, Drawer, Form, Input, InputNumber, Progress, Segmented, Select, Space, Steps, Tag, Upload as AntUpload } from 'antd'
+import { Alert, AutoComplete, Button, Checkbox, Collapse, Drawer, Form, Input, InputNumber, Progress, Segmented, Select, Space, Steps, Tag, Upload as AntUpload } from 'antd'
 import type { FormInstance } from 'antd'
 import { Upload } from 'lucide-react'
 
-import type { TrainingStorageErrorDetail } from '../../../api'
+import type { TrainingStorageErrorDetail, TrainingWeightCandidate, TrainingWeightMapping } from '../../../api'
 import type { CreateTrainingRunInput, TaskType } from '../../../platform/types'
 import { formatClassLabel } from '../../annotation/classLabels'
 import { buildConfirmationRows, moveWizardStep, trainingCreationSteps } from './trainingCreationWizard'
@@ -30,6 +30,17 @@ interface ContentProps {
   gpuMemoryGb?: number | null
   activeAugmentProfile?: 'conservative' | 'standard'
   useCustomWeight: boolean
+  weightMode?: 'official' | 'history' | 'upload'
+  weightRef?: string
+  candidates?: TrainingWeightCandidate[]
+  candidatesLoading?: boolean
+  candidateError?: string
+  mapping?: TrainingWeightMapping
+  mappingError?: string
+  mappingConfirmed?: boolean
+  onWeightSourceChange?: (mode: 'official' | 'history' | 'upload') => void
+  onWeightRefChange?: (value: string) => void
+  onMappingConfirmedChange?: (value: boolean) => void
   customWeightFile: File | null
   weightUploadProgress: number
   storageFailure?: TrainingStorageErrorDetail
@@ -162,10 +173,17 @@ export function TrainingCreationWizardContent(props: ContentProps) {
         </section>
         <section className="training-wizard-form-group">
         <SectionHeading title="从哪个权重开始训练" hint="官方预训练权重最省心；只有需要接着自己的模型继续训练时才上传 .pt。" />
-        <Form.Item label="权重来源"><Segmented block value={props.useCustomWeight ? 'custom' : 'preset'} onChange={(value) => props.onWeightModeChange(value === 'custom')} options={[{ label: '官方 YOLO 预训练权重', value: 'preset' }, { label: '上传自己的 .pt', value: 'custom' }]} /></Form.Item>
-        {!props.useCustomWeight
-          ? <Form.Item name="baseModel" label="官方基础模型" rules={[{ required: true, message: '请选择官方基础模型' }]} extra="n 最轻最快，s/m/l 依次更准也更慢；先用 n 跑通流程通常最划算。"><AutoComplete allowClear placeholder="输入或选择，例如 yolo11n.pt" options={modelPresets[props.activeTask as 'detect' | 'segment'].map((value) => ({ value }))} /></Form.Item>
-          : <Form.Item label="自定义 PyTorch 权重" required><AntUpload.Dragger accept=".pt" maxCount={1} beforeUpload={(file) => { props.onWeightFileChange(file); return false }} onRemove={() => { props.onWeightFileChange(null); return true }} fileList={props.customWeightFile ? [props.customWeightFile as any] : []}><p><Upload size={24} /></p><p>点击或拖拽一个 .pt 权重文件</p></AntUpload.Dragger>{props.weightUploadProgress > 0 && props.weightUploadProgress < 100 && <Progress percent={props.weightUploadProgress} size="small" />}</Form.Item>}
+        <p>选择权重会开启新训练（微调），不同于训练历史中的断点续训（last.pt）。</p>
+        <Form.Item label="权重来源"><Segmented block value={props.weightMode ?? (props.useCustomWeight ? 'upload' : 'official')} onChange={(value) => props.onWeightSourceChange ? props.onWeightSourceChange(value as 'official' | 'history' | 'upload') : props.onWeightModeChange(value === 'upload')} options={[{ label: '官方 YOLO 预训练权重', value: 'official' }, { label: '本任务历史权重', value: 'history' }, { label: '上传自己的 .pt', value: 'upload' }]} /></Form.Item>
+        {(props.weightMode ?? (props.useCustomWeight ? 'upload' : 'official')) === 'official' ? <Form.Item name="baseModel" label="官方基础模型" rules={[{ required: true, message: '请选择官方基础模型' }]} extra="n 最轻最快，s/m/l 依次更准也更慢；先用 n 跑通流程通常最划算。"><AutoComplete allowClear placeholder="输入或选择，例如 yolo11n.pt" options={modelPresets[props.activeTask as 'detect' | 'segment'].map((value) => ({ value }))} /></Form.Item> : props.weightMode === 'history' ? <>
+          {props.candidateError && <Alert type="error" showIcon message={props.candidateError} />}
+          <Select style={{ width: '100%' }} value={props.weightRef || undefined} placeholder={props.form.getFieldValue('datasetReleaseId') ? '选择本任务历史权重' : '请先选择数据集版本'} onChange={props.onWeightRefChange} options={(props.candidates ?? []).map((item) => ({ value: `${item.source}:${item.id}`, label: `${item.source === 'history_run' ? '历史训练' : '模型版本'} · ${item.label} · ${item.id} · ${item.dataset_release_id} · ${item.sha256.slice(0, 12)} · ${item.class_names?.join('、') || '类别未知'} · ${item.created_at} · ${JSON.stringify(item.metrics)}` }))} loading={props.candidatesLoading} notFoundContent={props.candidatesLoading ? '正在加载权重…' : '没有可用的历史权重'} />
+          {props.candidates?.filter((item) => `${item.source}:${item.id}` === props.weightRef).map((item) => <div key={item.id} style={{ marginTop: 10, overflowWrap: 'anywhere' }}><strong>{item.source === 'history_run' ? '历史训练' : '模型版本'} · {item.label}</strong><div>ID：{item.id} · 数据集：{item.dataset_release_id}</div><div>时间：{item.created_at} · SHA-256：{item.sha256.slice(0, 12)}</div><div>类别：{item.class_names?.join('、') || '未知'}</div><div>指标：{Object.keys(item.metrics ?? {}).length ? JSON.stringify(item.metrics) : '暂无'}</div></div>)}
+        </> : <Form.Item label="自定义 PyTorch 权重" required><AntUpload.Dragger accept=".pt" maxCount={1} beforeUpload={(file) => { props.onWeightFileChange(file); return false }} onRemove={() => { props.onWeightFileChange(null); return true }} fileList={props.customWeightFile ? [props.customWeightFile as any] : []}><p><Upload size={24} /></p><p>点击或拖拽一个 .pt 权重文件</p></AntUpload.Dragger>{props.weightUploadProgress > 0 && props.weightUploadProgress < 100 && <Progress percent={props.weightUploadProgress} size="small" />}</Form.Item>}
+        {props.weightMode !== 'official' && props.weightMode && (props.mappingError ? <Alert type="error" showIcon message={props.mappingError} /> : props.mapping ? <>
+          <Alert type={props.mapping.status === 'compatible' ? 'success' : 'warning'} showIcon message={props.mapping.status === 'compatible' ? '类别完全匹配' : '请确认类别映射'} description={<><div>权重类别：{props.mapping.weight_classes?.join('、') || '未知'}</div><div>本次训练：{props.mapping.training_classes.join('、')}</div>{props.mapping.weight_classes == null ? <div>权重类别未知，无法判断匹配或重新初始化情况。</div> : <div>名称匹配：{props.mapping.matched.join('、') || '无'}；目标中未匹配：{props.mapping.new_classes.join('、') || '无'}；权重中未使用：{props.mapping.unused_classes.join('、') || '无'}</div>}</>} />
+          {(props.mapping.status !== 'compatible' || props.mapping.requires_confirmation) && props.mapping.status !== 'blocked' && <Checkbox checked={props.mappingConfirmed} onChange={(event) => props.onMappingConfirmedChange?.(event.target.checked)}>我已确认上述类别映射，继续用该权重开启新训练</Checkbox>}
+        </> : (props.weightRef || props.customWeightFile) ? <Alert type="info" message="正在检查类别映射…" /> : null)}
         </section>
       </>}
 
@@ -223,7 +241,7 @@ export function TrainingCreationWizardContent(props: ContentProps) {
         return <section className="training-wizard-confirm">
           <h3>启动前确认</h3>
           <p>加入队列后开始排队；训练期间可以离开页面。提前停止属于正常完成，候选模型始终使用 best.pt。</p>
-          {[['数据与模型', 0, 4], ['训练设置', 4, 12], ['数据增强', 12, 13]].map(([title, start, end]) => <section className="training-confirm-group" key={title}><h4>{title}</h4><dl>{buildConfirmationRows(values, release?.label).slice(Number(start), Number(end)).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></section>)}
+          {[['数据与模型', 0, 4], ['训练设置', 4, 12], ['数据增强', 12, 13]].map(([title, start, end]) => <section className="training-confirm-group" key={title}><h4>{title}</h4><dl>{buildConfirmationRows(values, release?.label).map((row) => row.label === '基础模型' ? { ...row, value: props.weightMode === 'history' ? `历史权重：${props.candidates?.find((item) => `${item.source}:${item.id}` === props.weightRef)?.label ?? '未选择'}` : props.weightMode === 'upload' ? `上传 ${props.customWeightFile?.name ?? '未选择'}` : `官方权重：${values.baseModel || '未选择'}` } : row).slice(Number(start), Number(end)).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></section>)}
           <div className="training-confirm-note"><Tag color="blue">下一步</Tag><span>训练完成后回到列表点「注册模型」，再在模型中心通过门禁后发布。</span></div>
         </section>
       }}</Form.Item>}
@@ -234,7 +252,7 @@ export function TrainingCreationWizardContent(props: ContentProps) {
       <Form.Item noStyle shouldUpdate>{({ getFieldsValue }) => {
         const values = getFieldsValue(true) as Partial<CreateTrainingRunInput>
         const release = props.releases.find((item) => item.id === values.datasetReleaseId)
-        return <dl>{buildConfirmationRows(values, release?.label).slice(0, 9).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
+        return <dl>{buildConfirmationRows(values, release?.label).map((row) => row.label === '基础模型' ? { ...row, value: props.weightMode === 'history' ? `历史权重：${props.candidates?.find((item) => `${item.source}:${item.id}` === props.weightRef)?.label ?? '未选择'}` : props.weightMode === 'upload' ? `上传 ${props.customWeightFile?.name ?? '未选择'}` : `官方权重：${values.baseModel || '未选择'}` } : row).slice(0, 9).map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
       }}</Form.Item>
       {props.gpuMemoryGb && isGpu ? <p className="training-summary-vram">{props.gpuName ?? '本机显卡'} · 显存 {props.gpuMemoryGb.toFixed(1)} GB{recommendation ? ` · 推荐 ${recommendation.model} / batch ${recommendation.batch}${recommendation.fits ? '' : '（可能超出显存）'}` : ' · 当前输入尺寸没有实测显存数据'}</p> : null}
     </aside>

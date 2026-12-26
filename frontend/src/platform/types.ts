@@ -52,6 +52,9 @@ export interface CreateTrainingRunInput {
   task: TaskType
   datasetReleaseId: string
   baseModel: string
+  baseWeightSource?: import('../api').BaseWeightSource
+  baseWeightRef?: string
+  weightMappingConfirmed?: boolean
   epochs: number
   batch: number
   imageSize: number
