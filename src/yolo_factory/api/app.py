@@ -64,6 +64,7 @@ from yolo_factory.api.schemas import (
     AnnotationImportRequest,
     DatasetReleaseRequest,
     TrainingRunCreateRequest,
+    WeightMappingCheckRequest,
     TrainingRetryRequest,
     TrainingResumeRequest,
     TrainingRunNoteRequest,
@@ -129,6 +130,8 @@ from yolo_factory.training.recovery import plan_safe_retry, resume_point
 from yolo_factory.training.presets import resolve_training_preset
 from yolo_factory.datasets.quality import analyze_dataset_quality
 from yolo_factory.datasets.class_coverage import class_coverage
+from yolo_factory.training.weight_mapping import check_weight_mapping
+from yolo_factory.common.hashing import sha256_file
 from yolo_factory.datasets.reconciliation import DatasetReconciliationError, register_orphan_release, scan_dataset_releases
 from yolo_factory.datasets.release_diff import DatasetReleaseComparisonError, compare_dataset_releases
 from yolo_factory.models.domain import ModelVersionSpec
@@ -1869,6 +1872,81 @@ def create_app(
         except (OSError, ValueError, yaml.YAMLError) as exc:
             raise HTTPException(status_code=409, detail=f"无法读取数据集覆盖统计：{exc}") from exc
 
+    def weight_candidates(release_id: str) -> list[dict]:
+        with session_scope(registry) as session:
+            release = session.get(DatasetRelease, release_id)
+            if release is None or release.status != "published":
+                raise HTTPException(status_code=404, detail="published dataset release not found")
+            task_id = release.task_id
+            task_releases = {r.id for r in session.scalars(select(DatasetRelease).where(DatasetRelease.task_id == task_id))}
+        candidates = []
+        managed = (root / "training-runs").resolve()
+        def add(source, identifier, label, dataset_id, path, created, finished, classes, metrics, status):
+            if not path or dataset_id not in task_releases:
+                return
+            try:
+                resolved = Path(path).resolve()
+                if not resolved.is_relative_to(managed) or not resolved.is_file() or resolved.suffix.lower() != ".pt":
+                    return
+                digest = sha256_file(resolved)
+            except (OSError, ValueError):
+                return
+            candidates.append({"id": identifier, "source": source, "label": label, "task_id": task_id,
+                "dataset_release_id": dataset_id, "path": str(resolved), "created_at": created,
+                "finished_at": finished, "sha256": digest, "class_names": classes,
+                "metrics": metrics, "status": status})
+        for run in training_repository.list(status="completed"):
+            classes = [run.spec.class_aliases.get(c, c) for c in run.spec.selected_classes] or None
+            add("history_run", run.id, run.spec.name, run.spec.dataset_release_id,
+                run.artifacts.get("best_pt"), run.created_at, run.finished_at, classes, run.metrics, run.status)
+        for model in model_repository.list():
+            if model.status not in {"published", "candidate"}:
+                continue
+            classes = [model.spec.class_aliases.get(c, c) for c in model.spec.selected_classes] or None
+            add("model_version", model.id, f"{model.spec.name} v{model.spec.version}", model.spec.dataset_release_id,
+                model.spec.pt_path, model.created_at, None, classes, model.spec.metrics, model.status)
+        return candidates
+
+    def mapping_for(source: str, ref: str | None, release_id: str, selected: list[str], aliases: dict[str, str]) -> tuple[dict, dict | None]:
+        with session_scope(registry) as session:
+            release = session.get(DatasetRelease, release_id)
+            if release is None or release.status != "published":
+                raise HTTPException(status_code=404, detail="published dataset release not found")
+            task = session.get(Task, release.task_id)
+            if task is None:
+                raise HTTPException(status_code=409, detail="dataset task is missing")
+            task_classes, _ = decode_task_classes(task.classes_json)
+        selected = selected or task_classes
+        if not selected or len(selected) != len(set(selected)) or any(c not in task_classes for c in selected):
+            raise HTTPException(status_code=422, detail="selected classes must exist in the dataset task")
+        if any(c not in selected for c in aliases):
+            raise HTTPException(status_code=422, detail="class aliases must target selected classes")
+        target = [aliases.get(c, "").strip() or c for c in selected]
+        candidate = None
+        if source in {"history_run", "model_version"}:
+            if not ref:
+                raise HTTPException(status_code=422, detail="请选择权重来源记录")
+            candidate = next((c for c in weight_candidates(release_id) if c["source"] == source and c["id"] == ref), None)
+            if candidate is None:
+                raise HTTPException(status_code=409, detail="权重不存在、不可用或不属于当前任务")
+        known = candidate["class_names"] if candidate else None
+        mapping = check_weight_mapping(known, target)
+        mapping["training_classes"] = target
+        if source == "official":
+            mapping.update(status="compatible", requires_confirmation=False)
+        elif mapping["requires_confirmation"]:
+            mapping["status"] = "needs_confirmation"
+        return mapping, candidate
+
+    @app.get("/api/training-weight-candidates")
+    def training_weight_candidates(dataset_release_id: str = Query(min_length=1, max_length=160)) -> list[dict]:
+        return weight_candidates(dataset_release_id)
+
+    @app.post("/api/training-weight-mapping/check")
+    def training_weight_mapping_check(req: WeightMappingCheckRequest) -> dict:
+        mapping, _ = mapping_for(req.base_weight_source, req.base_weight_ref, req.dataset_release_id, req.selected_classes, req.class_aliases)
+        return mapping
+
     def start_training_run(req: TrainingRunCreateRequest) -> TrainingRunResponse:
         require_compute_idle()
         if req.preset_id != "custom":
@@ -1917,6 +1995,15 @@ def create_app(
             missing_classes = [name for name in selected_classes if train_counts.get(name, 0) == 0]
             if missing_classes:
                 raise HTTPException(status_code=409, detail="训练集没有实例的类别：" + "、".join(missing_classes) + "。请补标注后发布新版本或取消选择这些类别。")
+        weight_mapping = None
+        if req.base_weight_source is not None:
+            weight_mapping, candidate = mapping_for(req.base_weight_source, req.base_weight_ref, req.dataset_release_id, selected_classes, class_aliases)
+            if weight_mapping["requires_confirmation"] and not req.weight_mapping_confirmed:
+                weight_names = "、".join(weight_mapping["weight_classes"] or []) or "未知"
+                training_names = "、".join(weight_mapping["training_classes"])
+                raise HTTPException(status_code=409, detail=f"权重类别：{weight_names}；训练类别：{training_names}。类别不一致或未知，请确认类别映射后再开启新训练")
+            if candidate is not None:
+                req = req.model_copy(update={"base_model": candidate["path"]})
         try:
             resource_policy.validate_request(
                 req.task_type,
@@ -1943,6 +2030,10 @@ def create_app(
                 device=req.device,
                 selected_classes=tuple(selected_classes),
                 class_aliases=class_aliases,
+                base_weight_source=req.base_weight_source,
+                base_weight_ref=req.base_weight_ref,
+                weight_mapping=weight_mapping,
+                weight_mapping_confirmed=req.weight_mapping_confirmed,
                 preset_id=req.preset_id,
                 patience=req.patience,
                 optimizer=req.optimizer,
@@ -1969,7 +2060,16 @@ def create_app(
     )
     def create_training_run(req: TrainingRunCreateRequest) -> TrainingRunResponse:
         base_model_path = Path(req.base_model).expanduser()
-        if base_model_path.parent != Path("."):
+        if req.base_weight_source == "official":
+            allowed_official = {f"{model}{suffix}.pt" for model in ("yolov8n", "yolov8s", "yolo11n", "yolo11s", "yolo26n", "yolo26s") for suffix in ("", "-seg")}
+            if req.base_model not in allowed_official:
+                raise HTTPException(status_code=422, detail="请选择官方权重列表中的模型")
+        if req.base_weight_source == "upload":
+            raise HTTPException(status_code=422, detail="上传权重请使用上传接口")
+        if req.base_weight_source in {"history_run", "model_version"}:
+            if not req.base_weight_ref:
+                raise HTTPException(status_code=422, detail="请选择权重来源记录")
+        elif base_model_path.parent != Path("."):
             allowed_roots = [root / "model-weights"]
             configured_model_dir = os.environ.get("YOLO_FACTORY_MODEL_DIR")
             if configured_model_dir:
@@ -2003,8 +2103,12 @@ def create_app(
         augment_profile: str = Form("standard"),
         augmentation: str = Form("{}"),
         base_model_file: UploadFile = File(...),
+        base_weight_source: str | None = Form(None),
+        weight_mapping_confirmed: bool = Form(False),
     ) -> TrainingRunResponse:
         require_compute_idle()
+        if base_weight_source not in (None, "upload"):
+            raise HTTPException(status_code=422, detail="上传接口的权重来源必须为 upload")
         filename = safe_upload_name(base_model_file, {".pt"}, "model weight")
         staging_dir = root / "model-weights" / "uploads" / uuid.uuid4().hex
         destination = staging_dir / filename
@@ -2024,6 +2128,8 @@ def create_app(
                 task_type=task_type,
                 dataset_release_id=dataset_release_id,
                 base_model=str(destination.resolve()),
+                base_weight_source=base_weight_source,
+                weight_mapping_confirmed=weight_mapping_confirmed,
                 epochs=epochs,
                 batch=batch,
                 image_size=image_size,

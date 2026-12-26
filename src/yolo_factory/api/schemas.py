@@ -437,7 +437,10 @@ class TrainingRunCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     task_type: str
     dataset_release_id: str = Field(min_length=1, max_length=160)
-    base_model: str = Field(min_length=1, max_length=200)
+    base_model: str = Field(default="", max_length=200)
+    base_weight_source: Literal["official", "history_run", "model_version", "upload"] | None = None
+    base_weight_ref: str | None = Field(default=None, max_length=160)
+    weight_mapping_confirmed: bool = False
     epochs: int = Field(default=100, ge=1, le=10_000)
     batch: int = Field(default=1, ge=1, le=1024)
     image_size: int = Field(default=320, ge=32, le=4096, multiple_of=32)
@@ -456,11 +459,23 @@ class TrainingRunCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_training_strategy(self) -> "TrainingRunCreateRequest":
+        if not self.base_model.strip() and self.base_weight_source not in {"history_run", "model_version"}:
+            raise ValueError("base_model is required")
+        if self.base_weight_source in {"history_run", "model_version"} and not self.base_weight_ref:
+            raise ValueError("base_weight_ref is required for historical weights")
         if "close_mosaic" in self.model_fields_set and self.close_mosaic > self.epochs:
             raise ValueError("close_mosaic must not exceed epochs")
         if self.lr0 is not None and self.optimizer == "auto":
             raise ValueError("lr0 requires an explicit optimizer; auto overrides lr0")
         return self
+
+
+class WeightMappingCheckRequest(BaseModel):
+    dataset_release_id: str = Field(min_length=1, max_length=160)
+    selected_classes: list[str] = Field(default_factory=list)
+    class_aliases: dict[str, str] = Field(default_factory=dict)
+    base_weight_source: Literal["official", "history_run", "model_version", "upload"]
+    base_weight_ref: str | None = Field(default=None, max_length=160)
 
 
 class TrainingRetryRequest(BaseModel):

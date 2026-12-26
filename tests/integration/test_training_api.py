@@ -1162,3 +1162,90 @@ def test_class_coverage_and_zero_instance_guard(tmp_path: Path) -> None:
         assert uploaded.status_code == 409
         assert 'rare' in uploaded.json()['detail']
         _assert_no_training_side_effects(app, storage)
+
+
+def test_weight_candidates_mapping_confirmation_and_manifest(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
+    repository = app.state.training_repository
+    for run_id, classes, valid in [('source-good', ('light',), True), ('source-unknown', (), True), ('source-outside', ('light',), False)]:
+        spec = TrainingRunSpec('source', 'detect', 'dataset-lights-1.0.0', 'yolo11n.pt', 5, 2, 640, 'cpu', selected_classes=classes)
+        repository.create(spec, run_id=run_id)
+        weight = (storage / 'training-runs' / run_id / 'best.pt') if valid else (tmp_path / 'outside.pt')
+        weight.parent.mkdir(parents=True, exist_ok=True)
+        weight.write_bytes(b'weights')
+        repository.update_runtime(run_id, artifacts={'best_pt': str(weight)})
+        with session_scope(create_registry(storage / 'registry' / 'factory.db')) as session:
+            session.get(TrainingRunRecord, run_id).status = 'completed'
+    _add_segment_release(storage)
+    other_spec = TrainingRunSpec('other', 'segment', 'dataset-masks-1.0.0', 'yolo11n-seg.pt', 5, 2, 640, 'cpu', selected_classes=('mask',))
+    repository.create(other_spec, run_id='source-other')
+    other_weight = storage / 'training-runs' / 'source-other' / 'best.pt'
+    other_weight.parent.mkdir(parents=True)
+    other_weight.write_bytes(b'weights')
+    repository.update_runtime('source-other', artifacts={'best_pt': str(other_weight)})
+    with session_scope(create_registry(storage / 'registry' / 'factory.db')) as session:
+        session.get(TrainingRunRecord, 'source-other').status = 'completed'
+    from yolo_factory.registry.models import ModelVersionRecord
+    with session_scope(create_registry(storage / 'registry' / 'factory.db')) as session:
+        session.add(ModelVersionRecord(id='model-source', name='sample', version='1.0.0', task_type='detect', training_run_id='source-good', dataset_release_id='dataset-lights-1.0.0', status='candidate', gates_json='{}', config_json=json.dumps({'selected_classes': ['light'], 'class_aliases': {}, 'pt_path': str(storage / 'training-runs' / 'source-good' / 'best.pt'), 'metrics': {}})))
+    with TestClient(app) as client:
+        url = '/api/training-weight-candidates?dataset_release_id=dataset-lights-1.0.0'
+        candidates = client.get(url)
+        assert candidates.status_code == 200
+        assert {item['id'] for item in candidates.json()} == {'source-good', 'source-unknown', 'model-source'}
+        check = {'dataset_release_id': 'dataset-lights-1.0.0', 'base_weight_source': 'history_run', 'base_weight_ref': 'source-good', 'selected_classes': ['light']}
+        assert client.post('/api/training-weight-mapping/check', json=check).json()['status'] == 'compatible'
+        assert client.post('/api/training-weight-mapping/check', json=check | {'base_weight_ref': 'source-unknown'}).json()['status'] == 'needs_confirmation'
+        assert client.post('/api/training-weight-mapping/check', json=check | {'base_weight_ref': 'source-outside'}).status_code == 409
+        unknown = client.post('/api/training-runs', json=_request() | {'base_weight_source': 'history_run', 'base_weight_ref': 'source-unknown'})
+        assert unknown.status_code == 409
+        request = _request() | {'base_weight_source': 'history_run', 'base_weight_ref': 'source-good', 'selected_classes': ['light'], 'class_aliases': {'light': 'changed'}}
+        blocked = client.post('/api/training-runs', json=request)
+        assert blocked.status_code == 409
+        assert '确认' in blocked.json()['detail']
+        created = client.post('/api/training-runs', json=request | {'weight_mapping_confirmed': True})
+        assert created.status_code == 201, created.text
+        manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['inputs']['base_model']['sha256']
+        assert manifest['spec']['base_weight_source'] == 'history_run'
+        assert manifest['spec']['base_weight_ref'] == 'source-good'
+        assert manifest['spec']['weight_mapping_confirmed'] is True
+        assert manifest['spec']['weight_mapping']['weight_classes'] == ['light']
+
+
+def test_compatible_history_source_can_start_without_confirmation(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
+    repository = app.state.training_repository
+    repository.create(TrainingRunSpec('old', 'detect', 'dataset-lights-1.0.0', 'yolo11n.pt', 5, 2, 640, 'cpu', selected_classes=('light',)), run_id='old-run')
+    weight = storage / 'training-runs' / 'old-run' / 'best.pt'
+    weight.parent.mkdir(parents=True)
+    weight.write_bytes(b'weights')
+    repository.update_runtime('old-run', artifacts={'best_pt': str(weight)})
+    with session_scope(create_registry(storage / 'registry' / 'factory.db')) as session:
+        session.get(TrainingRunRecord, 'old-run').status = 'completed'
+    with TestClient(app) as client:
+        created = client.post('/api/training-runs', json={key: value for key, value in (_request() | {'base_weight_source': 'history_run', 'base_weight_ref': 'old-run'}).items() if key != 'base_model'})
+        assert created.status_code == 201, created.text
+        manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['spec']['weight_mapping']['status'] == 'compatible'
+        assert manifest['spec']['weight_mapping_confirmed'] is False
+
+
+def test_explicit_upload_unknown_mapping_requires_confirmation(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine='simulation', training_step_seconds=0.01)
+    form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
+    form.update(base_weight_source='upload', close_mosaic='0')
+    with TestClient(app) as client:
+        check = client.post('/api/training-weight-mapping/check', json={'dataset_release_id': 'dataset-lights-1.0.0', 'base_weight_source': 'upload'})
+        assert check.json()['status'] == 'needs_confirmation'
+        denied = client.post('/api/training-runs/upload', data=form, files={'base_model_file': ('model.pt', b'weights', 'application/octet-stream')})
+        assert denied.status_code == 409
+        _assert_no_training_side_effects(app, storage)
+        created = client.post('/api/training-runs/upload', data=form | {'weight_mapping_confirmed': 'true'}, files={'base_model_file': ('model.pt', b'weights', 'application/octet-stream')})
+        assert created.status_code == 201, created.text
+        manifest = json.loads((Path(created.json()['run_directory']) / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest['spec']['base_weight_source'] == 'upload'
+        assert manifest['spec']['weight_mapping']['weight_classes'] is None

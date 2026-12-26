@@ -14,6 +14,10 @@ class TrainingRunSpec:
     device: str
     selected_classes: tuple[str, ...] = ()
     class_aliases: dict[str, str] = field(default_factory=dict)
+    base_weight_source: str | None = None
+    base_weight_ref: str | None = None
+    weight_mapping: dict | None = None
+    weight_mapping_confirmed: bool = False
     source_run_id: str | None = None
     execution_mode: str = "train"
     retry_strategy: str | None = None
