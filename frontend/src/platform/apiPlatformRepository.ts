@@ -96,7 +96,7 @@ export function mapInference(run: InferenceRunApiResponse): InferenceRun {
     }))
   return {
     id: run.id, mode: run.mode, task: 'detect', modelId: run.model_version_id ?? run.imported_model_id ?? '', runtime: run.runtime, status: run.status,
-    confidence: run.confidence, createdAt: run.created_at,
+    confidence: run.confidence, createdAt: run.created_at, sourceNames: run.sources,
     results,
   }
 }

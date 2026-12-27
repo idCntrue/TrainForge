@@ -15,7 +15,7 @@ type MobileNavigationSection = {
 
 export const mobileNavigationSections: MobileNavigationSection[] = [
   { key: 'dashboard', label: '概览', icon: Gauge },
-  { key: 'data', label: '数据', icon: Database, children: ['tasks', 'videos', 'review', 'annotation', 'datasets'] },
+  { key: 'data', label: '数据', icon: Database, children: ['tasks', 'videos', 'review', 'annotation', 'datasets', 'hard-examples'] },
   { key: 'training', label: '训练', icon: PlayCircle },
   { key: 'more', label: '更多', icon: Menu, children: ['models', 'inference', 'help', 'system'] },
 ]

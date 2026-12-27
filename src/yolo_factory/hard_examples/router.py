@@ -17,6 +17,8 @@ from sqlalchemy.exc import IntegrityError
 from yolo_factory.auth.dependencies import require_operator
 from yolo_factory.evaluation.false_alarm import iter_result_items
 from yolo_factory.hard_examples.service import add_example, evidence_hash, import_example, managed_source, read_evidence
+from yolo_factory.hard_examples.mining import mine
+from yolo_factory.hard_examples.lineage import lineage
 from yolo_factory.registry.database import session_scope
 from yolo_factory.registry.models import DatasetRelease, HardExampleItem, ModelVersionRecord, Task
 
@@ -54,6 +56,13 @@ class BulkRequest(ImportRequest):
     ids: list[str] = Field(min_length=1, max_length=200)
     action: Literal['import', 'ignore', 'restore']
     reason: str | None = Field(default=None, max_length=500)
+
+
+class MiningRequest(BaseModel):
+    low: float = Field(default=0.15, ge=0, le=1)
+    high: float = Field(default=0.50, ge=0, le=1)
+    max_items: int = Field(default=50, ge=1, le=200)
+    task_id: str | None = None
 
 
 def _actor(request: Request) -> str:
@@ -97,6 +106,36 @@ def _serialize(item: HardExampleItem) -> dict:
 
 def register_hard_example_routes(app: FastAPI) -> None:
     registry, root = app.state.registry, app.state.storage_root
+
+    @app.post('/api/inference-runs/{run_id}/low-confidence-mining', status_code=202, dependencies=[Depends(require_operator)])
+    def start_mining(run_id: str, req: MiningRequest, request: Request):
+        if not req.low < req.high:
+            raise HTTPException(422, '置信度下限必须小于上限')
+        try:
+            run = app.state.inference_repository.get_required(run_id)
+        except KeyError as exc:
+            raise HTTPException(404, '推理记录不存在') from exc
+        if run['status'] != 'completed' or not run.get('result_path'):
+            raise HTTPException(409, '推理尚未完成或结果不存在')
+        try:
+            managed_source(root, run['result_path'])
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, '推理结果不存在或无法读取') from exc
+        run_task = _task_for_run(registry, run)
+        if req.task_id and run_task and req.task_id != run_task:
+            raise HTTPException(409, '任务与推理模型所属任务不一致')
+        task_id = req.task_id or run_task
+        if task_id:
+            with session_scope(registry) as session:
+                if not session.get(Task, task_id):
+                    raise HTTPException(404, '任务不存在')
+        actor, tracker = _actor(request), app.state.job_tracker
+        def work(job_id, _):
+            result = mine(registry, root, run, task_id, actor, req.low, req.high, req.max_items)
+            tracker.update_job(job_id, status='completed', progress=100, payload=result,
+                message=f"挖掘完成：新增 {result['created']} 条，重复 {result['duplicates']} 条，失败 {result['failed']} 条")
+        job_id = tracker.start_background_task(work, message='正在挖掘低置信难例')
+        return {'job_id': job_id}
 
     def enqueue(*, task_id, source_type, ref, media_type, source, frame_index, feedback_type, class_name, note, actor, digest_cache=None):
         if task_id:
@@ -318,3 +357,10 @@ def register_hard_example_routes(app: FastAPI) -> None:
             return Response(output.getvalue(), media_type='image/jpeg')
         except (ValueError, OSError) as exc:
             raise HTTPException(404, '素材无法预览') from exc
+
+    @app.get('/api/hard-examples/{item_id}/lineage')
+    def get_lineage(item_id: str):
+        try:
+            return lineage(registry, root, item_id)
+        except KeyError as exc:
+            raise HTTPException(404, '难例不存在') from exc

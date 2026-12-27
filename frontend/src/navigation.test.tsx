@@ -10,7 +10,7 @@ describe('navigation information architecture', () => {
       '系统管理',
     ])
     expect(navigationGroups.flatMap((group) => group.items.map((item) => item.key))).toEqual([
-      'tasks', 'videos', 'review', 'annotation', 'datasets',
+      'tasks', 'videos', 'review', 'annotation', 'datasets', 'hard-examples',
       'training', 'models', 'evaluation', 'inference', 'report',
       'ai', 'system',
     ])

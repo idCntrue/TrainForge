@@ -281,6 +281,16 @@ function ErrorExamples({ runId, datasetReleaseId, summary, taskId, onNavigate }:
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [filter, setFilter] = useState<ErrorFilter>('all')
+  const [selectedImages, setSelectedImages] = useState<string[]>([])
+  const addExamples = async (paths: string[]) => {
+    try {
+      const result = await api.hardExamplesFromEvaluation(runId, { image_relpaths: paths })
+      const added = result.results.filter((item) => item.id && !item.duplicate).length
+      const duplicates = result.results.filter((item) => item.duplicate).length
+      message.info(`新增 ${added} 条，重复 ${duplicates} 条，失败 ${result.results.length - added - duplicates} 条`)
+      setSelectedImages([])
+    } catch (error) { message.error(error instanceof Error ? error.message : '加入难例失败') }
+  }
 
   useEffect(() => {
     let active = true
@@ -309,6 +319,7 @@ function ErrorExamples({ runId, datasetReleaseId, summary, taskId, onNavigate }:
         onChange={(value) => setFilter(value as ErrorFilter)}
         options={ERROR_FILTER_OPTIONS}
       />
+      <Button size="small" disabled={!selectedImages.length} onClick={() => void addExamples(selectedImages)}>所选加入难例（{selectedImages.length}）</Button>
     </div>
     {loading ? <Spin /> : error
       ? <Alert type="warning" showIcon message="错例明细不可用" description={error} />
@@ -322,6 +333,9 @@ function ErrorExamples({ runId, datasetReleaseId, summary, taskId, onNavigate }:
                 datasetReleaseId={datasetReleaseId}
                 taskId={report?.task_id ?? taskId}
                 onNavigate={onNavigate}
+                checked={selectedImages.includes(image.image_relpath)}
+                onToggle={(checked) => setSelectedImages((current) => checked ? [...current, image.image_relpath] : current.filter((path) => path !== image.image_relpath))}
+                onAdd={() => void addExamples([image.image_relpath])}
               />)}
             </div>
             {images.length > visible.length && <p className="evaluation-error-note">还有 {images.length - visible.length} 张未显示，先修前 {ERROR_CARD_LIMIT} 张。</p>}
@@ -329,11 +343,14 @@ function ErrorExamples({ runId, datasetReleaseId, summary, taskId, onNavigate }:
   </div>
 }
 
-function ErrorImageCard({ image, datasetReleaseId, taskId, onNavigate }: {
+function ErrorImageCard({ image, datasetReleaseId, taskId, onNavigate, checked, onToggle, onAdd }: {
   image: EvaluationErrorImage
   datasetReleaseId: string
   taskId?: string | null
   onNavigate?: WorkflowNavigate
+  checked: boolean
+  onToggle: (checked: boolean) => void
+  onAdd: () => void
 }) {
   const width = image.width || 1000
   const height = image.height || 1000
@@ -356,6 +373,7 @@ function ErrorImageCard({ image, datasetReleaseId, taskId, onNavigate }: {
       </svg>
     </div>
     <div className="evaluation-error-meta">
+      <Checkbox checked={checked} onChange={(event) => onToggle(event.target.checked)}>选择错例</Checkbox>
       <strong title={image.image_name}>{image.image_name}</strong>
       <span className="evaluation-error-badges">
         {image.false_negative > 0 && <Tag color="gold">漏检 {image.false_negative}</Tag>}
@@ -365,6 +383,7 @@ function ErrorImageCard({ image, datasetReleaseId, taskId, onNavigate }: {
       {onNavigate && taskId && image.frame_id && image.frame_available !== false
         ? <Button size="small" onClick={() => onNavigate('annotation', { search: annotationFrameSearch(taskId, image.frame_id!) })}>去标注</Button>
         : <small className="evaluation-error-note">{errorJumpNote(image, Boolean(taskId))}</small>}
+      <Button size="small" onClick={onAdd}>加入难例</Button>
     </div>
     <span className="evaluation-error-legend"><i className="is-false-positive" />误检 <i className="is-false-negative" />漏检 <i className="is-wrong-class" />类别错</span>
   </div>
@@ -428,6 +447,16 @@ function FalseAlarmTab() {
     }
   }
 
+  const addAlarmExamples = async (frames = selectedFrames) => {
+    if (!run || !frames.length) return
+    try {
+      const result = await api.hardExamplesFromEvaluation(run.id, { task_id: taskId || undefined, frame_indices: frames })
+      const added = result.results.filter((item) => item.id && !item.duplicate).length
+      const duplicates = result.results.filter((item) => item.duplicate).length
+      message.info(`新增 ${added} 条，重复 ${duplicates} 条，失败 ${result.results.length - added - duplicates} 条`)
+    } catch (error) { message.error(error instanceof Error ? error.message : '加入难例失败') }
+  }
+
   const result = run?.result && run.result.kind === 'false_alarm' ? run.result as FalseAlarmResult : null
   const perClassColumns: ColumnsType<FalseAlarmResult['per_class'][number]> = [
     { title: '类别', dataIndex: 'class_name', key: 'name' },
@@ -488,6 +517,7 @@ function FalseAlarmTab() {
                     options={tasks.map((task) => ({ value: task.id, label: task.display_name || task.id }))}
                   />
                   <Button icon={<ClipboardCheck size={15} />} disabled={!selectedFrames.length} onClick={() => void addNegatives()}>加入负样本（{selectedFrames.length}）</Button>
+                  <Button disabled={!selectedFrames.length} onClick={() => void addAlarmExamples()}>加入难例（{selectedFrames.length}）</Button>
                 </div>
               </div>
               {result.alarm_frames.length
@@ -497,6 +527,7 @@ function FalseAlarmTab() {
                       frame={frame}
                       checked={selectedFrames.includes(frame.frame_index)}
                       onToggle={(checked) => setSelectedFrames((current) => checked ? [...current, frame.frame_index] : current.filter((index) => index !== frame.frame_index))}
+                      onAdd={() => void addAlarmExamples([frame.frame_index])}
                     />)}
                   </div>
                 : <Empty description="这次没有报警" />}
@@ -506,8 +537,8 @@ function FalseAlarmTab() {
   </div>
 }
 
-function AlarmFrameCard({ frame, checked, onToggle }: { frame: FalseAlarmFrame; checked: boolean; onToggle: (checked: boolean) => void }) {
-  return <label className={`evaluation-frame${checked ? ' is-selected' : ''}`}>
+function AlarmFrameCard({ frame, checked, onToggle, onAdd }: { frame: FalseAlarmFrame; checked: boolean; onToggle: (checked: boolean) => void; onAdd: () => void }) {
+  return <div className={`evaluation-frame${checked ? ' is-selected' : ''}`}>
     <Checkbox checked={checked} onChange={(event) => onToggle(event.target.checked)} />
     {frame.image_path
       ? <img src={api.getArtifactUrl(frame.image_path)} alt={`第 ${frame.frame_index} 帧`} loading="lazy" />
@@ -516,5 +547,6 @@ function AlarmFrameCard({ frame, checked, onToggle }: { frame: FalseAlarmFrame; 
       <strong>{frame.class_name} · {frame.confidence.toFixed(2)}</strong>
       <small>帧 {frame.frame_index} · {formatSeconds(frame.timestamp_ms)}</small>
     </span>
-  </label>
+    <Button size="small" onClick={onAdd}>加入难例</Button>
+  </div>
 }

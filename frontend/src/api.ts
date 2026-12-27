@@ -2,6 +2,21 @@ import { apiRequest, refreshSession } from './api/client'
 import { createRequestId } from './requestId'
 import { splitImageUploadBatches } from './uploadPolicy'
 
+export interface HardExample {
+  id: string; task_id: string | null; source_type: string; source_ref: Record<string, unknown>
+  source_summary: string; source_path: string; media_type: 'image' | 'video'; frame_index: number | null
+  class_name: string | null; feedback_type: string; note: string | null; status: string
+  dismiss_reason: string | null; target_batch_id: string | null; target_frame_id: string | null
+  thumbnail_url: string; created_by: string | null; updated_by: string | null; created_at: string; updated_at: string
+}
+export interface HardExamplePage { items: HardExample[]; total: number; page: number; page_size: number }
+export interface HardExampleMutation { id: string; duplicate?: boolean; status?: string; ok?: boolean; error?: string }
+export interface HardExampleLineage {
+  item_id: string; target_batch_id: string | null; frame_ids: string[]; reason: string | null
+  source_model_version_id: string | null; source_imported_model_id: string | null; baseline_training_run_id: string | null
+  dataset_releases: Array<{ id: string; version: string; frames: Array<{ frame_id: string; split: string }>; training_runs: Array<{ id: string; name: string; status: string; comparison: { comparable: boolean; reason: string; baseline: Record<string, number | null> | null; new: Record<string, number | null> | null; difference: Record<string, number> | null } }> }>
+}
+
 /** One bounded page of a list that also reports how many rows exist in total. */
 export interface WorkspaceList<T> {
   items: T[]
@@ -1689,6 +1704,19 @@ export interface DatasetClassCoverage {
 }
 
 export const api = {
+  listHardExamples: (params: Record<string, string | number | undefined> = {}) => {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== '') query.set(key, String(value)) })
+    return getJson<HardExamplePage>(`/hard-examples?${query}`)
+  },
+  createHardExample: (input: { inference_run_id: string; source_index: number; frame_index?: number; task_id?: string; feedback_type: string; class_name?: string; note?: string }) => postJson<HardExampleMutation>('/hard-examples', input),
+  hardExamplesFromEvaluation: (id: string, input: { task_id?: string; frame_indices?: number[]; image_relpaths?: string[] }) => postJson<{ results: HardExampleMutation[]; total: number }>(`/hard-examples/from-evaluation/${encodeURIComponent(id)}`, input),
+  importHardExample: (id: string, input: { target_task_id?: string; target_batch_id?: string }) => postJson<HardExampleMutation>(`/hard-examples/${encodeURIComponent(id)}/import`, input),
+  ignoreHardExample: (id: string, reason?: string) => postJson<HardExampleMutation>(`/hard-examples/${encodeURIComponent(id)}/ignore`, { reason }),
+  bulkHardExamples: (input: { ids: string[]; action: 'import' | 'ignore' | 'restore'; target_task_id?: string; target_batch_id?: string; reason?: string }) => postJson<{ results: HardExampleMutation[]; succeeded: number; failed: number }>('/hard-examples/bulk', input),
+  hardExampleThumbnail: (id: string) => `${API_BASE_URL}/hard-examples/${encodeURIComponent(id)}/thumbnail`,
+  mineHardExamples: (id: string, input: { low: number; high: number; max_items: number; task_id?: string }) => postJson<{ job_id: string }>(`/inference-runs/${encodeURIComponent(id)}/low-confidence-mining`, input),
+  hardExampleLineage: (id: string) => getJson<HardExampleLineage>(`/hard-examples/${encodeURIComponent(id)}/lineage`),
   dashboard: () => getJson<DashboardSummary>('/dashboard'),
   workspaceOverview: () => getJson<WorkspaceOverview>('/workspace-overview'),
   appReleases: () => getJson<AppReleaseSummary[]>('/releases'),

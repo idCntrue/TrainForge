@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import cv2
@@ -274,3 +275,35 @@ def test_authenticated_member_feedback_and_operator_guard(tmp_path, monkeypatch)
             item = session.get(HardExampleItem, item_id)
             event = session.scalar(select(AuditEvent).where(AuditEvent.action == 'hard_example.create'))
             assert item.created_by == event.actor_user_id and event.actor_username == 'member'
+
+
+def test_low_confidence_mining_background_dedup_and_limits(setup):
+    client, app, root, image, run = setup
+    video = root / 'video.avi'
+    video.write_bytes(b'video-content')
+    result = root / 'mixed.json'
+    result.write_text(json.dumps({'items': [
+        {'source': str(image), 'index': 0, 'detections': [{'confidence': .4, 'class_name': 'a'}]},
+        {'source': str(video), 'index': 1, 'detections': [{'confidence': .2, 'class_name': 'b'}]},
+        {'source': str(video), 'index': 2, 'detections': [{'confidence': .8, 'class_name': 'c'}]},
+        {'source': str(video), 'index': 3, 'detections': [{'confidence': .3, 'class_name': 'd'}]},
+    ]}), encoding='utf-8')
+    run.update(mode='mixed', sources=[str(image), str(video)], result_path=str(result))
+    assert client.post('/api/inference-runs/run1/low-confidence-mining', json={'low': .5, 'high': .5}).status_code == 422
+    assert client.post('/api/inference-runs/run1/low-confidence-mining', json={'max_items': 201}).status_code == 422
+    def launch():
+        response = client.post('/api/inference-runs/run1/low-confidence-mining', json={'task_id': 'task1', 'max_items': 2})
+        assert response.status_code == 202, response.text
+        for _ in range(100):
+            job = app.state.job_tracker.get_job(response.json()['job_id'])
+            if job.status in ('completed', 'failed'):
+                return job
+            time.sleep(.05)
+        pytest.fail('mining did not finish')
+    job = launch()
+    assert job.status == 'completed' and job.payload['created'] == 2
+    rows = client.get('/api/hard-examples', params={'source_type': 'low_confidence'}).json()['items']
+    assert {row['frame_index'] for row in rows} == {0, 2}
+    assert all(row['status'] == 'pending' and row['target_frame_id'] is None for row in rows)
+    assert launch().payload['duplicates'] == 2
+    assert client.get(f"/api/hard-examples/{rows[0]['id']}/lineage").json()['reason'] == '尚无批次'

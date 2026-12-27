@@ -2,9 +2,9 @@ import type { ReactNode } from 'react'
 import type { MenuProps } from 'antd'
 import { BookOpen, Bot, Box, Boxes, ClipboardCheck, Database, FileText, FlaskConical, FolderArchive, Gauge, PencilRuler, ScanSearch, Server, Upload, Users } from 'lucide-react'
 
-export type ViewKey = 'dashboard' | 'tasks' | 'videos' | 'review' | 'annotation' | 'datasets' | 'training' | 'models' | 'evaluation' | 'inference' | 'report' | 'ai' | 'help' | 'system' | 'users'
+export type ViewKey = 'dashboard' | 'tasks' | 'videos' | 'review' | 'annotation' | 'datasets' | 'training' | 'models' | 'evaluation' | 'inference' | 'hard-examples' | 'report' | 'ai' | 'help' | 'system' | 'users'
 
-const viewKeys: ViewKey[] = ['dashboard', 'tasks', 'videos', 'review', 'annotation', 'datasets', 'training', 'models', 'evaluation', 'inference', 'report', 'ai', 'help', 'system', 'users']
+const viewKeys: ViewKey[] = ['dashboard', 'tasks', 'videos', 'review', 'annotation', 'datasets', 'training', 'models', 'evaluation', 'inference', 'hard-examples', 'report', 'ai', 'help', 'system', 'users']
 
 export function pathForView(view: ViewKey): string {
   return `/${view}`
@@ -32,6 +32,7 @@ export const navigationLabels: Record<ViewKey, string> = {
   models: '模型中心',
   evaluation: '模型评估',
   inference: '推理工作台',
+  'hard-examples': '难例回流',
   report: '交付报告',
   ai: 'AI 接入',
   help: '帮助中心',
@@ -53,6 +54,7 @@ export const navigationGroups = [
       item('review', <FolderArchive size={18} />),
       item('annotation', <PencilRuler size={18} />),
       item('datasets', <Database size={18} />),
+      item('hard-examples', <ScanSearch size={18} />),
     ],
   },
   {

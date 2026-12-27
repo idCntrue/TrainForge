@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 # Method and route templates are an explicit allow-list. Never persist bodies,
 # filenames, cookies, request headers, tokens, annotations, or error messages.
 ROUTES = {
+    ('POST', '/api/inference-runs/{run_id}/low-confidence-mining'): ('hard_example.mining', 'inference_run', '挖掘低置信难例'),
     ('POST', '/api/hard-examples'): ('hard_example.create', 'hard_example', '创建难例'),
     ('POST', '/api/hard-examples/from-evaluation/{evaluation_id}'): ('hard_example.create_from_evaluation', 'hard_example', '从评估创建难例'),
     ('POST', '/api/hard-examples/{item_id}/import'): ('hard_example.import', 'hard_example', '难例转入标注'),

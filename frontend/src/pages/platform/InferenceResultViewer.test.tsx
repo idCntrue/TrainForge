@@ -60,6 +60,8 @@ describe('InferenceResultViewer', () => {
     expect(html).toContain('first.jpg')
     expect(html).toContain('查看原始结构')
     expect(html).toContain('打开当前标注产物')
+    expect(html).toContain('加入难例')
+    expect(html).toContain('挖掘低置信难例')
   })
 
   it('hides batch navigation for a single image', () => {

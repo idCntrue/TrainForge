@@ -113,6 +113,7 @@ const PlatformDashboardPage = lazy(() => import('./pages/platform/DashboardPage'
 const TrainingPage = lazy(() => import('./pages/platform/TrainingPage'))
 const ModelsPage = lazy(() => import('./pages/platform/ModelsPage'))
 const EvaluationPage = lazy(() => import('./pages/platform/EvaluationPage'))
+const HardExamplesPage = lazy(() => import('./pages/platform/HardExamplesPage'))
 const InferencePage = lazy(() => import('./pages/platform/InferencePage'))
 const DeliveryReportPage = lazy(() => import('./pages/platform/DeliveryReportPage'))
 const AiConnectionsPage = lazy(() => import('./pages/platform/AiConnectionsPage'))
@@ -502,6 +503,7 @@ function View(props: {
   if (props.view === 'training') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><TrainingPage /></Suspense>
   if (props.view === 'models') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><ModelsPage /></Suspense>
   if (props.view === 'evaluation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><EvaluationPage onNavigate={props.onNavigate} /></Suspense>
+  if (props.view === 'hard-examples') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><HardExamplesPage onNavigate={props.onNavigate} /></Suspense>
   if (props.view === 'inference') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><InferencePage /></Suspense>
   if (props.view === 'report') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><DeliveryReportPage /></Suspense>
   if (props.view === 'annotation') return <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}><AnnotationPage tasks={props.tasks} onNavigate={props.onNavigate} refreshDashboard={props.refreshDashboard} /></Suspense>

@@ -172,6 +172,7 @@ export interface InferenceDetection {
 
 export interface InferenceRun {
   id: string
+  sourceNames?: string[]
   mode: InferenceMode
   task: TaskType
   modelId: string
