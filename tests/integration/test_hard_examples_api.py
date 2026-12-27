@@ -224,6 +224,24 @@ def test_existing_frame_is_linked_without_copy_and_atomic_failure(setup, monkeyp
         assert session.get(HardExampleItem, third).status == 'pending'
 
 
+def test_link_rejects_missing_existing_frame_file(setup):
+    client, app, _, _, _ = setup
+    first = feedback(client).json()['id']
+    original = client.post(f'/api/hard-examples/{first}/import', json={}).json()
+    second = feedback(client, feedback_type='false_negative').json()['id']
+    with session_scope(app.state.registry) as session:
+        annotation = session.get(AnnotationImageRecord, original['target_frame_id'])
+        Path(annotation.image_path).unlink()
+        item = session.get(HardExampleItem, second)
+        ref = json.loads(item.source_ref_json)
+        ref['frame_id'] = original['target_frame_id']
+        item.source_ref_json = json.dumps(ref)
+    response = client.post(f'/api/hard-examples/{second}/import', json={})
+    assert response.status_code == 409
+    with session_scope(app.state.registry) as session:
+        assert session.get(HardExampleItem, second).status == 'pending'
+
+
 def test_authenticated_member_feedback_and_operator_guard(tmp_path, monkeypatch):
     monkeypatch.setenv('AUTH_FORCE_PASSWORD_CHANGE', '0')
     root = tmp_path / 'auth-storage'

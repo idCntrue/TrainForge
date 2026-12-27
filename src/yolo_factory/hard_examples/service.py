@@ -177,9 +177,9 @@ def _import_example(registry: Registry, root: Path, item_id: str, target_task_id
                 if frame and collection and collection.task_id == task_id and frame.lifecycle_status == 'active':
                     if annotation and annotation.task_id != task_id:
                         raise ValueError('原帧标注所属任务不一致')
+                    content, _, width, height = read_evidence(root, frame.stored_path, 'image', None)
+                    del content
                     if not annotation:
-                        content, _, width, height = read_evidence(root, frame.stored_path, 'image', None)
-                        del content
                         frame_path, _ = managed_source(root, frame.stored_path)
                         session.add(AnnotationImageRecord(frame_id=frame.id, task_id=task_id,
                             image_path=str(frame_path), width=width, height=height, status='pending', revision=0))
@@ -198,6 +198,9 @@ def _import_example(registry: Registry, root: Path, item_id: str, target_task_id
                 annotation = session.get(AnnotationImageRecord, frame.id)
                 if annotation and annotation.task_id != task_id:
                     raise ValueError('已有帧标注所属任务不一致')
+                existing_content, _, _, _ = read_evidence(root, frame.stored_path, 'image', None)
+                if hashlib.sha256(existing_content).hexdigest() != digest:
+                    raise ValueError('已有帧文件与记录不一致，无法安全关联')
                 if not annotation:
                     frame_path, _ = managed_source(root, frame.stored_path)
                     session.add(AnnotationImageRecord(frame_id=frame.id, task_id=task_id, image_path=str(frame_path),
