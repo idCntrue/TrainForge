@@ -73,13 +73,14 @@ def lineage(registry, root: Path, item_id: str) -> dict:
         model = session.get(ModelVersionRecord, model_id) if model_id else None
         baseline = session.get(TrainingRunRecord, model.training_run_id) if model else None
         frames = list(session.scalars(select(FrameAsset.id).where(FrameAsset.batch_id == item.target_batch_id))) if item.target_batch_id else []
+        frame_set = set(frames)
         releases = list(session.scalars(select(DatasetRelease).where(DatasetRelease.status == 'published', DatasetRelease.task_id == item.task_id))) if frames and item.task_id else []
         included = []
         for release in releases:
             index = _json_in_root(root, root / release.release_path / 'split-index.json')
             if not isinstance(index, dict):
                 continue
-            matches = [sample for sample in index.get('samples', []) if sample.get('frame_id') in set(frames)]
+            matches = [sample for sample in index.get('samples', []) if sample.get('frame_id') in frame_set]
             if not matches:
                 continue
             runs = list(session.scalars(select(TrainingRunRecord).where(TrainingRunRecord.dataset_release_id == release.id).order_by(TrainingRunRecord.created_at.desc())))
