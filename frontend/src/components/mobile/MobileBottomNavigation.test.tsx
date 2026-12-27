@@ -10,7 +10,7 @@ describe('MobileBottomNavigation', () => {
 
   it('keeps data and operations destinations available from grouped sheets', () => {
     expect(mobileNavigationSections.find((item) => item.key === 'data')?.children).toEqual([
-      'tasks', 'videos', 'review', 'annotation', 'datasets',
+      'tasks', 'videos', 'review', 'annotation', 'datasets', 'hard-examples',
     ])
     expect(mobileNavigationSections.find((item) => item.key === 'more')?.children).toEqual([
       'models', 'inference', 'help', 'system',
