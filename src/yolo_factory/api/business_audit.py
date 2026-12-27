@@ -18,6 +18,11 @@ log = logging.getLogger(__name__)
 # Method and route templates are an explicit allow-list. Never persist bodies,
 # filenames, cookies, request headers, tokens, annotations, or error messages.
 ROUTES = {
+    ('POST', '/api/hard-examples'): ('hard_example.create', 'hard_example', '创建难例'),
+    ('POST', '/api/hard-examples/from-evaluation/{evaluation_id}'): ('hard_example.create_from_evaluation', 'hard_example', '从评估创建难例'),
+    ('POST', '/api/hard-examples/{item_id}/import'): ('hard_example.import', 'hard_example', '难例转入标注'),
+    ('POST', '/api/hard-examples/{item_id}/ignore'): ('hard_example.ignore', 'hard_example', '忽略难例'),
+    ('POST', '/api/hard-examples/bulk'): ('hard_example.bulk', 'hard_example', '批量处理难例'),
     ('POST', '/api/tasks'): ('task.create', 'task', '创建任务'),
     ('PATCH', '/api/tasks/{task_id}'): ('task.update', 'task', '更新任务及类别'),
     ('POST', '/api/video-collections'): ('collection.create', 'collection', '创建素材组'),
@@ -179,6 +184,11 @@ class BusinessAuditRoute(APIRoute):
                         if operation in {'archive', 'unarchive', 'delete'}:
                             action = 'inference.' + str(operation)
                             summary = {'archive': '归档推理', 'unarchive': '取消归档推理', 'delete': '删除推理'}[operation]
+                    if action == 'hard_example.bulk':
+                        operation = request_data.get('action')
+                        if operation in {'import', 'ignore', 'restore'}:
+                            action = 'hard_example.' + operation
+                            summary = {'import': '批量转入标注', 'ignore': '批量忽略难例', 'restore': '批量恢复难例'}[operation]
                     # Creation/retry results identify the new object; otherwise
                     # use the explicit target in the matched route.
                     new_child = action in {'training.retry', 'training.resume', 'training.reproduce'}
@@ -199,6 +209,10 @@ class BusinessAuditRoute(APIRoute):
                     targets = [target_id]
                     if template == '/api/inference-runs/batch-action':
                         targets = [str(item['id'])[:160] for item in payload.get('results', []) if isinstance(item, dict) and item.get('ok') and item.get('id')]
+                    if template == '/api/hard-examples/bulk':
+                        targets = [str(item['id'])[:160] for item in payload.get('results', []) if isinstance(item, dict) and item.get('ok') and item.get('id')]
+                    if template == '/api/hard-examples/from-evaluation/{evaluation_id}':
+                        targets = [str(item['id'])[:160] for item in payload.get('results', []) if isinstance(item, dict) and item.get('id')]
                     if template in {'/api/recycle-bin/frames/restore', '/api/recycle-bin/frames'}:
                         ids = list(dict.fromkeys(str(item)[:160] for item in request_data.get('ids', []) if isinstance(item, str)))
                         if ids:

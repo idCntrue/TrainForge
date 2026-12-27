@@ -89,6 +89,8 @@ class FrameBatch(Base, TimestampMixin):
         index=True,
     )
     manifest_path: Mapped[str] = mapped_column(Text, nullable=False)
+    origin_type: Mapped[str | None] = mapped_column(String(32))
+    origin_ref: Mapped[str | None] = mapped_column(Text)
     # Extraction settings are recorded per batch so a batch can always be
     # reproduced; NULL means the batch predates parameter recording.
     interval_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -125,6 +127,38 @@ class FrameAsset(Base, TimestampMixin):
     storage_provider: Mapped[str] = mapped_column(String(16), nullable=False, default="local")
     storage_key: Mapped[str | None] = mapped_column(Text)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+
+class HardExampleItem(Base, TimestampMixin):
+    __tablename__ = "hard_example_items"
+    __table_args__ = (
+        CheckConstraint("source_type IN ('inference_feedback','threshold_error','false_alarm','low_confidence')"),
+        CheckConstraint("media_type IN ('image','video')"),
+        CheckConstraint("feedback_type IN ('false_positive','false_negative','wrong_class','low_confidence','other')"),
+        CheckConstraint("status IN ('pending','imported','linked','ignored')"),
+        Index('ix_hard_examples_task_status', 'task_id', 'status'),
+        Index('ix_hard_examples_source_status', 'source_type', 'status'),
+        Index('ix_hard_examples_hash_task_type_status', 'image_sha256', 'task_id', 'feedback_type', 'status'),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    task_id: Mapped[str | None] = mapped_column(String(128))
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_ref_json: Mapped[str] = mapped_column(Text, nullable=False)
+    media_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_path: Mapped[str] = mapped_column(Text, nullable=False)
+    frame_index: Mapped[int | None] = mapped_column(BigInteger)
+    image_sha256: Mapped[str | None] = mapped_column(String(64))
+    class_name: Mapped[str | None] = mapped_column(String(160))
+    feedback_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default='pending')
+    dismiss_reason: Mapped[str | None] = mapped_column(String(500))
+    target_batch_id: Mapped[str | None] = mapped_column(String(128))
+    target_frame_id: Mapped[str | None] = mapped_column(String(160))
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now, nullable=False)
 
 
 class AnnotationImageRecord(Base, TimestampMixin):

@@ -28,6 +28,7 @@ from yolo_factory.migrations.video_collection_indexes import migrate_video_colle
 from yolo_factory.migrations.training_run_indexes import migrate_training_run_indexes
 from yolo_factory.migrations.training_run_note import migrate_training_run_note
 from yolo_factory.migrations.business_ownership import migrate_business_ownership
+from yolo_factory.migrations.hard_examples import migrate_hard_examples
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ def create_registry(path: Path) -> Registry:
     migrate_training_run_indexes(path)
     migrate_training_run_note(path)
     migrate_business_ownership(path)
+    migrate_hard_examples(path)
     return Registry(
         engine=engine,
         sessions=sessionmaker(bind=engine, expire_on_commit=False),

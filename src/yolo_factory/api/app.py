@@ -200,6 +200,7 @@ from yolo_factory.ai.service import AiConnectionService, secret_box_for
 from yolo_factory.feedback import service as feedback_service
 from yolo_factory.feedback.releases import ensure_current_release
 from yolo_factory.feedback.router import register_feedback_routes, resolve_actor
+from yolo_factory.hard_examples.router import register_hard_example_routes
 
 project_root = Path(__file__).resolve().parents[3]
 
@@ -5222,4 +5223,5 @@ def create_app(
             "release_path": str(result.release_path.relative_to(root).as_posix())
         }
 
+    register_hard_example_routes(app)
     return app
