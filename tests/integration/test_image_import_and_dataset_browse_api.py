@@ -136,6 +136,12 @@ def test_paginates_frames_and_bulk_updates_all_matching_except_exclusions(tmp_pa
                 break
             time.sleep(0.02)
         assert job["status"] == "completed", job
+        from sqlalchemy import select
+        from yolo_factory.auth.models import AuditEvent
+        with session_scope(registry) as session:
+            event = session.scalar(select(AuditEvent).where(AuditEvent.action == 'frame.bulk_reject', AuditEvent.target_id == 'bulk-images'))
+            assert event is not None
+            assert json.loads(event.detail_json)['job_id'] == job_id
 
         refreshed = client.get("/api/frame-batches/bulk-images/frames", params={"page": 1, "page_size": 10}).json()
         assert refreshed["status_counts"]["selected"] == 1
@@ -200,6 +206,13 @@ def test_appends_images_and_manages_seven_day_recycle_bin(tmp_path: Path) -> Non
     assert restored.json()["affected_count"] == 1
     assert purged.status_code == 200
     assert purged.json()["deleted_count"] == 1
+    from sqlalchemy import select
+    from yolo_factory.auth.models import AuditEvent
+    with session_scope(registry) as session:
+        events = list(session.scalars(select(AuditEvent).where(AuditEvent.target_id.in_(['append-images', second_id]))))
+        actions = {event.action for event in events}
+        assert {'batch.image_import', 'batch.append_images', 'frame.trash', 'frame.restore', 'frame.delete'} <= actions
+        assert all(event.actor_username == 'system' for event in events)
 
 
 def test_trashes_selection_by_filename_across_pages(tmp_path: Path) -> None:

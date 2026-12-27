@@ -82,6 +82,14 @@ def test_runs_inference_with_published_model_and_serves_artifact(tmp_path: Path)
         artifact = client.get("/api/artifacts", params={"path": payload["result"]["media"][0]})
         assert artifact.status_code == 200
         assert artifact.content == b"image"
+        from sqlalchemy import select
+        from yolo_factory.auth.models import AuditEvent
+        from yolo_factory.registry.database import session_scope
+        from yolo_factory.registry.models import InferenceRunRecord
+        with session_scope(client.app.state.registry) as session:
+            record = session.get(InferenceRunRecord, payload['id'])
+            assert record.created_by == record.updated_by == 'system'
+            assert session.scalar(select(AuditEvent).where(AuditEvent.target_id == payload['id'], AuditEvent.action == 'inference.create')) is not None
 
 
 @pytest.mark.parametrize("names", [["a.jpg", "b.mp4"], ["a.mp4", "b.avi"], ["a.jpg", "b.png"]])

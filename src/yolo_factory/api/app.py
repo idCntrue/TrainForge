@@ -22,6 +22,7 @@ from PIL import Image, ImageOps
 from sqlalchemy import delete, func, select
 
 from yolo_factory.api.jobs import job_tracker as fallback_job_tracker, JobStatus, JobTracker
+from yolo_factory.api.business_audit import BusinessAuditRoute
 from yolo_factory.api.system_status import system_status
 from yolo_factory.api.task_metadata import decode_task_classes, encode_task_classes
 from yolo_factory.api.queries import (
@@ -909,6 +910,7 @@ def create_app(
         redoc_url="/redoc" if docs_enabled else None,
         openapi_url="/openapi.json" if docs_enabled else None,
     )
+    app.router.route_class = BusinessAuditRoute
     app.state.storage_root = root
     app.state.registry = registry
     app.state.job_tracker = job_tracker
@@ -3974,9 +3976,10 @@ def create_app(
         )
 
     @app.post("/api/annotation-images/{frame_id}/shapes", response_model=AnnotationImageResponse, status_code=201)
-    def create_annotation_shape(frame_id: str, req: AnnotationShapeMutationRequest) -> AnnotationImageResponse:
+    def create_annotation_shape(frame_id: str, req: AnnotationShapeMutationRequest, request: Request) -> AnnotationImageResponse:
         try:
-            _, image = annotation_repository.create_shape(frame_id, revision=req.revision, class_id=req.class_id, class_name=req.class_name, shape_type=req.shape_type, coordinates=req.coordinates, source=req.source)
+            shape, image = annotation_repository.create_shape(frame_id, revision=req.revision, class_id=req.class_id, class_name=req.class_name, shape_type=req.shape_type, coordinates=req.coordinates, source=req.source)
+            request.state.audit_shape_id = shape.id
             return _annotation_response(image)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="annotation image not found") from exc
@@ -4643,6 +4646,7 @@ def create_app(
             "uploaded_count": len(files),
             "filenames": filenames,
             "batch_id": batch_id if extract else None,
+            "collection_id": collection_id,
         }
 
     @app.post("/api/frame-batches/{batch_id}/videos", status_code=202)
@@ -5188,7 +5192,7 @@ def create_app(
 
     @app.post("/api/dataset-releases")
     @heavy_operation("dataset-release")
-    def release_new_dataset(req: DatasetReleaseRequest) -> dict:
+    def release_new_dataset(req: DatasetReleaseRequest, request: Request) -> dict:
         from yolo_factory.datasets.release import release_dataset
         from yolo_factory.integrations.dvc import DvcAdapter
 
@@ -5209,6 +5213,7 @@ def create_app(
                 split_seed=req.split_seed,
                 split_mode=req.split_mode,
                 base_release_id=req.base_release_id,
+                actor_id=(request.state.auth_user.id if authentication_enabled else 'system'),
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

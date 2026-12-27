@@ -75,12 +75,17 @@ def _set_status(
     registry: Registry,
     release_id: str,
     status: str,
+    *, actor_id: str | None = None,
 ) -> None:
     with session_scope(registry) as session:
         release = session.get(DatasetRelease, release_id)
         if release is None:
             raise ValueError(f"unknown dataset release: {release_id}")
         release.status = status
+        if actor_id is not None:
+            release.updated_by = actor_id
+            if status == 'published':
+                release.published_by = actor_id
 
 
 def release_dataset(
@@ -96,6 +101,7 @@ def release_dataset(
     split_seed: int = 42,
     split_mode: str = "baseline",
     base_release_id: str | None = None,
+    actor_id: str | None = None,
 ) -> DatasetReleaseResult:
     if SEMANTIC_VERSION.fullmatch(version) is None:
         raise ValueError(f"invalid semantic version: {version}")
@@ -119,7 +125,7 @@ def release_dataset(
                 dvc.add(release_path)
             except Exception:
                 raise
-            _set_status(registry, release_id, "published")
+            _set_status(registry, release_id, "published", actor_id=actor_id)
             return DatasetReleaseResult(release_id, release_path, version, "published")
         source_zip = storage_root / annotation_export.zip_path
         source_root = source_zip.parent / "extracted"
@@ -270,11 +276,13 @@ def release_dataset(
                 version=version,
                 release_path=release_path.relative_to(storage_root).as_posix(),
                 status="dvc_failed",
+                created_by=actor_id,
+                updated_by=actor_id,
             )
         )
     try:
         dvc.add(release_path)
     except Exception:
         raise
-    _set_status(registry, release_id, "published")
+    _set_status(registry, release_id, "published", actor_id=actor_id)
     return DatasetReleaseResult(release_id, release_path, version, "published")

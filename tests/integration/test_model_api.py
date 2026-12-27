@@ -115,6 +115,15 @@ def test_registers_gates_publishes_and_archives_model(tmp_path: Path) -> None:
 
         archived = client.post(f"/api/model-versions/{model_id}/archive")
         assert archived.json()["status"] == "archived"
+        from sqlalchemy import select
+        from yolo_factory.auth.models import AuditEvent
+        from yolo_factory.registry.database import session_scope
+        from yolo_factory.registry.models import ModelVersionRecord
+        with session_scope(client.app.state.registry) as session:
+            model = session.get(ModelVersionRecord, model_id)
+            assert model.created_by == model.updated_by == model.published_by == 'system'
+            actions = set(session.scalars(select(AuditEvent.action).where(AuditEvent.target_id == model_id)))
+            assert {'model.create', 'model.gates', 'model.publish', 'model.archive'} <= actions
 
 
 def test_mask_mismatch_blocks_publication(tmp_path: Path) -> None:

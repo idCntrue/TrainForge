@@ -633,6 +633,22 @@ def test_creates_lists_and_reloads_training_run(tmp_path: Path) -> None:
         assert client.get(f"/api/training-runs/{run_id}").status_code == 200
 
 
+def test_local_training_creation_records_owner_and_audit(tmp_path: Path) -> None:
+    from yolo_factory.auth.models import AuditEvent
+    from sqlalchemy import select
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)
+    with TestClient(app) as client:
+        response = client.post('/api/training-runs', json=_request())
+        assert response.status_code == 201, response.text
+        run_id = response.json()['id']
+        with session_scope(app.state.registry) as session:
+            record = session.get(TrainingRunRecord, run_id)
+            assert record.created_by == record.updated_by == 'system'
+            event = session.scalar(select(AuditEvent).where(AuditEvent.action == 'training.create', AuditEvent.target_id == run_id))
+            assert event is not None and event.actor_username == 'system'
+
+
 def test_refreshes_run_until_completed(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     with TestClient(create_app(storage_root=storage, training_engine="simulation", training_step_seconds=0.01)) as client:

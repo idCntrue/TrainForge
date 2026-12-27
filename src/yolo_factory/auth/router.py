@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -266,11 +267,13 @@ def register_auth_routes(app: FastAPI) -> None:
     def list_audit_events(
         action: str | None = Query(default=None, max_length=64),
         actor: str | None = Query(default=None, max_length=64),
+        start: datetime | None = None,
+        end: datetime | None = None,
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=50, ge=1, le=200),
     ) -> AuditEventPageResponse:
         events, total = service.list_audit_events(
-            action=action, actor=actor, page=page, page_size=page_size
+            action=action, actor=actor, start=start, end=end, page=page, page_size=page_size
         )
         items = []
         for event in events:

@@ -377,6 +377,26 @@ def test_member_cannot_reach_admin_endpoints(storage: Path, monkeypatch) -> None
     assert member.get("/api/admin/users").status_code == 403
 
 
+def test_member_cannot_read_audit_after_password_change(storage: Path, monkeypatch) -> None:
+    from yolo_factory.auth.models import AuditEvent
+    monkeypatch.setenv('YOLO_FACTORY_TASK_CONFIG_DIR', str(storage / 'configs'))
+    app = make_app(storage, monkeypatch)
+    admin = TestClient(app)
+    login(admin)
+    _create_member(admin)
+    member = TestClient(app)
+    assert login(member, 'alice', 'alice12345').status_code == 200
+    assert member.post('/api/auth/password', json={'current_password': 'alice12345', 'new_password': 'aliceNew12345'}).status_code == 200
+    created = member.post('/api/tasks', json={'id': 'member-task', 'task_type': 'detect', 'classes': ['defect']})
+    assert created.status_code == 201, created.text
+    with session_scope(app.state.registry) as session:
+        event = session.scalar(select(AuditEvent).where(AuditEvent.action == 'task.create', AuditEvent.target_id == 'member-task'))
+        assert event.actor_username == 'alice'
+    response = member.get('/api/admin/audit-events', params={'actor': 'admin'})
+    assert response.status_code == 403
+    assert response.json()['detail']['code'] == 'forbidden'
+
+
 def test_created_member_must_change_password_first(storage: Path, monkeypatch) -> None:
     app = make_app(storage, monkeypatch)
     admin_client = TestClient(app)
@@ -563,6 +583,60 @@ def test_audit_log_records_login_and_user_changes(storage: Path, monkeypatch) ->
     actions = {event["action"] for event in events}
     assert "auth.login.success" in actions
     assert "user.created" in actions
+
+
+def test_business_task_audit_ownership_and_filters(storage: Path, monkeypatch) -> None:
+    from yolo_factory.registry.models import Task
+    monkeypatch.setenv('YOLO_FACTORY_TASK_CONFIG_DIR', str(storage / 'configs'))
+    app = make_app(storage, monkeypatch)
+    with TestClient(app) as client:
+        assert login(client).status_code == 200
+        created = client.post('/api/tasks', json={'id': 'audit-task', 'task_type': 'detect', 'classes': ['defect']})
+        assert created.status_code == 201, created.text
+        changed = client.patch('/api/tasks/audit-task', json={'append_classes': [{'name': 'crack', 'display_name': '裂纹'}]})
+        assert changed.status_code == 200, changed.text
+        events = client.get('/api/admin/audit-events', params={'actor': 'admin', 'action': 'task.', 'start': '2000-01-01T00:00:00Z', 'end': '2100-01-01T00:00:00Z'}).json()
+        assert events['total'] == 2
+        assert {item['action'] for item in events['items']} == {'task.create', 'task.classes_append'}
+        assert all(item['target_id'] == 'audit-task' for item in events['items'])
+        assert all(set(item['detail']) == {'summary'} for item in events['items'])
+        assert '裂纹' not in str(events)
+        assert len(client.get('/api/admin/audit-events', params={'action': 'task.', 'page_size': 1, 'page': 2}).json()['items']) == 1
+        assert client.get('/api/admin/audit-events', params={'action': 'task.', 'end': '2000-01-01T00:00:00Z'}).json()['total'] == 0
+        with session_scope(app.state.registry) as session:
+            task = session.get(Task, 'audit-task')
+            admin = session.scalar(select(User).where(User.username == 'admin'))
+            assert task.created_by == task.updated_by == admin.id
+
+
+def test_business_audit_local_actor_and_audit_failure_do_not_block_writes(storage: Path, monkeypatch) -> None:
+    from contextlib import contextmanager
+    from yolo_factory.auth.models import AuditEvent
+    from yolo_factory.registry.models import Task
+    from yolo_factory.api import business_audit
+
+    app = create_app(storage_root=storage, task_config_dir=storage / 'configs', training_engine='simulation', auth_enabled=False)
+    configured = {(method, route.path) for route in app.routes if isinstance(route, APIRoute) for method in route.methods}
+    assert set(business_audit.ROUTES) <= configured
+    with TestClient(app) as client:
+        response = client.post('/api/tasks', json={'id': 'local-one', 'task_type': 'detect', 'classes': ['defect']})
+        assert response.status_code == 201, response.text
+        assert client.post('/api/recycle-bin/purge-expired').status_code == 200
+        with session_scope(app.state.registry) as session:
+            event = session.scalar(select(AuditEvent).where(AuditEvent.action == 'task.create'))
+            assert event.actor_username == 'system'
+            assert session.get(Task, 'local-one').created_by == 'system'
+            cleanup = session.scalar(select(AuditEvent).where(AuditEvent.action == 'frame.purge_expired'))
+            assert cleanup.target_type == 'recycle_bin' and cleanup.target_id == 'expired'
+        @contextmanager
+        def fail_audit(_registry):
+            raise OSError('audit unavailable')
+            yield
+        monkeypatch.setattr(business_audit, 'session_scope', fail_audit)
+        response = client.post('/api/tasks', json={'id': 'local-two', 'task_type': 'detect', 'classes': ['defect']})
+        assert response.status_code == 201
+        with session_scope(app.state.registry) as session:
+            assert session.get(Task, 'local-two') is not None
 
 
 def test_login_never_stores_raw_password(storage: Path, monkeypatch) -> None:

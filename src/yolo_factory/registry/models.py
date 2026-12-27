@@ -24,6 +24,8 @@ class Task(Base, TimestampMixin):
     task_type: Mapped[str] = mapped_column(String(16), nullable=False)
     annotation_format: Mapped[str] = mapped_column(String(32), nullable=False)
     classes_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
 
 
 class TaskClassExample(Base, TimestampMixin):
@@ -211,12 +213,17 @@ class DatasetRelease(Base, TimestampMixin):
     display_name: Mapped[str | None] = mapped_column(String(200))
     release_path: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    published_by: Mapped[str | None] = mapped_column(String(64))
 
 
 class TrainingRunRecord(Base, TimestampMixin):
     __tablename__ = "training_runs"
 
     id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     task_type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     dataset_release_id: Mapped[str] = mapped_column(
@@ -252,6 +259,9 @@ class ModelVersionRecord(Base, TimestampMixin):
     )
 
     id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    published_by: Mapped[str | None] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     version: Mapped[str] = mapped_column(String(64), nullable=False)
     task_type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
@@ -293,6 +303,8 @@ class InferenceRunRecord(Base, TimestampMixin):
     )
 
     id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
     model_version_id: Mapped[str | None] = mapped_column(ForeignKey("model_versions.id", ondelete="RESTRICT"), index=True)
     imported_model_id: Mapped[str | None] = mapped_column(ForeignKey("imported_models.id", ondelete="RESTRICT"), index=True)
     mode: Mapped[str] = mapped_column(String(16), nullable=False)

@@ -48,6 +48,16 @@ def test_native_annotation_crud_status_and_export(tmp_path: Path, monkeypatch) -
 
         reviewed = client.post("/api/annotation-images/frame/status", json={"revision": 1, "status": "reviewed"})
         assert reviewed.json()["status"] == "reviewed"
+        from sqlalchemy import select
+        from yolo_factory.auth.models import AuditEvent
+        with session_scope(client.app.state.registry) as session:
+            shape_id = created.json()['shapes'][0]['id']
+            events = list(session.scalars(select(AuditEvent).where(AuditEvent.target_id.in_(['frame', shape_id]))))
+            assert {'annotation.create', 'annotation.reviewed'} <= {event.action for event in events}
+            create_event = next(event for event in events if event.action == 'annotation.create')
+            assert create_event.target_id == shape_id and json.loads(create_event.detail_json)['frame_id'] == 'frame'
+            assert all('coordinates' not in event.detail_json for event in events)
+            assert not session.scalar(select(AuditEvent).where(AuditEvent.action == 'annotation.delete'))
         exported = client.post("/api/annotation-exports/native", json={"task_id": "inspection", "export_name": "native-1"})
         assert exported.status_code == 201
         assert exported.json()["sample_count"] == 1

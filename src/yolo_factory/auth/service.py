@@ -843,6 +843,8 @@ class AuthService:
         *,
         action: str | None = None,
         actor: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[AuditEvent], int]:
@@ -856,6 +858,10 @@ class AuthService:
                 statement = statement.where(
                     func.lower(AuditEvent.actor_username) == actor.strip().lower()
                 )
+            if start is not None:
+                statement = statement.where(AuditEvent.created_at >= start)
+            if end is not None:
+                statement = statement.where(AuditEvent.created_at <= end)
             total = session.scalar(
                 select(func.count()).select_from(statement.subquery())
             ) or 0

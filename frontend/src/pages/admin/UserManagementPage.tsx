@@ -3,6 +3,7 @@ import {
   Button,
   Card,
   Descriptions,
+  DatePicker,
   Form,
   Input,
   Modal,
@@ -52,6 +53,10 @@ export default function UserManagementPage() {
   const [auditTotal, setAuditTotal] = useState(0)
   const [auditPage, setAuditPage] = useState(1)
   const [auditLoading, setAuditLoading] = useState(false)
+  const [auditAction, setAuditAction] = useState('')
+  const [auditActor, setAuditActor] = useState('')
+  const [auditStart, setAuditStart] = useState<string>()
+  const [auditEnd, setAuditEnd] = useState<string>()
 
   const [createForm] = Form.useForm()
   const [editForm] = Form.useForm()
@@ -87,7 +92,7 @@ export default function UserManagementPage() {
     const seq = ++auditRequestSeq.current
     setAuditLoading(true)
     try {
-      const data = await authApi.listAuditEvents({ page: auditPage, pageSize: 50 })
+      const data = await authApi.listAuditEvents({ page: auditPage, pageSize: 50, action: auditAction || undefined, actor: auditActor || undefined, start: auditStart, end: auditEnd })
       if (seq !== auditRequestSeq.current) return
       setAudit(data.items)
       setAuditTotal(data.total)
@@ -97,7 +102,7 @@ export default function UserManagementPage() {
     } finally {
       if (seq === auditRequestSeq.current) setAuditLoading(false)
     }
-  }, [auditPage])
+  }, [auditPage, auditAction, auditActor, auditStart, auditEnd])
 
   useEffect(() => {
     void loadUsers()
@@ -284,7 +289,7 @@ export default function UserManagementPage() {
   const auditColumns: ColumnsType<AuditEvent> = [
     { title: '时间', dataIndex: 'created_at', width: 180, render: (value: string) => formatTime(value) },
     { title: '操作者', dataIndex: 'actor_username', width: 140, render: (value: string) => value || 'system' },
-    { title: '动作', dataIndex: 'action', width: 220, render: (value: string) => <code>{value}</code> },
+    { title: '动作', dataIndex: 'action', width: 220, render: (value: string, record) => <Space direction="vertical" size={0}><Text>{typeof record.detail?.summary === 'string' ? record.detail.summary : value}</Text><Text type="secondary" code>{value}</Text></Space> },
     {
       title: '对象',
       key: 'target',
@@ -374,6 +379,12 @@ export default function UserManagementPage() {
               key: 'audit',
               label: '审计日志',
               children: (
+                <Space direction="vertical" style={{ width: '100%' }}>
+                <Space wrap>
+                  <Input.Search allowClear placeholder="动作代码" onSearch={(value) => { setAuditPage(1); setAuditAction(value.trim()) }} />
+                  <Input.Search allowClear placeholder="操作者" onSearch={(value) => { setAuditPage(1); setAuditActor(value.trim()) }} />
+                  <DatePicker.RangePicker showTime placeholder={['开始时间', '结束时间']} onChange={(values) => { setAuditPage(1); setAuditStart(values?.[0]?.toISOString()); setAuditEnd(values?.[1]?.toISOString()) }} />
+                </Space>
                 <Table
                   rowKey="id"
                   size="middle"
@@ -388,6 +399,7 @@ export default function UserManagementPage() {
                     onChange: setAuditPage,
                   }}
                 />
+                </Space>
               ),
             },
           ]}

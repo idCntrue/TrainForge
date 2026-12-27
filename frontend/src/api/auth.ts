@@ -135,12 +135,16 @@ export const authApi = {
   listAuditEvents(params: {
     action?: string
     actor?: string
+    start?: string
+    end?: string
     page?: number
     pageSize?: number
   }): Promise<AuditEventPage> {
     const search = new URLSearchParams()
     if (params.action) search.set('action', params.action)
     if (params.actor) search.set('actor', params.actor)
+    if (params.start) search.set('start', params.start)
+    if (params.end) search.set('end', params.end)
     search.set('page', String(params.page ?? 1))
     search.set('page_size', String(params.pageSize ?? 50))
     return request(`/admin/audit-events?${search.toString()}`)
