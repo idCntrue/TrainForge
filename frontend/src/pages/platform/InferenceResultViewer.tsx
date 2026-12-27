@@ -5,6 +5,7 @@ import { Braces, ChevronLeft, ChevronRight, Download } from 'lucide-react'
 import { api, type FalseAlarmResult } from '../../api'
 import type { InferenceRun } from '../../platform/types'
 import { HardExampleActions } from './HardExampleActions'
+import { estimateVideoFrame } from './inferenceFramePosition'
 import { buildArtifactDownloads, downloadFilename, fileKind } from './inferenceFiles'
 import {
   canNavigateInferenceResults,
@@ -49,7 +50,8 @@ export function InferenceResultViewer({
     return () => { cancelled = true }
   }, [run.id])
   const [activeIndex, setActiveIndex] = useState(0)
-  const [activeFrameIndex, setActiveFrameIndex] = useState(0)
+  const [activeFrameIndex, setActiveFrameIndex] = useState<number | null>(null)
+  const [manualFrame, setManualFrame] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const touchStartX = useRef<number | null>(null)
   const thumbnailRefs = useRef<Array<HTMLButtonElement | null>>([])
@@ -59,7 +61,7 @@ export function InferenceResultViewer({
   const activeResult = run.results[safeIndex]
 
   useEffect(() => setActiveIndex(0), [run.id])
-  useEffect(() => setActiveFrameIndex(0), [run.id, activeIndex])
+  useEffect(() => { setActiveFrameIndex(null); setManualFrame(false) }, [run.id, activeIndex])
   useEffect(() => {
     setActiveIndex((current) => clampInferenceResultIndex(current, resultCount))
   }, [resultCount])
@@ -161,7 +163,7 @@ export function InferenceResultViewer({
           />)}
         </svg>
       </div> : <img src={mediaUrl} alt={`${filename} 推理结果预览`} />)}
-      {previewKind === 'video' && mediaUrl && <video src={mediaUrl} controls preload="metadata" playsInline />}
+      {previewKind === 'video' && mediaUrl && <video src={mediaUrl} controls preload="metadata" playsInline onTimeUpdate={(event) => { if (!manualFrame) setActiveFrameIndex(estimateVideoFrame(event.currentTarget.currentTime, event.currentTarget.duration, activeResult.frameCount)) }} />}
       {previewKind === 'none' && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={activeResult.status === 'failed' ? `素材处理失败：${activeResult.error ?? '未知错误'}` : '本次结果没有可预览媒体'} />}
     </div>
 
@@ -171,7 +173,7 @@ export function InferenceResultViewer({
         <span>{activeResult.summary} · 推理 {activeResult.durationMs.toFixed(1)} ms</span>
       </div>
       <div className="inference-result-actions">
-        <HardExampleActions run={run} result={activeResult} frameIndex={activeFrameIndex} />
+        <HardExampleActions run={run} result={activeResult} frameIndex={activeFrameIndex} frameSource={manualFrame ? 'manual' : activeFrameIndex === null ? 'unavailable' : 'estimated'} />
         {previewKind !== 'video' && activeResult.kind !== 'video' && run.mode !== 'video' && <label className="inference-mask-toggle">
           <Switch size="small" checked={showStructuredMasks} onChange={onStructuredMasksChange} />
           <span>结构化掩膜</span>
@@ -222,7 +224,7 @@ export function InferenceResultViewer({
         </Tooltip>
       })}
     </div>}
-    {activeResult.kind === 'video' && !!activeResult.frames?.length && <details className="inference-frame-details"><summary>逐帧检出明细（{activeResult.frames.length} 帧）</summary><div>{activeResult.frames.map((frame) => <div key={frame.index}><Button size="small" type={activeFrameIndex === frame.index ? 'primary' : 'text'} onClick={() => setActiveFrameIndex(frame.index)}>第 {frame.index + 1} 帧 · 检出 {frame.detections}</Button></div>)}</div></details>}
+    {activeResult.kind === 'video' && !!activeResult.frames?.length && <details className="inference-frame-details"><summary>逐帧检出明细（{activeResult.frames.length} 帧）</summary><div>{manualFrame && <Button size="small" onClick={() => { setManualFrame(false); setActiveFrameIndex(null) }}>跟随播放位置</Button>}{activeResult.frames.map((frame) => <div key={frame.index}><Button size="small" type={activeFrameIndex === frame.index ? 'primary' : 'text'} onClick={() => { setManualFrame(true); setActiveFrameIndex(frame.index) }}>第 {frame.index + 1} 帧 · 检出 {frame.detections}</Button></div>)}</div></details>}
     {activeResult.kind !== 'video' && activeResult.detectionItems.length > 0 && <div className="inference-detection-list">{activeResult.detectionItems.map((item, index) => <div key={index}>{item.className} · {(item.confidence * 100).toFixed(1)}%</div>)}</div>}
     <Drawer title="推理原始结构" open={inspectorOpen} onClose={() => setInspectorOpen(false)} width={640} destroyOnHidden>
       <Tabs items={[

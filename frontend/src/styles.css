@@ -380,7 +380,8 @@ button, input { font: inherit; }
 .inference-history-progress { display: flex; flex-direction: column; gap: 2px; }
 .inference-history-progress .ant-progress { margin: 0; }
 .inference-history-progress small { color: #74817d; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inference-history-actions { display: flex; align-items: center; gap: 6px; }
+.inference-history-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 6px; }
+.inference-history-actions [role="status"] { flex-basis: 100%; overflow-wrap: anywhere; }
 .inference-history-foot { display: flex; justify-content: flex-end; padding-top: 14px; }
 .inference-preview-status { display: flex; align-items: center; gap: 8px; }
 .inference-preview-status .ant-tag { margin: 0; }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, Checkbox, Col, Empty, Form, Input, Modal, Pagination, Row, Select, Space, Spin, Tag, Typography, message } from 'antd'
 import { api, type HardExample, type HardExampleLineage, type TaskSummary } from '../../api'
 import type { WorkflowNavigate } from '../../workflowHandoff'
+import { hardExampleSourceSearch } from './hardExampleLinks'
 
 const sources: Record<string, string> = { inference_feedback: '推理反馈', threshold_error: '阈值错例', false_alarm: '误报报警帧', low_confidence: '低置信候选' }
 const types: Record<string, string> = { false_positive: '误检', false_negative: '漏检', wrong_class: '错类', low_confidence: '低置信', other: '其他' }
@@ -69,7 +70,7 @@ export default function HardExamplesPage({ onNavigate }: { onNavigate: WorkflowN
         <Space align="start" style={{ maxWidth: '100%' }}><img src={api.hardExampleThumbnail(item.id)} alt="难例缩略图" loading="lazy" style={{ width: 96, height: 72, objectFit: 'cover', borderRadius: 8 }} /><div style={{ minWidth: 0, overflowWrap: 'anywhere' }}><strong>{sources[item.source_type] ?? item.source_type}</strong><p>{item.source_summary}</p><Tag>{types[item.feedback_type] ?? item.feedback_type}</Tag>{item.class_name && <Tag>{item.class_name}</Tag>}</div></Space>
         {item.note && <p>{item.note}</p>}<p>任务：{tasks.find((task) => task.id === item.task_id)?.display_name || item.task_id || '未指定'} · {new Date(item.created_at).toLocaleString('zh-CN')}</p>
         {Boolean(item.source_ref.inference_run_id || item.source_ref.evaluation_id) && <p>来源记录：{String(item.source_ref.inference_run_id || item.source_ref.evaluation_id)}</p>}
-        <Space wrap>{item.status === 'pending' && <><Button size="small" onClick={() => setImportIds([item.id])}>转入标注</Button><Button size="small" onClick={() => setIgnoreIds([item.id])}>忽略</Button></>}{item.status === 'ignored' && <Button size="small" onClick={() => void execute('restore', [item.id])}>恢复</Button>}{item.target_batch_id && <Button size="small" onClick={() => void showLineage(item)}>来源追踪</Button>}{Boolean(item.source_ref.inference_run_id) && <Button size="small" onClick={() => onNavigate('inference')}>打开推理页</Button>}{Boolean(item.source_ref.evaluation_id) && <Button size="small" onClick={() => onNavigate('evaluation')}>打开评估页</Button>}</Space>
+        <Space wrap>{item.status === 'pending' && <><Button size="small" onClick={() => setImportIds([item.id])}>转入标注</Button><Button size="small" onClick={() => setIgnoreIds([item.id])}>忽略</Button></>}{item.status === 'ignored' && <Button size="small" onClick={() => void execute('restore', [item.id])}>恢复</Button>}{item.target_batch_id && <Button size="small" onClick={() => void showLineage(item)}>来源追踪</Button>}{Boolean(item.source_ref.inference_run_id) && <Button size="small" onClick={() => onNavigate('inference', { search: hardExampleSourceSearch('inference', String(item.source_ref.inference_run_id)) })}>打开推理页</Button>}{Boolean(item.source_ref.evaluation_id) && <Button size="small" onClick={() => onNavigate('evaluation', { search: hardExampleSourceSearch('evaluation', String(item.source_ref.evaluation_id)) })}>打开评估页</Button>}</Space>
       </Card>
     </Col>)}</Row>}
     <Pagination style={{ marginTop: 16 }} current={page} pageSize={12} total={total} showSizeChanger={false} onChange={(value) => { setPage(value); setSelected([]) }} />

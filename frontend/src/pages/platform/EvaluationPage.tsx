@@ -41,6 +41,7 @@ import { platformRepository } from '../../platform/repository'
 import type { ModelArtifact } from '../../platform/types'
 import { annotationFrameSearch, type WorkflowNavigate } from '../../workflowHandoff'
 import { ERROR_FILTER_OPTIONS, errorJumpNote, matchesErrorFilter, type ErrorFilter } from './thresholdErrorPresentation'
+import { hardExampleSourceId } from './hardExampleLinks'
 
 const POLL_MS = 2000
 const statusColors: Record<string, string> = {
@@ -76,25 +77,42 @@ function useEvaluationPolling(
 }
 
 export default function EvaluationPage({ onNavigate }: { onNavigate?: WorkflowNavigate }) {
+  const [initialRun, setInitialRun] = useState<EvaluationRunApiResponse | null>(null)
+  const [activeTab, setActiveTab] = useState('threshold')
+  const [linkLoading, setLinkLoading] = useState(() => typeof window !== 'undefined' && Boolean(hardExampleSourceId('evaluation', window.location.search)))
+  const [linkError, setLinkError] = useState('')
+  useEffect(() => {
+    const id = hardExampleSourceId('evaluation', window.location.search)
+    if (!id) return
+    let active = true
+    api.getEvaluation(id).then((detail) => {
+      if (!active) return
+      setInitialRun(detail); setActiveTab(detail.kind)
+    }).catch((error) => { if (active) setLinkError(error instanceof Error ? error.message : '评估记录加载失败') })
+      .finally(() => { if (active) setLinkLoading(false) })
+    return () => { active = false }
+  }, [])
   return <div className="platform-stack evaluation-page">
     <PageHeader
       title="模型评估"
       description="用生产 ONNX 推理路径跑出来的两条证据：推荐置信度阈值，以及无目标素材上的误报率。"
     />
-    <Tabs
+    {linkError && <Alert type="error" showIcon message="来源评估记录加载失败" description={linkError} />}
+    {linkLoading ? <Spin tip="正在加载来源评估记录"><div style={{ minHeight: 80 }} /></Spin> : <Tabs
+      activeKey={activeTab} onChange={setActiveTab}
       items={[
-        { key: 'threshold', label: '阈值推荐', children: <ThresholdTab onNavigate={onNavigate} /> },
-        { key: 'false_alarm', label: '误报测试', children: <FalseAlarmTab /> },
+        { key: 'threshold', label: '阈值推荐', children: <ThresholdTab onNavigate={onNavigate} initialRun={initialRun?.kind === 'threshold' ? initialRun : null} /> },
+        { key: 'false_alarm', label: '误报测试', children: <FalseAlarmTab initialRun={initialRun?.kind === 'false_alarm' ? initialRun : null} /> },
       ]}
-    />
+    />}
   </div>
 }
 
-function ThresholdTab({ onNavigate }: { onNavigate?: WorkflowNavigate }) {
+function ThresholdTab({ onNavigate, initialRun }: { onNavigate?: WorkflowNavigate; initialRun: EvaluationRunApiResponse | null }) {
   const [form] = Form.useForm()
   const [models, setModels] = useState<ModelArtifact[]>([])
   const [runs, setRuns] = useState<EvaluationRunApiResponse[]>([])
-  const [run, setRun] = useState<EvaluationRunApiResponse | null>(null)
+  const [run, setRun] = useState<EvaluationRunApiResponse | null>(initialRun)
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const modelId = Form.useWatch('modelId', form) as string | undefined
@@ -110,7 +128,7 @@ function ThresholdTab({ onNavigate }: { onNavigate?: WorkflowNavigate }) {
     platformRepository.listModels({})
       .then((items) => {
         setModels(items)
-        const first = items.find((model) => model.status === 'published') ?? items[0]
+        const first = items.find((model) => model.id === initialRun?.model_version_id) ?? items.find((model) => model.status === 'published') ?? items[0]
         if (first) form.setFieldValue('modelId', first.id)
       })
       .catch((error) => message.error(error instanceof Error ? error.message : '模型清单加载失败'))
@@ -135,8 +153,8 @@ function ThresholdTab({ onNavigate }: { onNavigate?: WorkflowNavigate }) {
   }
 
   useEffect(() => {
-    if (modelId) loadHistory(modelId)
-    else { setRuns([]); setRun(null) }
+    if (modelId) loadHistory(modelId, !initialRun || modelId !== initialRun.model_version_id)
+    else { setRuns([]); if (!initialRun) setRun(null) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId])
 
@@ -389,11 +407,11 @@ function ErrorImageCard({ image, datasetReleaseId, taskId, onNavigate, checked, 
   </div>
 }
 
-function FalseAlarmTab() {
+function FalseAlarmTab({ initialRun }: { initialRun: EvaluationRunApiResponse | null }) {
   const [form] = Form.useForm()
   const [videoRuns, setVideoRuns] = useState<InferenceRunApiResponse[]>([])
   const [tasks, setTasks] = useState<TaskSummary[]>([])
-  const [run, setRun] = useState<EvaluationRunApiResponse | null>(null)
+  const [run, setRun] = useState<EvaluationRunApiResponse | null>(initialRun)
   const [submitting, setSubmitting] = useState(false)
   const [selectedFrames, setSelectedFrames] = useState<number[]>([])
   const [taskId, setTaskId] = useState<string>()

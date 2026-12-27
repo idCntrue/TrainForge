@@ -16,6 +16,8 @@ import { InferencePreviewContent } from './InferencePreviewContent'
 import { createPreviewRequestTracker } from './inferencePreviewState'
 import { InferenceSourcePicker } from './InferenceSourcePicker'
 import { InferenceBulkActions } from './InferenceBulkActions'
+import { MiningButton } from './HardExampleActions'
+import { hardExampleSourceId } from './hardExampleLinks'
 import { inferMode, modeLabel, sourceSummary } from './inferenceFiles'
 import {
   formatRunDuration,
@@ -244,6 +246,20 @@ export default function InferencePage() {
     } finally { if (previewRequests.current.isCurrent(requestId)) setDetailLoading(false) }
   }
 
+  useEffect(() => {
+    const id = hardExampleSourceId('inference', window.location.search)
+    if (!id) return
+    const requestId = previewRequests.current.start()
+    setWorkspaceTab('result'); setDetailLoading(true); setDetailError(undefined)
+    api.getInferenceRun(id, true).then((detail) => {
+      if (!previewRequests.current.isCurrent(requestId)) return
+      retryTarget.current = { id: detail.id, mode: detail.mode, status: detail.status }
+      setRun(mapInference(detail))
+    }).catch((error) => {
+      if (previewRequests.current.isCurrent(requestId)) setDetailError(error instanceof Error ? error.message : '推理结果读取失败')
+    }).finally(() => { if (previewRequests.current.isCurrent(requestId)) setDetailLoading(false) })
+  }, [])
+
   const cancel = async (item: { id: string; mode: InferenceMode; status: string }) => {
     try {
       const next = mapInference(await api.cancelInferenceRun(item.id))
@@ -319,10 +335,11 @@ export default function InferencePage() {
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 260,
       render: (_, row) => (
         <div className="inference-history-actions">
           <Button size="small" onClick={() => void openRun(row)}>查看</Button>
+          {row.status === 'completed' && <MiningButton runId={row.id} />}
           {['queued', 'running'].includes(row.status)
             ? <Button size="small" danger icon={<Square size={12} />} onClick={() => void cancel(row)}>取消</Button>
             : <Dropdown
@@ -396,7 +413,7 @@ export default function InferencePage() {
                       onClick={() => void openRun(row)}
                       actions={['queued', 'running'].includes(row.status)
                         ? <Button size="small" danger onClick={() => void cancel(row)}>取消</Button>
-                        : <><Checkbox checked={selectedIds.includes(row.id)} onChange={(event) => setSelectedIds((ids) => event.target.checked ? [...ids, row.id] : ids.filter((id) => id !== row.id))}>选择</Checkbox><Button size="small" onClick={() => applyHistoryAction([row.id], historyStatus === 'archived' ? 'unarchive' : 'archive')}>{historyStatus === 'archived' ? '取消归档' : '归档'}</Button><Button size="small" danger icon={<Trash2 size={13} />} onClick={() => applyHistoryAction([row.id], 'delete')}>删除</Button></>}
+                        : <><Checkbox checked={selectedIds.includes(row.id)} onChange={(event) => setSelectedIds((ids) => event.target.checked ? [...ids, row.id] : ids.filter((id) => id !== row.id))}>选择</Checkbox>{row.status === 'completed' && <MiningButton runId={row.id} />}<Button size="small" onClick={() => applyHistoryAction([row.id], historyStatus === 'archived' ? 'unarchive' : 'archive')}>{historyStatus === 'archived' ? '取消归档' : '归档'}</Button><Button size="small" danger icon={<Trash2 size={13} />} onClick={() => applyHistoryAction([row.id], 'delete')}>删除</Button></>}
                     />
                   ))}
           </div>
