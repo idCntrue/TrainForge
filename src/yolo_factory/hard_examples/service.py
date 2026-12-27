@@ -107,6 +107,9 @@ def read_evidence(root: Path, source_path: str, media_type: str, frame_index: in
             ok, frame = capture.read()
             if not ok or frame is None:
                 raise ValueError('无法读取指定视频帧')
+            next_position = capture.get(cv2.CAP_PROP_POS_FRAMES)
+            if next_position > 0 and round(next_position) != frame_index + 1:
+                raise ValueError('源视频无法准确定位到指定帧')
             if frame.shape[0] * frame.shape[1] > 20_000_000:
                 raise ValueError('视频帧像素超过安全上限')
             ok, encoded = cv2.imencode('.jpg', frame)
@@ -218,8 +221,11 @@ def _import_example(registry: Registry, root: Path, item_id: str, target_task_id
                 if manifest_path.parent != expected:
                     raise ValueError('目标批次路径无效')
                 previous_manifest = manifest_path.read_bytes()
-                manifest = (yaml.safe_load(previous_manifest) if manifest_path.suffix.lower() in {'.yaml', '.yml'}
-                            else json.loads(previous_manifest)) or {}
+                try:
+                    manifest = (yaml.safe_load(previous_manifest) if manifest_path.suffix.lower() in {'.yaml', '.yml'}
+                                else json.loads(previous_manifest)) or {}
+                except (json.JSONDecodeError, yaml.YAMLError) as exc:
+                    raise ValueError('目标批次清单无法读取') from exc
                 if not isinstance(manifest, dict):
                     raise ValueError('目标批次清单格式无效')
             else:

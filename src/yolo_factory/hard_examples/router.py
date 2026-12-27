@@ -217,7 +217,7 @@ def register_hard_example_routes(app: FastAPI) -> None:
                                  'false_negatives': (image.get('false_negatives') or [])[:100]},
                             media_type='image', source=str(path), frame_index=None, feedback_type=feedback,
                             class_name=None, note=None, actor=_actor(request), digest_cache=digest_cache))
-                except (HTTPException, KeyError, ValueError) as exc:
+                except (HTTPException, KeyError, TypeError, ValueError) as exc:
                     results.append({'ok': False, 'error': str(getattr(exc, 'detail', exc))})
         elif evaluation['kind'] == 'false_alarm':
             try:
@@ -275,7 +275,9 @@ def register_hard_example_routes(app: FastAPI) -> None:
             try:
                 value = import_example(registry, root, item_id, req.target_task_id, req.target_batch_id, _actor(request)) if req.action == 'import' else change_status(item_id, req.action, _actor(request), req.reason)
                 results.append({**value, 'ok': True})
-            except (ValueError, OSError) as exc:
+            except OSError:
+                results.append({'id': item_id, 'ok': False, 'error': '文件读写失败，请检查源文件和磁盘后重试'})
+            except ValueError as exc:
                 results.append({'id': item_id, 'ok': False, 'error': str(exc)})
             except Exception:  # keep other items independent and avoid leaking database details
                 log.exception('hard example bulk operation failed')
@@ -286,7 +288,9 @@ def register_hard_example_routes(app: FastAPI) -> None:
     def import_item(item_id: str, req: ImportRequest, request: Request):
         try:
             return import_example(registry, root, item_id, req.target_task_id, req.target_batch_id, _actor(request))
-        except (ValueError, OSError) as exc:
+        except OSError as exc:
+            raise HTTPException(409, '文件读写失败，请检查源文件和磁盘后重试') from exc
+        except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.post('/api/hard-examples/{item_id}/ignore', dependencies=[Depends(require_operator)])
