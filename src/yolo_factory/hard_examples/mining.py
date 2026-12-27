@@ -42,11 +42,12 @@ def mine(registry, root: Path, run: dict, task_id: str | None, actor: str,
             selected = [(score, detection) for score, detection in valid if low <= score < high]
             if not selected:
                 continue
-            minimum, detection = min(selected, key=lambda row: row[0])
+            minimum, detection = min(valid, key=lambda row: row[0])
+            selection_minimum = min(score for score, _ in selected)
             key = (minimum, source_positions[source], frame_index if frame_index is not None else -1, scanned)
             yield key, {'source': source, 'source_index': source_positions[source], 'frame_index': frame_index,
                         'media_type': 'video' if is_video else 'image', 'min_confidence': min(score for score, _ in valid),
-                        'max_confidence': max(score for score, _ in valid), 'selection_confidence': minimum,
+                        'max_confidence': max(score for score, _ in valid), 'selection_confidence': selection_minimum,
                         'class_name': detection.get('class_name'), 'detections': [d for _, d in valid[:100]],
                         'detection_count': len(valid)}
     candidates = heapq.nsmallest(max_items, scan(), key=lambda row: row[0])

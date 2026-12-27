@@ -283,7 +283,7 @@ def test_low_confidence_mining_background_dedup_and_limits(setup):
     video.write_bytes(b'video-content')
     result = root / 'mixed.json'
     result.write_text(json.dumps({'items': [
-        {'source': str(image), 'index': 0, 'detections': [{'confidence': .4, 'class_name': 'a'}]},
+        {'source': str(image), 'index': 0, 'detections': [{'confidence': .4, 'class_name': 'a'}, {'confidence': .05, 'class_name': 'a-low'}]},
         {'source': str(video), 'index': 1, 'detections': [{'confidence': .2, 'class_name': 'b'}]},
         {'source': str(video), 'index': 2, 'detections': [{'confidence': .8, 'class_name': 'c'}]},
         {'source': str(video), 'index': 3, 'detections': [{'confidence': .3, 'class_name': 'd'}]},
@@ -303,7 +303,8 @@ def test_low_confidence_mining_background_dedup_and_limits(setup):
     job = launch()
     assert job.status == 'completed' and job.payload['created'] == 2
     rows = client.get('/api/hard-examples', params={'source_type': 'low_confidence'}).json()['items']
-    assert {row['frame_index'] for row in rows} == {0, 2}
+    assert {row['frame_index'] for row in rows} == {None, 0}
+    assert next(row for row in rows if row['frame_index'] is None)['class_name'] == 'a-low'
     assert all(row['status'] == 'pending' and row['target_frame_id'] is None for row in rows)
     assert launch().payload['duplicates'] == 2
     assert client.get(f"/api/hard-examples/{rows[0]['id']}/lineage").json()['reason'] == '尚无批次'
