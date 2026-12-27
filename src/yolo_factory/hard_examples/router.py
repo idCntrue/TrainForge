@@ -288,6 +288,8 @@ def register_hard_example_routes(app: FastAPI) -> None:
     def import_item(item_id: str, req: ImportRequest, request: Request):
         try:
             return import_example(registry, root, item_id, req.target_task_id, req.target_batch_id, _actor(request))
+        except IntegrityError as exc:
+            raise HTTPException(409, '目标任务已有相同的未关闭难例') from exc
         except OSError as exc:
             raise HTTPException(409, '文件读写失败，请检查源文件和磁盘后重试') from exc
         except ValueError as exc:

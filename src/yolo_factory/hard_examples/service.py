@@ -170,6 +170,15 @@ def _import_example(registry: Registry, root: Path, item_id: str, target_task_id
             if not task_id or session.get(Task, task_id) is None:
                 raise ValueError('目标任务不存在')
             validate_path_component(task_id, 'task_id')
+            if task_id != item.task_id:
+                duplicate = session.scalar(select(HardExampleItem.id).where(
+                    HardExampleItem.id != item.id, HardExampleItem.task_id == task_id,
+                    HardExampleItem.image_sha256 == item.image_sha256,
+                    HardExampleItem.feedback_type == item.feedback_type,
+                    HardExampleItem.status.in_(['pending', 'imported', 'linked'])).limit(1))
+                if item.image_sha256 and duplicate:
+                    raise ValueError('目标任务已有相同的未关闭难例')
+                item.task_id = task_id
             ref = json.loads(item.source_ref_json)
             frame_id = ref.get('frame_id')
             if frame_id:

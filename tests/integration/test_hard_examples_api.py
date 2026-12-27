@@ -109,6 +109,15 @@ def test_bulk_restore_conflicting_duplicate_is_reported(setup):
         assert session.get(HardExampleItem, first).status == 'ignored'
 
 
+def test_import_assigns_task_to_unassigned_example(setup):
+    client, app, _, _, _ = setup
+    item_id = feedback(client, task_id=None).json()['id']
+    response = client.post(f'/api/hard-examples/{item_id}/import', json={'target_task_id': 'task1'})
+    assert response.status_code == 200, response.text
+    with session_scope(app.state.registry) as session:
+        assert session.get(HardExampleItem, item_id).task_id == 'task1'
+
+
 def test_video_frame_feedback_and_import(setup):
     client, app, root, _, run = setup
     video = root / 'input.avi'
