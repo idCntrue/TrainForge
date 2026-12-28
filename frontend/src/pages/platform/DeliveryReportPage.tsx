@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Empty, Select, Skeleton, Tag, Tooltip, message } from 'antd'
 import { Download, ExternalLink, FileText, Printer, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
@@ -27,7 +28,7 @@ const modelStatusLabel: Record<string, string> = {
 }
 
 const formatTime = (value?: string | null) =>
-  value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
+  formatBeijingDateTime(value)
 
 const evaluationLabel = (evaluation: EvaluationRunApiResponse) => {
   const split = typeof evaluation.config.split === 'string' ? evaluation.config.split : '—'

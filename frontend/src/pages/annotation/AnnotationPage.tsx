@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Empty, Input, InputNumber, List, Modal, Pagination, Progress, Segmented, Select, Slider, Space, Tag, Tooltip, message } from 'antd'
 import { ArrowLeft, Box, ChevronLeft, ChevronRight, MousePointer2, Pentagon, Redo2, RefreshCw, RotateCcw, ScanEye, ScanSearch, ShieldCheck, Sparkles, Undo2, Upload } from 'lucide-react'
@@ -1117,7 +1118,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
             <span>{reviewPresentation.detail}</span>
           </div>
           <div className="ai-review-meta">
-            {review.connection_name} · {review.model}{review.level ? ` · 推理 ${review.level}` : ''} · {reviewCostLine(review)} · {new Date(review.created_at).toLocaleString('zh-CN')}
+            {review.connection_name} · {review.model}{review.level ? ` · 推理 ${review.level}` : ''} · {reviewCostLine(review)} · {formatBeijingDateTime(review.created_at)}
           </div>
           {review.findings.length ? <div className="ai-review-findings">
             {review.findings.map((finding, index) => <div className="ai-review-finding" key={`${finding.kind}-${index}`}>

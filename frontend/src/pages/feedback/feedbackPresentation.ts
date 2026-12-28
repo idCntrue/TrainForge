@@ -1,3 +1,4 @@
+import { toBeijingDayjs } from '../../time'
 import dayjs from 'dayjs'
 
 import type {
@@ -24,8 +25,9 @@ export const FEEDBACK_STATUS_LABEL: Record<FeedbackStatus, string> = {
 
 /** Same-day timestamps only need the clock; older ones need the date too. */
 export function formatFeedbackTime(value: string, now: dayjs.Dayjs = dayjs()): string {
-  const at = dayjs(value)
-  return at.isSame(now, 'day') ? at.format('HH:mm') : at.format('YYYY-MM-DD HH:mm')
+  const at = toBeijingDayjs(value)
+  if (!at) return '—'
+  return at.isSame(now.tz('Asia/Shanghai'), 'day') ? at.format('HH:mm') : at.format('YYYY-MM-DD HH:mm')
 }
 
 export function feedbackInitial(name: string): string {

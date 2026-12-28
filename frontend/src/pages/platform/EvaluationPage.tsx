@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { useCallback, useEffect, useState } from 'react'
 import {
   Alert,
@@ -48,7 +49,7 @@ const statusColors: Record<string, string> = {
   queued: 'gold', running: 'processing', completed: 'success', failed: 'error', cancelled: 'default', interrupted: 'warning',
 }
 
-const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
+const formatTime = (value: string) => formatBeijingDateTime(value)
 const formatSeconds = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`
 
 /** Polls one active evaluation until it reaches a terminal status. */

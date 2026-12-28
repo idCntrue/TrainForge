@@ -1,3 +1,4 @@
+import { formatBeijingDateTime, parseServerTime } from '../../time'
 import {
   Alert,
   Button,
@@ -17,7 +18,6 @@ import {
   message,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { authApi, type AuditEvent, type AuthUser } from '../../api/auth'
 
@@ -26,7 +26,7 @@ const { Text } = Typography
 const PAGE_SIZE = 20
 
 const formatTime = (value: string | null | undefined) =>
-  value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—'
+  formatBeijingDateTime(value)
 
 const roleTag = (user: AuthUser) =>
   user.role === 'super_admin' ? <Tag color="gold">超级管理员</Tag> : <Tag>成员</Tag>
@@ -238,8 +238,8 @@ export default function UserManagementPage() {
         title: '锁定',
         dataIndex: 'locked_until',
         render: (value: string | null) =>
-          value && dayjs(value).isAfter(dayjs()) ? (
-            <Tag color="orange">锁定至 {dayjs(value).format('HH:mm')}</Tag>
+          value && parseServerTime(value) > Date.now() ? (
+            <Tag color="orange">锁定至 {formatBeijingDateTime(value, 'HH:mm')}</Tag>
           ) : (
             <Text type="secondary">—</Text>
           ),
@@ -258,7 +258,7 @@ export default function UserManagementPage() {
               </Tooltip>
             )
           }
-          const locked = record.locked_until ? dayjs(record.locked_until).isAfter(dayjs()) : false
+          const locked = record.locked_until ? parseServerTime(record.locked_until) > Date.now() : false
           return (
             <Space size={0} wrap>
               <Button type="link" onClick={() => { setEditing(record); editForm.setFieldsValue({ display_name: record.display_name }) }}>

@@ -1,3 +1,4 @@
+import { parseServerTime } from '../../time'
 import type { AiCapabilityInfo, AiConnection, AiModelEntry } from '../../api'
 
 const apiStyleLabels: Record<string, string> = {
@@ -133,6 +134,6 @@ export function defaultModelLabel(connection: AiConnection): string {
 export function sortAiConnections(items: AiConnection[]): AiConnection[] {
   return [...items].sort((a, b) => {
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
-    return b.updated_at.localeCompare(a.updated_at)
+    return parseServerTime(b.updated_at) - parseServerTime(a.updated_at)
   })
 }

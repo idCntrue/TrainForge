@@ -1,3 +1,4 @@
+import { parseServerTime } from '../../time'
 import type { TaskClassExample, TaskClassExampleShape } from '../../api'
 
 export const MAX_CLASS_EXAMPLES = 3
@@ -123,7 +124,7 @@ export function groupExamplesByClass(examples: TaskClassExample[]): Record<strin
     list.push(example)
   }
   for (const list of Object.values(grouped)) {
-    list.sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at))
+    list.sort((a, b) => a.sort_order - b.sort_order || parseServerTime(a.created_at) - parseServerTime(b.created_at))
   }
   return grouped
 }

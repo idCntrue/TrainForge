@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { Button, Empty, Modal, Skeleton, Table, Tag, Tooltip } from 'antd'
 import { AlertTriangle, CheckCircle2, Clock3, Trash2 } from 'lucide-react'
 
@@ -92,14 +93,14 @@ export function ModelGateHistoryPanel({ runs, loading, mobile, modelStatus, busy
       ? <div className="gate-history-mobile">{runs.map((run) => {
         const presentation = state(run)
         return <article className="gate-history-card" key={run.id}>
-          <div className="gate-history-card-heading"><div><strong>{run.id}</strong><span>{new Date(run.created_at).toLocaleString('zh-CN')}</span></div><div>{run.active && <Tag color="blue">当前版本</Tag>}<Tag color={presentation.color} icon={presentation.icon}>{presentation.label}</Tag></div></div>
+          <div className="gate-history-card-heading"><div><strong>{run.id}</strong><span>{formatBeijingDateTime(run.created_at)}</span></div><div>{run.active && <Tag color="blue">当前版本</Tag>}<Tag color={presentation.color} icon={presentation.icon}>{presentation.label}</Tag></div></div>
           <div className="gate-history-metrics"><span><small>ONNX</small><strong>{run.onnx ? formatGateBytes(run.onnx.size_bytes) : '-'}</strong></span><span><small>本轮全部文件</small><strong>{formatGateBytes(run.total_size_bytes)}</strong></span></div>
           <RunDetails run={run} />
           <div className="gate-history-actions"><DeleteAction run={run} runs={runs} modelStatus={modelStatus} busy={busy} onDelete={onDelete} /></div>
         </article>
       })}</div>
       : <Table size="small" pagination={false} rowKey="id" dataSource={runs} expandable={{ expandedRowRender: (run) => <RunDetails run={run} /> }} columns={[
-        { title: '运行时间', render: (_, run) => <div className="table-primary"><strong>{new Date(run.created_at).toLocaleString('zh-CN')}</strong><span>{run.id}</span></div> },
+        { title: '运行时间', render: (_, run) => <div className="table-primary"><strong>{formatBeijingDateTime(run.created_at)}</strong><span>{run.id}</span></div> },
         { title: '版本', width: 90, render: (_, run) => run.active ? <Tag color="blue">当前版本</Tag> : <Tag>历史版本</Tag> },
         { title: '结果', width: 150, render: (_, run) => { const item = state(run); return <Tag color={item.color} icon={item.icon}>{item.label}</Tag> } },
         { title: 'ONNX', width: 90, render: (_, run) => run.onnx ? formatGateBytes(run.onnx.size_bytes) : '-' },

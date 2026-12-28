@@ -18,7 +18,7 @@ import hashlib
 import io
 import json
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -66,6 +66,7 @@ _PACKAGED_FILES: tuple[tuple[str, str, str], ...] = (
 )
 
 _IMAGE_LIMIT_BYTES = 3_500_000
+_BEIJING_TZ = timezone(timedelta(hours=8))
 
 _SPLIT_COLORS = {"train": "#245c4f", "val": "#8a6a2f", "test": "#9c3b2e"}
 
@@ -78,7 +79,7 @@ def _local_iso(value: datetime | None) -> str | None:
     if value is None:
         return None
     moment = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    return moment.astimezone().isoformat(timespec="seconds")
+    return moment.astimezone(_BEIJING_TZ).isoformat(timespec="seconds")
 
 
 def _inside(root: Path, candidate: Path) -> Path | None:
@@ -701,7 +702,7 @@ def build_delivery_report(
     generated = _now()
     selection_key = "|".join([release_id, training_run_id or "", model_id or "", evaluation_id or ""])
     serial = hashlib.sha1(selection_key.encode("utf-8")).hexdigest()[:6]
-    report_id = f"DR-{generated.astimezone().strftime('%Y%m%d')}-{serial}"
+    report_id = f"DR-{generated.astimezone(_BEIJING_TZ).strftime('%Y%m%d')}-{serial}"
 
     task_label = task_payload["display_name"] or task_payload["id"]
     model_label = f"{model.spec.name} v{model.spec.version}" if model else "（未关联模型）"
@@ -710,7 +711,7 @@ def build_delivery_report(
     return {
         "schema_version": 1,
         "report_id": report_id,
-        "generated_at": generated.astimezone().isoformat(timespec="seconds"),
+        "generated_at": generated.astimezone(_BEIJING_TZ).isoformat(timespec="seconds"),
         "generator": {"name": "TrainForge", "version": APP_VERSION},
         "project": {
             "task_id": task_payload["id"],

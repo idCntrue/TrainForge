@@ -1,3 +1,4 @@
+import { parseServerTime } from '../../time'
 import type { InferenceMode, TaskType } from '../../platform/types'
 
 export interface InferenceModelOption {
@@ -110,8 +111,8 @@ export function pageAfterDelete(page: number, total: number, pageSize: number): 
 
 export function formatRunDuration(createdAt: string | null | undefined, finishedAt: string | null | undefined): string {
   if (!createdAt || !finishedAt) return '—'
-  const start = Date.parse(createdAt)
-  const end = Date.parse(finishedAt)
+  const start = parseServerTime(createdAt)
+  const end = parseServerTime(finishedAt)
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '—'
   const seconds = (end - start) / 1000
   if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)} 秒`

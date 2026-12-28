@@ -1,6 +1,7 @@
 import copy
 import json
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,16 @@ from yolo_factory.reports import (
 )
 from yolo_factory.training.models import TrainingRunSpec
 from yolo_factory.training.repository import TrainingRunRepository
+from yolo_factory.reports.delivery import _local_iso
+from yolo_factory.reports.document import _short_time
+
+
+def test_report_times_are_explicitly_beijing_independent_of_host_timezone() -> None:
+    assert _local_iso(datetime(2026, 12, 28, 8, 47)) == "2026-12-28T16:47:00+08:00"
+    other = datetime(2026, 12, 28, 10, 47, tzinfo=timezone(timedelta(hours=2)))
+    assert _local_iso(other) == "2026-12-28T16:47:00+08:00"
+    assert _short_time("2026-12-28T08:47:00") == "2026-12-28 16:47:00 (UTC+08:00)"
+    assert _short_time("2026-12-28T10:47:00+02:00") == "2026-12-28 16:47:00 (UTC+08:00)"
 
 
 def _write_images(release: Path, split: str, count: int) -> None:

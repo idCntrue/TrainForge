@@ -1,3 +1,4 @@
+import { formatBeijingDateTime, parseServerTime } from './time'
 import { DUPLICATE_PAGE_SIZE, duplicateDisplayState, visibleDuplicateGroups } from './pages/review/duplicatePresentation'
 import './pages/review/reviewDuplicates.css'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -1237,7 +1238,7 @@ function ReviewWorkspace(props: {
     const collection = props.collections.find((item) => item.id === batch.collection_id)
     const task = collection ? props.tasks.find((item) => item.id === collection.task_id) : undefined
     const name = task ? taskDisplayName(task) : collection?.task_id ?? batch.collection_id
-    const when = collection ? dayjs(collection.created_at).format('MM-DD HH:mm') : ''
+    const when = collection ? formatBeijingDateTime(collection.created_at, 'MM-DD HH:mm') : ''
     return when ? `${name} · ${when}` : name
   }
   const selectedBatch = batches.find((batch) => batch.id === selectedBatchId)
@@ -1287,7 +1288,7 @@ function ReviewWorkspace(props: {
               <span>这一批</span>
               <h3 title={selectedBatchId ?? ''}>{selectedTask ? taskDisplayName(selectedTask) : selectedCollection?.task_id ?? selectedBatchId}</h3>
               <small className="review-batch-note">
-                {selectedCollection ? `${dayjs(selectedCollection.created_at).format('YYYY-MM-DD HH:mm')} 抽的图 · ` : ''}
+                {selectedCollection ? `${formatBeijingDateTime(selectedCollection.created_at, 'YYYY-MM-DD HH:mm')} 抽的图 · ` : ''}
                 <code>{selectedBatchId}</code>
               </small>
             </div>
@@ -1920,7 +1921,7 @@ function ReleaseCompareModal({ target, releases, onClose }: { target?: DatasetRe
   const candidates = useMemo(() => target
     ? releases
         .filter((release) => release.task_id === target.task_id && release.id !== target.id && release.status === 'published')
-        .sort((left, right) => dayjs(right.created_at).valueOf() - dayjs(left.created_at).valueOf())
+        .sort((left, right) => parseServerTime(right.created_at) - parseServerTime(left.created_at))
     : [], [target, releases])
 
   const load = async (baseReleaseId: string, targetReleaseId: string) => {
@@ -2074,7 +2075,7 @@ function ReleasesTable({ data, tasks = [], compact = false, refreshDashboard, on
     { title: '状态', dataIndex: 'status', render: (value) => <Tag color={value === 'published' ? 'green' : 'orange'}>{value}</Tag> },
     { title: '数据划分', key: 'split', render: (_, record) => <span className="release-split-summary">{formatReleaseSplit(record)}</span> },
     ...(!compact ? [{ title: '路径', dataIndex: 'release_path', ellipsis: true }] : []),
-    { title: '发布时间', dataIndex: 'created_at', render: (value) => dayjs(value).format('YYYY-MM-DD') },
+    { title: '发布时间', dataIndex: 'created_at', render: (value) => formatBeijingDateTime(value, 'YYYY-MM-DD') },
     ...((!compact || onBrowse) ? [{ title: '操作', key: 'actions', render: (_: unknown, record: DatasetReleaseSummary) => <Space>{onBrowse && <Button size="small" icon={<Eye size={13} />} onClick={() => onBrowse(record)}>查看图片</Button>}<Tooltip title="删除版本记录，保留数据文件"><Button danger size="small" icon={<Trash2 size={13} />} onClick={() => Modal.confirm({ title:'删除数据集版本？', content:'被训练或模型引用时会拒绝删除。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteDatasetRelease(record.id,false);refreshDashboard?.();message.success('数据集版本已删除')}catch(error){message.error(error instanceof Error?error.message:'删除版本失败');throw error}} })} /></Tooltip><Tooltip title="删除版本并清理发布目录"><Button danger size="small" icon={<Trash2 size={13} />} onClick={() => Modal.confirm({ title:'永久删除数据集版本？', content:'数据集发布目录会被永久清理；存在下游引用时操作会被阻止。', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteDatasetRelease(record.id,true);refreshDashboard?.();message.success('数据集版本和文件已删除')}catch(error){message.error(error instanceof Error?error.message:'删除版本失败');throw error}} })} /></Tooltip><Tooltip title="删除数据集、训练、模型、推理历史和全部产物"><Button danger size="small" type="primary" icon={<Trash2 size={13} />} onClick={() => Modal.confirm({ title:'级联删除整个数据链路？', content:'将永久删除该数据集及其训练、模型、推理历史和全部产物。此操作不可恢复。', okText:'确认级联删除', okButtonProps:{danger:true}, onOk:async()=>{try{await api.deleteDatasetRelease(record.id,true,true);refreshDashboard?.();message.success('数据集及全部下游已删除')}catch(error){message.error(error instanceof Error?error.message:'级联删除失败');throw error}} })} /></Tooltip></Space> }] : []),
   ]
   const table = isMobile ? <div className="mobile-release-list mobile-record-list">{data.map((release) => <MobileRecordCard
@@ -2082,7 +2083,7 @@ function ReleasesTable({ data, tasks = [], compact = false, refreshDashboard, on
     title={release.display_name || release.task_id}
     subtitle={`v${release.version} · ${taskLabel(release.task_id)}`}
     status={<Tag color={release.status === 'published' ? 'green' : 'orange'}>{release.status}</Tag>}
-    metadata={[["数据划分", formatReleaseSplit(release)], ["发布时间", dayjs(release.created_at).format('YYYY-MM-DD')]]}
+    metadata={[["数据划分", formatReleaseSplit(release)], ["发布时间", formatBeijingDateTime(release.created_at, 'YYYY-MM-DD')]]}
     metric={release.release_path}
     onClick={() => onBrowse?.(release)}
     actions={<><Button size="small" icon={<Eye size={13} />} disabled={!onBrowse} onClick={() => onBrowse?.(release)}>查看图片</Button><Dropdown trigger={['click']} menu={{ items: [{ key: 'record', label: '删除版本记录', danger: true }, { key: 'artifacts', label: '删除版本和目录', danger: true }, { key: 'cascade', label: '级联删除全部下游', danger: true }], onClick: ({ key }) => deleteRelease(release, key as 'record' | 'artifacts' | 'cascade') }}><Button size="small" danger icon={<MoreHorizontal size={13} />}>删除与清理</Button></Dropdown></>}

@@ -1,8 +1,9 @@
+import { formatBeijingDateTime, parseServerTime } from '../time'
 import type { TrainingApiClient, TrainingRunApiResponse } from '../api'
 import type { CreateTrainingRunInput, TrainingRepository, TrainingRun } from './types'
 
 function formatDuration(startValue: string, endValue: string): string {
-  const seconds = Math.max(0, Math.floor((Date.parse(endValue) - Date.parse(startValue)) / 1000))
+  const seconds = Math.max(0, Math.floor((parseServerTime(endValue) - parseServerTime(startValue)) / 1000))
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
   const remainder = seconds % 60
@@ -27,7 +28,7 @@ export function mapTrainingRun(run: TrainingRunApiResponse): TrainingRun {
     batch: run.batch,
     imageSize: run.image_size,
     device: run.device,
-    createdAt: new Date(run.created_at).toLocaleString('zh-CN', { hour12: false }),
+    createdAt: formatBeijingDateTime(run.created_at),
     duration: formatDuration(run.created_at, run.finished_at ?? run.updated_at),
     metrics: {
       primary: run.metrics.mask_map50 ?? run.metrics.map50 ?? undefined,

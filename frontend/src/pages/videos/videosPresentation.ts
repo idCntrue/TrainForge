@@ -1,4 +1,5 @@
 import type { VideoCollectionOverview } from '../../api'
+import { formatBeijingDateTime } from '../../time'
 import { reviewHandoffSearch } from '../../workflowHandoff'
 
 export type CollectionKind = 'video' | 'image' | 'mixed' | 'empty'
@@ -11,6 +12,10 @@ export type CollectionStage =
   | 'done'
   | 'all-rejected'
 export type StageFilter = 'all' | CollectionStage
+
+export function formatCollectionTime(value: string | null | undefined): string {
+  return formatBeijingDateTime(value, 'YYYY-MM-DD HH:mm')
+}
 
 export const collectionKindLabel: Record<CollectionKind, string> = {
   video: '视频',

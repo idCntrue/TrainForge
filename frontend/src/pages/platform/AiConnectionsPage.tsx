@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Alert, Button, Checkbox, Collapse, Descriptions, Drawer, Empty, Form, Input, InputNumber,
@@ -11,7 +12,6 @@ import {
 import {
   Activity, Bot, Coins, Cpu, KeyRound, Pencil, Plus, RefreshCw, ScanEye, Trash2, Zap,
 } from 'lucide-react'
-import dayjs from 'dayjs'
 import './AiConnectionsPage.css'
 
 import { api } from '../../api'
@@ -453,7 +453,7 @@ export default function AiConnectionsPage() {
     },
     {
       title: '最近使用', key: 'last_used_at', width: '10%',
-      render: (_value, record) => record.last_used_at ? dayjs(record.last_used_at).format('MM-DD HH:mm') : '从未使用',
+      render: (_value, record) => record.last_used_at ? formatBeijingDateTime(record.last_used_at, 'MM-DD HH:mm') : '从未使用',
     },
     {
       title: '操作', key: 'actions', width: '16%', align: 'right',
@@ -604,7 +604,7 @@ export default function AiConnectionsPage() {
   )
 
   const eventColumns: ColumnsType<AiUsageEvent> = [
-    { title: '时间', dataIndex: 'created_at', key: 'created_at', width: 170, render: (value: string) => dayjs(value).format('YYYY-MM-DD HH:mm:ss') },
+    { title: '时间', dataIndex: 'created_at', key: 'created_at', width: 170, render: (value: string) => formatBeijingDateTime(value) },
     { title: '接入点', dataIndex: 'connection_name', key: 'connection_name', width: 180, ellipsis: true },
     { title: '模型', dataIndex: 'model', key: 'model', width: 220, ellipsis: true },
     { title: '用途', dataIndex: 'purpose', key: 'purpose', width: 120, render: (value: string) => purposeLabel(value) },
@@ -666,9 +666,9 @@ export default function AiConnectionsPage() {
                         { key: 'api_style', label: '接口类型', children: apiStyleLabel(record.api_style) },
                         { key: 'auth', label: '鉴权头', children: record.auth_header ? `${record.auth_header}（自定义）` : '跟随接口类型' },
                         { key: 'reasoning', label: '默认模型推理', children: reasoningSummary(record.models.find((item) => item.id === record.default_model)) ?? '未配置' },
-                        { key: 'tested', label: '上次测试', children: record.last_test ? `${dayjs(record.last_test.at ?? undefined).format('YYYY-MM-DD HH:mm')} · ${record.last_test.message}` : '未测试' },
+                        { key: 'tested', label: '上次测试', children: record.last_test ? `${formatBeijingDateTime(record.last_test.at, 'YYYY-MM-DD HH:mm')} · ${record.last_test.message}` : '未测试' },
                         { key: 'pricing', label: '单价（每百万 tokens）', children: `输入 ${record.input_price_per_million ?? '未填'} / 输出 ${record.output_price_per_million ?? '未填'} ${record.currency}` },
-                        { key: 'created', label: '创建时间', children: dayjs(record.created_at).format('YYYY-MM-DD HH:mm') },
+                        { key: 'created', label: '创建时间', children: formatBeijingDateTime(record.created_at, 'YYYY-MM-DD HH:mm') },
                       ]} />
                     ),
                   }}

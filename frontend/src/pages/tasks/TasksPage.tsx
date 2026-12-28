@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Alert,
@@ -335,7 +336,7 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
     {
       title: '最近活动',
       width: 116,
-      render: (_, task) => <Tooltip title={task.usage.last_activity_at ? new Date(task.usage.last_activity_at).toLocaleString('zh-CN', { hour12: false }) : ''}>
+      render: (_, task) => <Tooltip title={task.usage.last_activity_at ? formatBeijingDateTime(task.usage.last_activity_at) : ''}>
         <span className="task-activity">{formatRelativeTime(task.usage.last_activity_at)}</span>
       </Tooltip>,
     },
@@ -726,7 +727,7 @@ function TaskDetail({ task, onNavigate, onEdit, onDelete }: {
         <div><span>视频批次</span><strong>{usage.collections}</strong></div>
         <div><span>视频文件</span><strong>{usage.video_assets}</strong></div>
         <div><span>视频占用</span><strong>{formatBytes(usage.video_bytes)}</strong></div>
-        <div><span>创建时间</span><strong>{new Date(task.created_at).toLocaleDateString('zh-CN')}</strong></div>
+        <div><span>创建时间</span><strong>{formatBeijingDateTime(task.created_at, 'YYYY-MM-DD')}</strong></div>
       </div>
       <h5>最近的数据集版本</h5>
       {usage.recent_releases.length ? <div className="task-release-list">

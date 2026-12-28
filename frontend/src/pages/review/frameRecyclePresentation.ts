@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 export function formatRecycleBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -7,14 +8,8 @@ export function formatRecycleBytes(bytes: number): string {
 }
 
 export function formatRecycleExpiry(value: string | null): string {
-  if (!value) return '--'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '--'
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).formatToParts(date)
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? ''
-  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`
+  const formatted = formatBeijingDateTime(value, 'YYYY-MM-DD HH:mm')
+  return formatted === '—' ? '--' : formatted
 }
 
 export function recycleTrashConfirmation(count: number): string {

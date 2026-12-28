@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Segmented, Select, Slider, Spin, Table, Tabs, Tag, Tooltip, Upload as AntUpload } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -39,7 +40,7 @@ const statusColors: Record<string, string> = {
   queued: 'gold', running: 'processing', completed: 'success', failed: 'error', cancelled: 'default', interrupted: 'warning',
 }
 
-const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
+const formatTime = (value: string) => formatBeijingDateTime(value)
 
 export default function InferencePage() {
   const isMobile = useMobileViewport()

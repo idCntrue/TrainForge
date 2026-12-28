@@ -1,7 +1,7 @@
+import { formatBeijingDateTime } from '../../time'
 import { useState } from 'react'
 import { Button, Dropdown, Empty, Modal, Pagination, Space, Table, Tag, Tooltip, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import dayjs from 'dayjs'
 import { Database, Eye, GitCompare, MoreHorizontal, Trash2 } from 'lucide-react'
 import { api, type DatasetReleaseSummary, type TaskSummary } from '../../api'
 import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
@@ -89,7 +89,7 @@ export default function DatasetTreeTable({ data, tasks = [], refreshDashboard, o
       {pagedGroups.map((group) => <details className="mobile-dataset-group" key={group.key}>
         <summary className="mobile-dataset-group-heading">
           <strong>{group.name}</strong>
-          <span>{group.versionCount} 个版本 · 最近 {dayjs(group.lastPublishedAt).format('YYYY-MM-DD')}</span>
+          <span>{group.versionCount} 个版本 · 最近 {formatBeijingDateTime(group.lastPublishedAt, 'YYYY-MM-DD')}</span>
         </summary>
         <div className="mobile-release-list mobile-record-list">
           {group.releases.map((release) => <MobileRecordCard
@@ -97,7 +97,7 @@ export default function DatasetTreeTable({ data, tasks = [], refreshDashboard, o
             title={<>v{release.version}{release.id === group.latest.id && <Tag color="green" bordered={false}>最新</Tag>}</>}
             subtitle={taskLabel(release.task_id)}
             status={<Tag color={statusColor(release.status)}>{statusLabel(release.status)}</Tag>}
-            metadata={[['数据划分', formatReleaseSplit(release)], ['图片数', imageCountLabel(release)], ['发布时间', dayjs(release.created_at).format('YYYY-MM-DD')]]}
+            metadata={[['数据划分', formatReleaseSplit(release)], ['图片数', imageCountLabel(release)], ['发布时间', formatBeijingDateTime(release.created_at, 'YYYY-MM-DD')]]}
             metric={release.release_path}
             onClick={() => onBrowse?.(release)}
             actions={<><Button size="small" icon={<Eye size={13} />} disabled={!onBrowse} onClick={() => onBrowse?.(release)}>查看图片</Button><Button size="small" icon={<GitCompare size={13} />} disabled={!onCompare} onClick={() => onCompare?.(release)}>对比</Button><Dropdown trigger={['click']} menu={{ items: [{ key: 'record', label: '删除版本记录', danger: true }, { key: 'artifacts', label: '删除版本和目录', danger: true }, { key: 'cascade', label: '级联删除全部下游', danger: true }], onClick: ({ key }) => deleteRelease(release, key as DeleteMode) }}><Button size="small" danger icon={<MoreHorizontal size={13} />}>删除与清理</Button></Dropdown></>}
@@ -175,7 +175,7 @@ export default function DatasetTreeTable({ data, tasks = [], refreshDashboard, o
       title: '发布时间',
       key: 'created',
       width: 116,
-      render: (_, row) => <span className="dataset-tree-metric">{dayjs(row.rowType === 'dataset' ? row.group.lastPublishedAt : row.release.created_at).format('YYYY-MM-DD')}</span>,
+      render: (_, row) => <span className="dataset-tree-metric">{formatBeijingDateTime(row.rowType === 'dataset' ? row.group.lastPublishedAt : row.release.created_at, 'YYYY-MM-DD')}</span>,
     },
     {
       title: '操作',

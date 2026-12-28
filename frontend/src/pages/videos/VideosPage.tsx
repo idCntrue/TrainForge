@@ -33,7 +33,6 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
-import dayjs from 'dayjs'
 
 import { api, imageImportFailures } from '../../api'
 import { showImageImportFailures, showImageSelectionFailures } from '../../components/ImageImportFailures'
@@ -59,6 +58,7 @@ import {
   frameExtractDefaults,
   frameExtractParams,
   frameExtractValidationError,
+  formatCollectionTime,
   intervalFrameHint,
   suggestBatchId,
   suggestCollectionId,
@@ -551,7 +551,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
                 <div className="video-card-meta">
                   <span>{assetSummary(row)}</span>
                   <span>{formatBytes(row.total_size_bytes)}</span>
-                  <span>{dayjs(row.created_at).format('YYYY-MM-DD HH:mm')}</span>
+                  <span>{formatCollectionTime(row.created_at)}</span>
                 </div>
                 <StepRail row={row} />
               </div>
@@ -663,7 +663,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
               {detail.batches.map((batch) => <div key={batch.id} className="video-batch-row">
                 <div>
                   <strong>{batch.id}</strong>
-                  <small>{dayjs(batch.created_at).format('YYYY-MM-DD HH:mm')} · {batch.frame_total} 张 · 保留 {batch.frame_selected} · 排除 {batch.frame_rejected} · 待筛 {batch.frame_candidate}</small>
+                  <small>{formatCollectionTime(batch.created_at)} · {batch.frame_total} 张 · 保留 {batch.frame_selected} · 排除 {batch.frame_rejected} · 待筛 {batch.frame_candidate}</small>
                   {batchExtractSummary(batch) ? <small>{batchExtractSummary(batch)}</small> : null}
                 </div>
                 <Button size="small" onClick={() => onNavigate('review', { search: reviewHandoffSearch(batch.id) })}>进入筛选</Button>

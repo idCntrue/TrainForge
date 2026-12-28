@@ -144,9 +144,9 @@ describe('release selection and unread totals', () => {
 
 describe('small presentation helpers', () => {
   it('shows only the clock for today and the full date otherwise', () => {
-    const now = dayjs('2026-11-19T12:00:00')
-    expect(formatFeedbackTime('2026-11-19T08:05:00', now)).toBe('08:05')
-    expect(formatFeedbackTime('2026-11-18T08:05:00', now)).toBe('2026-11-18 08:05')
+    const now = dayjs('2026-11-19T04:00:00Z')
+    expect(formatFeedbackTime('2026-11-19T08:05:00', now)).toBe('16:05')
+    expect(formatFeedbackTime('2026-11-18T08:05:00', now)).toBe('2026-11-18 16:05')
   })
 
   it('builds an avatar initial and a stable tone per author id', () => {

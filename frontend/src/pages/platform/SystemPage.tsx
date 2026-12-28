@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Progress, Select, Skeleton, Space, Tag, Tooltip, message } from 'antd'
 import {
@@ -176,7 +177,7 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
   const activeInference = details?.active_work.inference ?? health?.active_jobs.inference ?? 0
   const gpu = health?.gpu
   const gpuRuntime = details?.gpu
-  const sampledAt = details?.sampled_at ? new Date(details.sampled_at) : null
+  const sampledAt = details?.sampled_at ?? null
 
   return (
     <div className="platform-stack system-page">
@@ -213,7 +214,7 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
           <span className={`system-dot ${summary.state}`} />
           <div>
             <strong>{summary.text}</strong>
-            <small>{sampledAt ? `后端采样于 ${sampledAt.toLocaleString('zh-CN')}` : '尚未取到后端采样时间'}</small>
+            <small>{sampledAt ? `后端采样于 ${formatBeijingDateTime(sampledAt)}` : '尚未取到后端采样时间'}</small>
           </div>
         </div>
         <div className="system-summary-checks">
@@ -311,7 +312,7 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
                   {backups.slice(0, 3).map((backup) => (
                     <li key={backup.id}>
                       <div>
-                        <strong>{new Date(backup.created_at).toLocaleString('zh-CN')}</strong>
+                        <strong>{formatBeijingDateTime(backup.created_at)}</strong>
                         <small title={backup.relative_path}>{backup.relative_path}</small>
                       </div>
                       <div className="system-backup-meta">
@@ -422,7 +423,7 @@ export default function SystemPage({ health, onRefresh, onNavigate }: {
             <KeyValue label="许可"><a href="https://github.com/idCntrue/TrainForge" target="_blank" rel="noreferrer">AGPL-3.0</a></KeyValue>
           </div>
           <p className="system-footnote">
-            <Database size={12} /> 采样时间 {sampledAt ? sampledAt.toLocaleString('zh-CN') : '未知'}
+            <Database size={12} /> 采样时间 {sampledAt ? formatBeijingDateTime(sampledAt) : '未知'}
             {intervalSeconds > 0 && <> · 每 {intervalSeconds} 秒自动刷新</>}
           </p>
         </section>

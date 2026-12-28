@@ -11,6 +11,7 @@ so the HTML file can be emailed and opened without the platform running.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from html import escape as _e
 from math import isfinite
 
@@ -156,7 +157,13 @@ def _duration(seconds) -> str:
 def _short_time(value: str | None) -> str:
     if not value:
         return "—"
-    return value.replace("T", " ")[:19]
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S") + " (UTC+08:00)"
+    except (TypeError, ValueError):
+        return value.replace("T", " ")[:19]
 
 
 def _table(headers: list[str], rows: list[list[str]], *, numeric: set[int] | None = None, cls: str = "") -> str:

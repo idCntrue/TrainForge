@@ -1,3 +1,4 @@
+import { formatBeijingDateTime, parseServerTime } from '../../time'
 import type { TaskOverview, TaskUsage } from '../../api'
 import { annotationHandoffSearch, trainingHandoffSearch } from '../../workflowHandoff'
 
@@ -85,8 +86,8 @@ export function sortTasks(tasks: TaskOverview[], sort: TaskSortKey): TaskOvervie
     return sorted
   }
   sorted.sort((a, b) => {
-    const left = a.usage.last_activity_at ? new Date(a.usage.last_activity_at).getTime() : 0
-    const right = b.usage.last_activity_at ? new Date(b.usage.last_activity_at).getTime() : 0
+    const left = a.usage.last_activity_at ? parseServerTime(a.usage.last_activity_at) : 0
+    const right = b.usage.last_activity_at ? parseServerTime(b.usage.last_activity_at) : 0
     return right - left || a.id.localeCompare(b.id)
   })
   return sorted
@@ -141,16 +142,14 @@ export function taskNextStep(task: Pick<TaskOverview, 'id'> & { usage: TaskUsage
 
 export function formatRelativeTime(value: string | null | undefined, now: number = Date.now()): string {
   if (!value) return '—'
-  const timestamp = new Date(value).getTime()
+  const timestamp = parseServerTime(value)
   if (!Number.isFinite(timestamp)) return '—'
   const seconds = Math.round((now - timestamp) / 1000)
   if (seconds < 45) return '刚刚'
   if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} 分钟前`
   if (seconds < 86400) return `${Math.round(seconds / 3600)} 小时前`
   if (seconds < 86400 * 7) return `${Math.round(seconds / 86400)} 天前`
-  const date = new Date(timestamp)
-  const pad = (part: number) => String(part).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return formatBeijingDateTime(value, 'YYYY-MM-DD')
 }
 
 /** 复制给 data.yaml 用的类别契约，顺序就是 class id。 */

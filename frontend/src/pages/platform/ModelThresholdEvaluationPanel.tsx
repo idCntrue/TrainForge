@@ -1,3 +1,4 @@
+import { formatBeijingDateTime } from '../../time'
 import { Tag } from 'antd'
 
 import type { ThresholdRecommendationApiResponse } from '../../api'
@@ -23,7 +24,7 @@ export function ModelThresholdEvaluationPanel({
   )
   if (!comparison) return null
   const generated = recommendation.generated_at
-    ? new Date(recommendation.generated_at).toLocaleString('zh-CN', { hour12: false })
+    ? formatBeijingDateTime(recommendation.generated_at)
     : ''
   return <section className="model-threshold-panel" aria-label="模型置信度评估">
     <div className="model-threshold-heading">

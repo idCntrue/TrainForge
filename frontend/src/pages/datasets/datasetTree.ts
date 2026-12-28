@@ -1,3 +1,4 @@
+import { parseServerTime } from '../../time'
 import type { DatasetReleaseSummary } from '../../api'
 
 /**
@@ -72,11 +73,11 @@ export function buildDatasetGroups(releases: DatasetReleaseSummary[]): DatasetGr
     const sorted = [...bucket].sort((left, right) => {
       const byVersion = compareReleaseVersions(right.version, left.version)
       if (byVersion !== 0) return byVersion
-      return Date.parse(right.created_at) - Date.parse(left.created_at)
+      return parseServerTime(right.created_at) - parseServerTime(left.created_at)
     })
     const latest = sorted[0]
     const lastPublishedAt = bucket.reduce(
-      (newest, release) => (Date.parse(release.created_at) > Date.parse(newest) ? release.created_at : newest),
+      (newest, release) => (parseServerTime(release.created_at) > parseServerTime(newest) ? release.created_at : newest),
       bucket[0].created_at,
     )
     result.push({
@@ -90,5 +91,5 @@ export function buildDatasetGroups(releases: DatasetReleaseSummary[]): DatasetGr
       lastPublishedAt,
     })
   }
-  return result.sort((left, right) => Date.parse(right.lastPublishedAt) - Date.parse(left.lastPublishedAt))
+  return result.sort((left, right) => parseServerTime(right.lastPublishedAt) - parseServerTime(left.lastPublishedAt))
 }

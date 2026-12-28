@@ -1,3 +1,4 @@
+import { parseServerTime } from '../../../time'
 import type { TrainingRunWatchItemApiResponse } from '../../../api'
 
 /** Statuses the backend still considers in progress. */
@@ -45,7 +46,7 @@ export function trainingRunWatchEvents(
       continue
     }
     if (lastPollAt === null || !isFinishedTrainingStatus(item.status)) continue
-    const finishedAt = item.finished_at ? Date.parse(item.finished_at) : Number.NaN
+    const finishedAt = item.finished_at ? parseServerTime(item.finished_at) : Number.NaN
     if (Number.isFinite(finishedAt) && finishedAt > lastPollAt) {
       events.push({ item, previousStatus: null })
     }

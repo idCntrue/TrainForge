@@ -1,3 +1,4 @@
+import { parseServerTime } from '../../time'
 import { useEffect, useState } from 'react'
 import { Alert, Empty, Input, Modal, Select, Spin } from 'antd'
 import { api, type DatasetReleaseSummary } from '../../api'
@@ -9,7 +10,7 @@ export function allowedDatasetImage(image: DatasetImage): boolean {
   return image.size_bytes > 0 && image.size_bytes <= MAX_EXAMPLE_FILE_BYTES && EXAMPLE_IMAGE_EXTENSIONS.some((extension) => image.path.toLowerCase().endsWith(extension))
 }
 export function publishedTaskReleases(releases: DatasetReleaseSummary[], taskId: string): DatasetReleaseSummary[] {
-  return releases.filter((release) => release.task_id === taskId && release.status === 'published').sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return releases.filter((release) => release.task_id === taskId && release.status === 'published').sort((a, b) => parseServerTime(b.created_at) - parseServerTime(a.created_at))
 }
 
 function Preview({ releaseId, image }: { releaseId: string; image: DatasetImage }) {

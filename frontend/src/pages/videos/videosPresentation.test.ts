@@ -14,11 +14,16 @@ import {
   frameExtractDefaults,
   frameExtractParams,
   frameExtractValidationError,
+  formatCollectionTime,
   intervalFrameHint,
   suggestBatchId,
   suggestCollectionId,
   suggestImageBatchId,
 } from './videosPresentation'
+
+it('shows collection card timestamps in Beijing time', () => {
+  expect(formatCollectionTime('2026-12-28T08:47:00')).toBe('2026-12-28 16:47')
+})
 
 const row = (overrides: Partial<VideoCollectionOverview> = {}): VideoCollectionOverview => ({
   id: 'batch-1',
