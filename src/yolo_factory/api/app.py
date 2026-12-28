@@ -191,6 +191,7 @@ from yolo_factory.auth.bootstrap import bootstrap_super_admin
 from yolo_factory.auth.dependencies import require_operator, require_session
 from yolo_factory.auth.middleware import (
     AuthSecurityMiddleware,
+    EarlyAuthMiddleware,
     trusted_origins_from_environment,
     trusted_proxy_networks_from_environment,
 )
@@ -1339,6 +1340,8 @@ def create_app(
     app.state.trusted_proxy_networks = trusted_proxy_networks_from_environment(
         os.environ
     )
+    if authentication_enabled:
+        app.add_middleware(EarlyAuthMiddleware, service=auth_service)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_allowed_origins(),

@@ -4,10 +4,9 @@ import json
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
-from fastapi.responses import JSONResponse
 
 from yolo_factory.auth.dependencies import require_super_admin
-from yolo_factory.auth.middleware import client_ip
+from yolo_factory.auth.middleware import auth_error_response, client_ip
 from yolo_factory.auth.schemas import (
     AuditEventPageResponse,
     AuditEventResponse,
@@ -105,11 +104,7 @@ def register_auth_routes(app: FastAPI) -> None:
 
     @app.exception_handler(AuthError)
     async def _auth_error_handler(request: Request, exc: AuthError):
-        headers: dict[str, str] = {}
-        if exc.retry_after:
-            headers["Retry-After"] = str(exc.retry_after)
-        detail = {"code": exc.code, "message": exc.message, **exc.extra}
-        return JSONResponse(status_code=exc.status_code, content={"detail": detail}, headers=headers)
+        return auth_error_response(exc)
 
     auth_router = APIRouter(prefix="/api/auth")
 

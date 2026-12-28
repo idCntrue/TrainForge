@@ -5,7 +5,10 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
+from yolo_factory.auth.dependencies import PUBLIC_PATHS
+from yolo_factory.auth.service import AuthError
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -38,6 +41,43 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Cross-Origin-Opener-Policy": "same-origin",
 }
+
+
+def auth_error_response(exc: AuthError) -> JSONResponse:
+    headers = {'Retry-After': str(exc.retry_after)} if exc.retry_after else {}
+    return JSONResponse(status_code=exc.status_code,
+                        content={'detail': {'code': exc.code, 'message': exc.message, **exc.extra}},
+                        headers=headers)
+
+
+class EarlyAuthMiddleware:
+    """Authenticate API request headers before the application reads a body.
+
+    The resolved immutable context belongs only to this ASGI request scope. A
+    later token rotation cannot invalidate an already accepted upload.
+    """
+    def __init__(self, app, *, service):
+        self.app = app
+        self.service = service
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            await self.app(scope, receive, send)
+            return
+        path = scope.get('path', '')
+        if not path.startswith('/api/') or path in PUBLIC_PATHS or scope.get('method') == 'OPTIONS':
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        service = self.service
+        try:
+            context = await run_in_threadpool(service.resolve, request.cookies.get(service.settings.cookie_name))
+        except AuthError as exc:
+            await auth_error_response(exc)(scope, receive, send)
+            return
+        request.state.auth_session = context
+        request.state.auth_user = context.user
+        await self.app(scope, receive, send)
 
 
 def parse_address(value: str | None) -> IPAddress | None:

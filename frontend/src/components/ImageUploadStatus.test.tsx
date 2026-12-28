@@ -15,5 +15,6 @@ describe('image upload feedback', () => {
     const html = renderToStaticMarkup(<ImageUploadStatus files={[{ size: 1 }]} uploading={false} percent={0} phase="uploading" error="登录已过期，请重新登录" />)
     expect(html).toContain('登录已过期，请重新登录')
     expect(html).not.toContain('正在上传')
+    expect(html).toContain('已选择 1 张图片')
   })
 })

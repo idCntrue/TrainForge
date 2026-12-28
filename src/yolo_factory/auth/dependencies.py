@@ -31,9 +31,11 @@ PASSWORD_CHANGE_ALLOWED = frozenset(
 def require_session(request: Request) -> SessionContext | None:
     if request.url.path in PUBLIC_PATHS:
         return None
-    service: AuthService = request.app.state.auth
-    raw_token = request.cookies.get(service.settings.cookie_name)
-    context = service.resolve(raw_token)
+    context: SessionContext | None = getattr(request.state, 'auth_session', None)
+    if context is None:
+        service: AuthService = request.app.state.auth
+        raw_token = request.cookies.get(service.settings.cookie_name)
+        context = service.resolve(raw_token)
     if context.user.must_change_password and request.url.path not in PASSWORD_CHANGE_ALLOWED:
         raise AuthError(403, "password_change_required", "请先修改初始密码")
     request.state.auth_session = context
@@ -60,8 +62,9 @@ def require_operator(request: Request) -> SessionContext | None:
     """
     if not getattr(request.app.state, "auth_enabled", True):
         return None
-    service: AuthService = request.app.state.auth
-    context = service.resolve(request.cookies.get(service.settings.cookie_name))
+    context = require_session(request)
+    if context is None:
+        raise AuthError(401, 'unauthenticated', '请先登录')
     if not context.user.is_super_admin:
         raise AuthError(403, "forbidden", "仅超级管理员可执行该操作")
     request.state.auth_session = context

@@ -1655,17 +1655,23 @@ async function postFormWithProgress<T>(path: string, form: FormData, onProgress?
     return await uploadWithProgress<T>(path, form, onProgress, onPhase)
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 401) throw error
-    onPhase?.('renewing')
-    onProgress?.(0)
     const expired = (detail: unknown): never => {
       dispatchAuthExpired(detail && typeof detail === 'object' ? detail as ApiErrorDetail : null)
       throw new ApiError('登录已过期，请重新登录', 401, detail)
     }
+    const terminal = (detail: unknown) => !!detail && typeof detail === 'object' &&
+      ['session_expired', 'session_revoked', 'account_disabled'].includes(String((detail as ApiErrorDetail).code))
+    if (terminal(error.detail)) return expired(error.detail)
+    onPhase?.('renewing')
+    onProgress?.(0)
     if (!(await refreshSession())) return expired(error.detail)
     onPhase?.('uploading')
     try { return await uploadWithProgress<T>(path, form, onProgress, onPhase) }
     catch (retryError) {
-      if (retryError instanceof ApiError && retryError.status === 401) return expired(retryError.detail ?? error.detail)
+      if (retryError instanceof ApiError && retryError.status === 401) {
+        if (terminal(retryError.detail)) return expired(retryError.detail)
+        throw new ApiError('登录状态在传输过程中已更新，请重试上传，已选文件仍保留', 401, retryError.detail)
+      }
       throw retryError
     }
   }
