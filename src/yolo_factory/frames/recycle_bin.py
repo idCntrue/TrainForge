@@ -99,9 +99,37 @@ class FrameRecycleBin:
                 stack.enter_context(batch_lock(self.storage.root, batch_id))
             yield
 
+    def _frame_batch_locations(self, frame_ids: list[str]) -> list[tuple[str, str]]:
+        with session_scope(self.registry) as session:
+            return list(session.execute(
+                select(FrameBatch.id, VideoCollection.task_id)
+                .join(VideoCollection, FrameBatch.collection_id == VideoCollection.id)
+                .join(FrameAsset, FrameAsset.batch_id == FrameBatch.id)
+                .where(FrameAsset.id.in_(frame_ids)).distinct()
+            ))
+
+    def _refresh_selection_manifests(self, locations: list[tuple[str, str]]) -> list[str]:
+        if not isinstance(self.storage, LocalObjectStorage):
+            return []
+        from yolo_factory.frames.selection import sync_selection
+        failed = []
+        for batch_id, task_id in locations:
+            relative = f'frame-batches/{task_id}/{batch_id}/selection-manifest.yaml'
+            try:
+                sync_selection(batch_id, self.storage.root / 'frame-batches' / task_id / batch_id,
+                               self.registry, storage_root=self.storage.root, lock_held=True)
+            except (OSError, ValueError):
+                failed.append(relative)
+        return failed
+
     def trash(self, frame_ids: list[str], *, now: datetime | None = None, request_id: str | None = None) -> int:
         with self._lock_frame_batches(frame_ids):
-            return self._trash_locked(frame_ids, now=now, request_id=request_id)
+            locations = self._frame_batch_locations(frame_ids)
+            result = self._trash_locked(frame_ids, now=now, request_id=request_id)
+            failed = self._refresh_selection_manifests(locations)
+            if failed:
+                raise OSError(f"could not update selection manifests: {', '.join(failed)}")
+            return result
 
     def _trash_locked(self, frame_ids: list[str], *, now: datetime | None = None, request_id: str | None = None) -> int:
         cached = self._load_operation("trash", request_id)
@@ -128,7 +156,12 @@ class FrameRecycleBin:
 
     def restore(self, frame_ids: list[str], *, request_id: str | None = None) -> int:
         with self._lock_frame_batches(frame_ids):
-            return self._restore_locked(frame_ids, request_id=request_id)
+            locations = self._frame_batch_locations(frame_ids)
+            result = self._restore_locked(frame_ids, request_id=request_id)
+            failed = self._refresh_selection_manifests(locations)
+            if failed:
+                raise OSError(f"could not update selection manifests: {', '.join(failed)}")
+            return result
 
     def _restore_locked(self, frame_ids: list[str], *, request_id: str | None = None) -> int:
         cached = self._load_operation("restore", request_id)
@@ -155,7 +188,12 @@ class FrameRecycleBin:
 
     def purge(self, frame_ids: list[str], *, request_id: str | None = None) -> PurgeResult:
         with self._lock_frame_batches(frame_ids):
-            return self._purge_locked(frame_ids, request_id=request_id)
+            locations = self._frame_batch_locations(frame_ids)
+            result = self._purge_locked(frame_ids, request_id=request_id)
+            failed = self._refresh_selection_manifests(locations)
+            final = PurgeResult(result.deleted_count, result.released_bytes, result.failed_keys + tuple(failed), result.skipped_annotated_count)
+            self._store_operation('purge', request_id, {'deleted_count': final.deleted_count, 'released_bytes': final.released_bytes, 'failed_keys': list(final.failed_keys)})
+            return final
 
     def _purge_locked(self, frame_ids: list[str], *, request_id: str | None = None) -> PurgeResult:
         cached = self._load_operation("purge", request_id)

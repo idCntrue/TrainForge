@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from yolo_factory.frames.recycle_bin import FrameRecycleBin
 from yolo_factory.registry.database import create_registry, session_scope
@@ -36,6 +37,8 @@ def _recycle_bin(tmp_path: Path) -> tuple[FrameRecycleBin, object]:
 def test_trash_and_restore_preserve_annotations_and_previous_status(tmp_path: Path) -> None:
     recycle, registry = _recycle_bin(tmp_path)
     recycle.trash(["frame"])
+    manifest_path = tmp_path / "frame-batches/task/batch/selection-manifest.yaml"
+    assert yaml.safe_load(manifest_path.read_text(encoding="utf-8"))["frames"] == []
     with session_scope(registry) as session:
         frame = session.get(FrameAsset, "frame")
         assert frame.lifecycle_status == "trashed"
@@ -43,6 +46,7 @@ def test_trash_and_restore_preserve_annotations_and_previous_status(tmp_path: Pa
         assert session.get(AnnotationImageRecord, "frame") is not None
 
     recycle.restore(["frame"])
+    assert yaml.safe_load(manifest_path.read_text(encoding="utf-8"))["frames"][0]["id"] == "frame"
     with session_scope(registry) as session:
         frame = session.get(FrameAsset, "frame")
         assert frame.lifecycle_status == "active"

@@ -6,6 +6,8 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from yolo_factory.api.app import create_app
+from yolo_factory.api import app as app_module
+from yolo_factory.frames.selection import batch_lock
 
 
 def _write_test_video(path: Path, fps: float = 10.0, frames: int = 20) -> None:
@@ -88,10 +90,19 @@ def test_rejects_non_video_upload_without_leaving_staging_files(tmp_path: Path) 
     assert not staging_root.exists() or list(staging_root.iterdir()) == []
 
 
-def test_upload_extracts_frames_with_custom_settings(tmp_path: Path) -> None:
+def test_upload_extracts_frames_with_custom_settings(tmp_path: Path, monkeypatch) -> None:
     video = tmp_path / "source.avi"
     _write_test_video(video)
     storage = tmp_path / "storage"
+    original_extract = app_module.run_frame_extract
+    def check_batch_is_locked(*args, **kwargs):
+        lock = batch_lock(kwargs['storage_root'], kwargs['batch_id'])
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        assert not acquired
+        return original_extract(*args, **kwargs)
+    monkeypatch.setattr(app_module, 'run_frame_extract', check_batch_is_locked)
     task_config_dir = tmp_path / "task-configs"
     with TestClient(
         create_app(

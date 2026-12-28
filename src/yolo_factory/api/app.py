@@ -355,20 +355,21 @@ def bg_video_import(job_id: str, args: dict):
                 message=f"没有新增视频（{import_result.duplicate_count} 个重复），跳过抽帧",
             )
             return
-        run_frame_extract(
-            job_id,
-            tracker=tracker,
-            collection_id=collection_id,
-            batch_id=args["batch_id"],
-            task_id=task_id,
-            storage_root=storage_root,
-            registry=registry,
-            interval=args.get("interval", 1.0),
-            quality=args.get("quality", 95),
-            start_seconds=args.get("start_seconds"),
-            end_seconds=args.get("end_seconds"),
-            max_frames=args.get("max_frames"),
-        )
+        with batch_lock(storage_root, args["batch_id"]):
+            run_frame_extract(
+                job_id,
+                tracker=tracker,
+                collection_id=collection_id,
+                batch_id=args["batch_id"],
+                task_id=task_id,
+                storage_root=storage_root,
+                registry=registry,
+                interval=args.get("interval", 1.0),
+                quality=args.get("quality", 95),
+                start_seconds=args.get("start_seconds"),
+                end_seconds=args.get("end_seconds"),
+                max_frames=args.get("max_frames"),
+            )
 
 
 def bg_frame_extract(job_id: str, args: dict):
@@ -432,6 +433,8 @@ def run_frame_extract(
                 end_seconds=end_seconds,
                 max_frames=max_frames,
             ))
+        elif batch.collection_id != collection_id:
+            raise ValueError("frame batch belongs to another collection")
 
     total = len(videos)
     all_frames = []
@@ -5056,6 +5059,15 @@ def create_app(
 
     @app.get("/api/frame-batches/{batch_id}/duplicates", response_model=list[DuplicateGroupSummary])
     def get_batch_duplicates(batch_id: str, refresh: bool = False) -> list[DuplicateGroupSummary]:
+        lock = batch_lock(root, batch_id)
+        if not lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="该批次正在生成图片或保存筛选，请完成后重试")
+        try:
+            return _get_batch_duplicates_locked(batch_id, refresh)
+        finally:
+            lock.release()
+
+    def _get_batch_duplicates_locked(batch_id: str, refresh: bool) -> list[DuplicateGroupSummary]:
         with session_scope(registry) as session:
             task_id = session.execute(
                 select(VideoCollection.task_id)

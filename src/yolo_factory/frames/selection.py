@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
@@ -173,7 +173,8 @@ def _reconcile(frames: list[FrameAsset], batch_dir: Path, root: Path | None) -> 
         candidates = by_name.get(Path(frame.stored_path).name, [])
         if len(frame_names[Path(frame.stored_path).name]) != 1 or len(candidates) > 1:
             if candidates:
-                raise ValueError(f'ambiguous frame filename: {Path(frame.stored_path).name}')
+                _LOG.warning('ambiguous frame filename in batch %s: %s', batch_dir.name, Path(frame.stored_path).name)
+                matched.update(path.resolve() for path, _, _ in candidates)
             continue
         if not candidates:
             continue
@@ -225,6 +226,7 @@ def sync_selection(batch_id: str, batch_dir: Path, registry: Registry, *, storag
                 by_name: dict[str, list[FrameAsset]] = defaultdict(list)
                 for frame in active:
                     by_name[Path(frame.stored_path).name].append(frame)
+                location_counts = Counter(path.name for path, _, _ in _selection_files(batch_dir))
                 requested = dict(changes or {})
                 for name, status in (filenames or {}).items():
                     if Path(name).name != name:
@@ -239,6 +241,9 @@ def sync_selection(batch_id: str, batch_dir: Path, registry: Registry, *, storag
                     frame = by_id.get(frame_id)
                     if frame is None:
                         raise ValueError(f'frame not found in batch: {frame_id}')
+                    name = Path(frame.stored_path).name
+                    if len(by_name[name]) > 1 or location_counts[name] > 1:
+                        raise ValueError(f'ambiguous frame filename: {name}')
                     if target == 'rejected':
                         reason = frame.rejection_reason if frame.rejection_reason in {'blur', 'no-target', 'privacy', 'duplicate', 'other'} else 'other'
                         target = f'rejected/{reason}'
