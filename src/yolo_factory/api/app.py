@@ -1631,6 +1631,20 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return _class_example_response(example)
 
+    def dataset_example_error(error: ValueError) -> str:
+        detail = str(error)
+        if any('\u4e00' <= ch <= '\u9fff' for ch in detail):
+            return detail
+        if 'at most 3 example' in detail:
+            return '每个类别最多保存 3 张示例图'
+        if 'class_key' in detail:
+            return '所选类别不属于当前任务'
+        if 'caption' in detail:
+            return '示例说明不能超过 200 字'
+        if 'outline' in detail or 'shapes_json' in detail or 'box' in detail or 'polygon' in detail:
+            return '轮廓无效，请重新绘制符合当前任务类型的轮廓'
+        return '示例图校验失败，请检查图片和填写内容'
+
     @app.post('/api/tasks/{task_id}/class-examples/from-dataset', response_model=TaskClassExampleResponse, status_code=201, dependencies=[Depends(require_operator)])
     def create_class_example_from_dataset(task_id: str, req: TaskClassExampleFromDatasetRequest) -> TaskClassExampleResponse:
         try:
@@ -1643,8 +1657,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='任务或数据集版本不存在') from exc
         except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=422, detail=detail if any('\u4e00' <= ch <= '\u9fff' for ch in detail) else f'示例图校验失败：{detail}') from exc
+            raise HTTPException(status_code=422, detail=dataset_example_error(exc)) from exc
         return _class_example_response(example)
 
     @app.patch('/api/tasks/{task_id}/class-examples/{example_id}/from-dataset', response_model=TaskClassExampleResponse, dependencies=[Depends(require_operator)])
@@ -1657,8 +1670,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='任务、示例图或数据集版本不存在') from exc
         except ValueError as exc:
-            detail = str(exc)
-            raise HTTPException(status_code=422, detail=detail if any('\u4e00' <= ch <= '\u9fff' for ch in detail) else f'示例图校验失败：{detail}') from exc
+            raise HTTPException(status_code=422, detail=dataset_example_error(exc)) from exc
         return _class_example_response(example)
 
     @app.patch(

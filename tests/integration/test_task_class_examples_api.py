@@ -107,12 +107,14 @@ def test_dataset_example_validation_and_quota(tmp_path: Path) -> None:
         url = '/api/tasks/inspection/class-examples/from-dataset'
         for path in ['../outside.png', 'bad\u0000.png', str((directory / 'first.png').resolve()), 'train/images/missing.png', 'train/images/broken.png', 'train/images/oversize.png', 'train/images/wrong.txt']:
             assert client.post(url, json=_dataset_payload(image_path=path)).status_code == 422
-        assert client.post(url, json=_dataset_payload(shapes_json=[])).status_code == 422
+        invalid_shapes = client.post(url, json=_dataset_payload(shapes_json=[]))
+        assert invalid_shapes.status_code == 422 and '轮廓' in invalid_shapes.json()['detail']
         assert client.post(url, json=_dataset_payload(caption='')).status_code == 422
         assert client.post('/api/tasks/shapes/class-examples/from-dataset', json=_dataset_payload(class_key='hole')).status_code == 422
         for _ in range(3):
             assert client.post(url, json=_dataset_payload()).status_code == 201
-        assert client.post(url, json=_dataset_payload()).status_code == 422
+        quota = client.post(url, json=_dataset_payload())
+        assert quota.status_code == 422 and '最多' in quota.json()['detail']
 
 
 def test_dataset_example_rejects_escaping_symlink(tmp_path: Path) -> None:
