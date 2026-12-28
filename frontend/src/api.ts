@@ -1,4 +1,4 @@
-import { apiRequest, refreshSession } from './api/client'
+import { apiRequest, dispatchAuthExpired, refreshSession, type ApiErrorDetail } from './api/client'
 import { createRequestId } from './requestId'
 import { splitImageUploadBatches } from './uploadPolicy'
 
@@ -1647,15 +1647,27 @@ async function sendForm<T>(method: 'POST' | 'PATCH', path: string, form: FormDat
   return response.json() as Promise<T>
 }
 
-async function postFormWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void): Promise<T> {
+export type UploadPhase = 'uploading' | 'renewing' | 'processing'
+
+async function postFormWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void, onPhase?: (phase: UploadPhase) => void): Promise<T> {
+  onPhase?.('uploading')
   try {
-    return await uploadWithProgress<T>(path, form, onProgress)
+    return await uploadWithProgress<T>(path, form, onProgress, onPhase)
   } catch (error) {
-    // A long upload can outlive a short-lived access token; refresh once and retry.
-    if ((error as { status?: number }).status === 401 && (await refreshSession())) {
-      return uploadWithProgress<T>(path, form, onProgress)
+    if (!(error instanceof ApiError) || error.status !== 401) throw error
+    onPhase?.('renewing')
+    onProgress?.(0)
+    const expired = (detail: unknown): never => {
+      dispatchAuthExpired(detail && typeof detail === 'object' ? detail as ApiErrorDetail : null)
+      throw new ApiError('登录已过期，请重新登录', 401, detail)
     }
-    throw error
+    if (!(await refreshSession())) return expired(error.detail)
+    onPhase?.('uploading')
+    try { return await uploadWithProgress<T>(path, form, onProgress, onPhase) }
+    catch (retryError) {
+      if (retryError instanceof ApiError && retryError.status === 401) return expired(retryError.detail ?? error.detail)
+      throw retryError
+    }
   }
 }
 
@@ -1669,15 +1681,18 @@ function appendFrameExtractParams(form: FormData, params: FrameExtractParams | u
   if (params.maxFrames != null) form.append('max_frames', String(params.maxFrames))
 }
 
-function uploadWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void): Promise<T> {
+function uploadWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void, onPhase?: (phase: UploadPhase) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest()
     request.open('POST', `${API_BASE_URL}${path}`)
     request.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) {
-        onProgress?.(Math.round(event.loaded / event.total * 100))
+        const percent = Math.min(100, Math.round(event.loaded / event.total * 100))
+        onProgress?.(percent)
+        if (percent === 100) onPhase?.('processing')
       }
     }
+    request.upload.onload = () => { onProgress?.(100); onPhase?.('processing') }
     request.onload = () => {
       if (request.status >= 200 && request.status < 300) {
         try {
@@ -1687,11 +1702,13 @@ function uploadWithProgress<T>(path: string, form: FormData, onProgress?: (perce
         }
         return
       }
-      const failure = new Error(errorDetail(request.responseText) || `API request failed: HTTP ${request.status}`) as Error & { status?: number }
-      failure.status = request.status
-      reject(failure)
+      const parsed = parseErrorResponse(request.responseText)
+      const fallback = request.status === 413 ? '上传文件过大（HTTP 413）' : request.status === 422 ? '图片校验失败（HTTP 422）' : request.status >= 500 ? `服务器处理失败（HTTP ${request.status}）` : `上传失败（HTTP ${request.status}）`
+      const detailMessage = parsed.detail !== undefined ? parsed.message : ''
+      reject(new ApiError(detailMessage || fallback, request.status, parsed.detail))
     }
     request.onerror = () => reject(new Error('文件上传失败，请检查网络后重试'))
+    request.onabort = () => reject(new Error('上传已中断，请重试'))
     request.send(form)
   })
 }
@@ -2030,27 +2047,35 @@ export const api = {
   deleteFrameBatch: (id: string, deleteArtifacts = false) => deleteResource(`/frame-batches/${id}?delete_artifacts=${deleteArtifacts}`),
   deleteVideoCollection: (id: string, deleteArtifacts = false, cascade = false) => deleteResource(`/video-collections/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
   deleteDatasetRelease: (id: string, deleteArtifacts = false, cascade = false) => deleteResource(`/dataset-releases/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
-  uploadImages: (taskId: string, batchId: string, files: File[]) => {
+  uploadImages: (taskId: string, batchId: string, files: File[], onProgress?: (percent: number) => void, onPhase?: (phase: UploadPhase) => void) => {
     const form = new FormData()
     form.append('task_id', taskId)
     form.append('batch_id', batchId)
     files.forEach((file) => form.append('files', file))
-    return postForm<{ collection_id: string; batch_id: string; imported_count: number; frames: FrameAssetSummary[]; failures: ImageImportFailure[] }>('/image-imports', form)
+    return postFormWithProgress<{ collection_id: string; batch_id: string; imported_count: number; frames: FrameAssetSummary[]; failures: ImageImportFailure[] }>('/image-imports', form, onProgress, onPhase)
   },
-  appendBatchImages: async (batchId: string, files: File[], onProgress?: (completedFiles: number, totalFiles: number) => void) => {
+  appendBatchImages: async (batchId: string, files: File[], onProgress?: (completedFiles: number, totalFiles: number) => void, onTransfer?: (percent: number, phase: UploadPhase) => void) => {
     const batches = splitImageUploadBatches(files)
     const frames: FrameAssetSummary[] = []
     const failures: ImageImportFailure[] = []
     let importedCount = 0
     let completedFiles = 0
+    let completedBytes = 0
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0)
 
     for (const batch of batches) {
       const form = new FormData()
       batch.forEach((file) => form.append('files', file))
+      const batchBytes = batch.reduce((sum, file) => sum + file.size, 0)
+      let phase: UploadPhase = 'uploading'
+      let batchPercent = 0
       try {
-        const result = await postForm<{ batch_id: string; imported_count: number; frames?: FrameAssetSummary[]; failures?: ImageImportFailure[] }>(
-          `/frame-batches/${encodeURIComponent(batchId)}/images`, form,
-        )
+        const path = `/frame-batches/${encodeURIComponent(batchId)}/images`
+        const result = onTransfer
+          ? await postFormWithProgress<{ batch_id: string; imported_count: number; frames?: FrameAssetSummary[]; failures?: ImageImportFailure[] }>(path, form,
+            (percent) => { batchPercent = percent; onTransfer(totalBytes ? Math.round((completedBytes + batchBytes * percent / 100) / totalBytes * 100) : 0, phase) },
+            (next) => { phase = next; if (next === 'renewing') batchPercent = 0; onTransfer(totalBytes ? Math.round((completedBytes + batchBytes * batchPercent / 100) / totalBytes * 100) : 0, next) })
+          : await postForm<{ batch_id: string; imported_count: number; frames?: FrameAssetSummary[]; failures?: ImageImportFailure[] }>(path, form)
         importedCount += result.imported_count
         frames.push(...(result.frames ?? []))
         failures.push(...(result.failures ?? []))
@@ -2060,6 +2085,7 @@ export const api = {
         failures.push(...rejected)
       }
       completedFiles += batch.length
+      completedBytes += batchBytes
       onProgress?.(completedFiles, files.length)
     }
 

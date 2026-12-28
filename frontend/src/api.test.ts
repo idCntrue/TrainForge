@@ -356,8 +356,17 @@ describe('frame recycle requests', () => {
 
   it('exposes all-invalid upload details and keeps prior failures after an interruption', async () => {
     const detail = { code: 'image_validation_failed', message: '所有图片校验失败', failures: [{ filename: 'bad.jpg', reason: '文件为空' }] }
+    class RejectedUpload {
+      upload = {}
+      status = 422
+      responseText = JSON.stringify({ detail })
+      onload?: () => void
+      open() {}
+      send() { queueMicrotask(() => this.onload?.()) }
+    }
+    vi.stubGlobal('XMLHttpRequest', RejectedUpload)
     const rejected = () => ({ ok: false, status: 422, text: async () => JSON.stringify({ detail }) })
-    const fetchMock = vi.fn().mockResolvedValueOnce(rejected()).mockResolvedValueOnce(rejected()).mockRejectedValueOnce(new Error('offline'))
+    const fetchMock = vi.fn().mockResolvedValueOnce(rejected()).mockRejectedValueOnce(new Error('offline'))
     vi.stubGlobal('fetch', fetchMock)
     await expect(api.uploadImages('task', 'batch', [new File([], 'bad.jpg')])).rejects.toMatchObject({ status: 422, detail })
     expect(imageImportFailures(new ApiError(detail.message, 422, detail))).toEqual(detail.failures)

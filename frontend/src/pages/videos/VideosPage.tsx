@@ -37,7 +37,8 @@ import dayjs from 'dayjs'
 
 import { api, imageImportFailures } from '../../api'
 import { showImageImportFailures, showImageSelectionFailures } from '../../components/ImageImportFailures'
-import type { TaskSummary, VideoCollectionContents, VideoCollectionOverview, VideoCollectionSort, VideoCollectionStage } from '../../api'
+import type { TaskSummary, UploadPhase, VideoCollectionContents, VideoCollectionOverview, VideoCollectionSort, VideoCollectionStage } from '../../api'
+import { ImageUploadStatus } from '../../components/ImageUploadStatus'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
 import { taskDisplayName, taskQualifiedName } from '../../taskPresentation'
@@ -160,6 +161,8 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
   const [uploadMode, setUploadMode] = useState<UploadMode>('video')
   const [uploadFiles, setUploadFiles] = useState<File[]>([])
   const [uploadProgress, setUploadProgress] = useState(0)
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase>('uploading')
+  const [uploadError, setUploadError] = useState('')
   const [uploading, setUploading] = useState(false)
   const [uploadForm] = Form.useForm<{
     task_id?: string
@@ -271,6 +274,8 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
     else if (tasks.length === 1) uploadForm.setFieldsValue({ task_id: tasks[0].id })
     setUploadFiles([])
     setUploadProgress(0)
+    setUploadPhase('uploading')
+    setUploadError('')
     setUploadOpen(true)
   }
 
@@ -284,9 +289,11 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
     try {
       setUploading(true)
       setUploadProgress(0)
+      setUploadPhase('uploading')
+      setUploadError('')
       if (uploadMode === 'image') {
         const batchId = suggestImageBatchId()
-        const result = await api.uploadImages(taskId, batchId, uploadFiles)
+        const result = await api.uploadImages(taskId, batchId, uploadFiles, setUploadProgress, setUploadPhase)
         setUploadOpen(false)
         setUploadFiles([])
         message.success(`已导入 ${result.imported_count} 张图片，可以直接去标注`)
@@ -321,6 +328,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
       await reloadAll()
     } catch (e) {
       const failures = imageImportFailures(e)
+      setUploadError(e instanceof Error ? e.message : '上传失败，请重试')
       if (failures) showImageImportFailures(failures, 0)
       else message.error(e instanceof Error ? e.message : '上传失败')
     } finally {
@@ -665,6 +673,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
       </Drawer>
 
       <Modal
+        className="image-upload-modal"
         title="上传素材"
         open={uploadOpen}
         confirmLoading={uploading}
@@ -681,6 +690,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           setUploadOpen(false)
           setUploadFiles([])
           setUploadProgress(0)
+          setUploadError('')
         }}
         onOk={() => void submitUpload()}
         destroyOnHidden
@@ -782,7 +792,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
               </Form.Item>
             </> : null}
           </div> : null}
-          {uploading && uploadMode === 'video' ? <Progress percent={uploadProgress} status="active" /> : null}
+          {uploadMode === 'image' ? <ImageUploadStatus files={uploadFiles} uploading={uploading} percent={uploadProgress} phase={uploadPhase} error={uploadError} /> : <>{uploading && <Progress percent={uploadProgress} status="active" />}{uploadError && <Alert type="error" showIcon message="上传失败" description={uploadError} />}</>}
         </Form>
       </Modal>
 
