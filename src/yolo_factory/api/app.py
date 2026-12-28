@@ -61,6 +61,7 @@ from yolo_factory.api.schemas import (
     RecyclePurgeRequest,
     RejectedPurgeRequest,
     TaskClassExampleResponse,
+    TaskClassExampleFromAnnotationRequest,
     TaskClassExampleFromDatasetRequest,
     TaskClassExampleReplaceFromDatasetRequest,
     SamPreviewRequest,
@@ -1644,6 +1645,19 @@ def create_app(
         if 'outline' in detail or 'shapes_json' in detail or 'box' in detail or 'polygon' in detail:
             return '轮廓无效，请重新绘制符合当前任务类型的轮廓'
         return '示例图校验失败，请检查图片和填写内容'
+
+    @app.post('/api/tasks/{task_id}/class-examples/from-annotation', response_model=TaskClassExampleResponse, status_code=201, dependencies=[Depends(require_operator)])
+    def create_class_example_from_annotation(task_id: str, req: TaskClassExampleFromAnnotationRequest) -> TaskClassExampleResponse:
+        try:
+            example = class_examples.create_from_annotation(task_id, frame_id=req.frame_id, class_key=req.class_key,
+                shape_ids=req.shape_ids, caption=req.caption)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='任务不存在') from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=dataset_example_error(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=409, detail='保存示例图失败，请检查存储空间后重试') from exc
+        return _class_example_response(example)
 
     @app.post('/api/tasks/{task_id}/class-examples/from-dataset', response_model=TaskClassExampleResponse, status_code=201, dependencies=[Depends(require_operator)])
     def create_class_example_from_dataset(task_id: str, req: TaskClassExampleFromDatasetRequest) -> TaskClassExampleResponse:

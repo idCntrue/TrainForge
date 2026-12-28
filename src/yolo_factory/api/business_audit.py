@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 # Method and route templates are an explicit allow-list. Never persist bodies,
 # filenames, cookies, request headers, tokens, annotations, or error messages.
 ROUTES = {
+    ('POST', '/api/tasks/{task_id}/class-examples/from-annotation'): ('task.class_example_from_annotation', 'task', '从已审核标注添加类别示例图'),
     ('POST', '/api/tasks/{task_id}/class-examples/from-dataset'): ('task.class_example_from_dataset', 'task', '从数据集添加类别示例图'),
     ('PATCH', '/api/tasks/{task_id}/class-examples/{example_id}/from-dataset'): ('task.class_example_from_dataset', 'task', '从数据集替换类别示例图'),
     ('POST', '/api/inference-runs/{run_id}/low-confidence-mining'): ('hard_example.mining', 'inference_run', '挖掘低置信难例'),

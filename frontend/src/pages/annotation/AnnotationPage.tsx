@@ -6,6 +6,7 @@ import { api, type AiConnection, type AiFrameReviewApiResponse, type AnnotationI
 import AnnotationCanvas from './AnnotationCanvas'
 import AnnotationImageEnhancementControl from './AnnotationImageEnhancementControl'
 import { AnnotationInspector } from './AnnotationInspector'
+import { ClassExampleFromAnnotationModal } from './ClassExampleFromAnnotationModal'
 import { AnnotationQualityPanel } from './AnnotationQualityPanel'
 import { ClassExamplePin, ClassExamplesDrawer, ClassExampleTrigger, ClassExamplesEntryButton, type ClassExampleGuideContext } from './ClassExampleGuide'
 import { groupExamplesByClass } from '../tasks/classExamplePresentation'
@@ -46,10 +47,13 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
   const isMobile = useMobileViewport()
   const [classExamples, setClassExamples] = useState<TaskClassExample[]>([])
   const [examplesOpen, setExamplesOpen] = useState(false)
+  const [setExampleOpen, setSetExampleOpen] = useState(false)
   const [pinnedClassKey, setPinnedClassKey] = useState<string>()
   const [handoff] = useState(() => parseAnnotationHandoff(window.location.search))
   const pendingFrameRef = useRef(handoff.frameId)
   const [taskId, setTaskId] = useState<string | undefined>(handoff.taskId)
+  const activeTaskRef = useRef(taskId)
+  activeTaskRef.current = taskId
   const [status, setStatus] = useState<StatusFilter>(handoff.autoSync ? 'pending' : undefined)
   const [autoSyncPending, setAutoSyncPending] = useState(handoff.autoSync)
   const [autoSyncError, setAutoSyncError] = useState('')
@@ -984,6 +988,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
           onSetShapeStatus={setShapeStatus}
           onConfirmAllDrafts={confirmAllDrafts}
           onNext={() => moveBy(1)}
+          onSetExample={() => setSetExampleOpen(true)}
           draftCount={draftCount}
           createControls={current.task_type === 'segment' && interaction.tool === 'sam' ? <div className="smart-select-panel">
             <div className="smart-select-title"><strong>智能分割（SAM2）</strong><Button type="text" size="small" onClick={clearSmartSelect} aria-label="关闭智能分割">×</Button></div>
@@ -1163,6 +1168,11 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
       </Space>
     </Modal>
     <ClassExamplesDrawer open={examplesOpen} onClose={() => setExamplesOpen(false)} mobile={isMobile} context={exampleContext} />
+    {current && <ClassExampleFromAnnotationModal open={setExampleOpen} image={current} displayNames={displayNames} onCancel={() => setSetExampleOpen(false)} onSaved={(example) => {
+      setSetExampleOpen(false)
+      if (activeTaskRef.current === example.task_id) setClassExamples((items) => [...items.filter((item) => item.id !== example.id), example])
+      void api.listTaskClassExamples(example.task_id).then((items) => { if (activeTaskRef.current === example.task_id) setClassExamples(items) }).catch(() => undefined)
+    }} />}
     <Drawer
       title="标注质检"
       placement="right"

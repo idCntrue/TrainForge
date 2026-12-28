@@ -1,4 +1,4 @@
-import { Alert, Button, Empty, Select, Tag } from 'antd'
+import { Alert, Button, Empty, Select, Tag, Tooltip } from 'antd'
 import { Check, CheckCheck, ChevronRight, LockKeyhole, Pencil, RotateCcw, ScanLine, Trash2, X } from 'lucide-react'
 
 import type { AnnotationImageApiResponse, AnnotationStatus } from '../../api'
@@ -7,6 +7,7 @@ import { formatClassLabel } from './classLabels'
 import { ClassExampleTrigger, type ClassExampleGuideContext } from './ClassExampleGuide'
 import type { AnnotationInteractionState } from './annotationInteraction'
 import { classColor, type AnnotationObjectPresentation } from './annotationPresentation'
+import { exampleDisabledReason } from './classExampleFromAnnotation'
 
 export interface AnnotationInspectorProps {
   image: AnnotationImageApiResponse
@@ -27,6 +28,7 @@ export interface AnnotationInspectorProps {
   onSetShapeStatus: (shapeId: string, status: 'confirmed' | 'rejected') => void
   onConfirmAllDrafts: () => void
   onNext: () => void
+  onSetExample?: () => void
   draftCount: number
   createControls?: React.ReactNode
 }
@@ -55,6 +57,7 @@ export function AnnotationInspector(props: AnnotationInspectorProps) {
   })
   const createClassName = image.classes[interaction.newClassId] ?? ''
   const readonly = image.status === 'reviewed' || interaction.readonly
+  const exampleReason = exampleDisabledReason(image)
 
   return <>
     <div className="annotation-pane-heading">
@@ -108,6 +111,7 @@ export function AnnotationInspector(props: AnnotationInspectorProps) {
     </div>
 
     <div className="annotation-inspector-footer">
+      <Tooltip title={exampleReason}><span style={{ display: 'block' }}><Button block disabled={busy || !!exampleReason || !props.onSetExample} onClick={props.onSetExample}>设为示例图</Button></span></Tooltip>
       {readonly ? <>
         <Button block type="primary" icon={<ChevronRight size={15} />} disabled={busy} onClick={props.onNext}>下一张</Button>
         <Button block icon={<RotateCcw size={14} />} disabled={busy} onClick={() => props.onStatusChange(returnStatusForObjects(objects.length))}>{objects.length === 0 ? '退回待标注' : '退回修改'}</Button>

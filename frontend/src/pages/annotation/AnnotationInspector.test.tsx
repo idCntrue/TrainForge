@@ -45,6 +45,14 @@ function render(overrides: Partial<AnnotationInspectorProps> = {}) {
 }
 
 describe('AnnotationInspector', () => {
+  it('enables the example action only for reviewed images with confirmed shapes', () => {
+    const action = (html: string) => (html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? []).find((button) => button.includes('设为示例图')) ?? ''
+    const callback = vi.fn()
+    const reviewed = { ...image, status: 'reviewed' as const }
+    expect(action(render({ image: reviewed, onSetExample: callback }))).not.toContain('disabled')
+    expect(action(render({ image, onSetExample: callback }))).toContain('disabled')
+    expect(action(render({ image: { ...reviewed, shapes: [] }, objects: [], onSetExample: callback }))).toContain('disabled')
+  })
   it('shows only the create context while a drawing tool is active', () => {
     const html = render({ interaction: { ...createAnnotationInteraction(0), tool: 'polygon' } })
     expect(html).toContain('新建对象')

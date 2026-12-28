@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select
 
 from yolo_factory.common.task_metadata import decode_task_classes
 from yolo_factory.registry.database import Registry, session_scope
-from yolo_factory.registry.models import DatasetRelease, Task, TaskClassExample
+from yolo_factory.registry.models import AnnotationImageRecord, AnnotationShapeRecord, DatasetRelease, Task, TaskClassExample
 
 MAX_EXAMPLES_PER_CLASS = 3
 MAX_CAPTION_LENGTH = 200
@@ -105,6 +105,102 @@ class TaskClassExamplesService:
         if task is None:
             raise KeyError(task_id)
         return task
+
+    def create_from_annotation(self, task_id: str, *, frame_id: str, class_key: str,
+                               shape_ids: list[str] | None, caption: str) -> TaskClassExample:
+        if not caption.strip():
+            raise ValueError('请填写示例图说明')
+        if len(caption.strip()) > MAX_CAPTION_LENGTH:
+            raise ValueError('示例图说明不能超过 200 字')
+        if shape_ids is not None and len(shape_ids) > 32:
+            raise ValueError('示例图最多包含 32 个轮廓')
+        if shape_ids is not None and len(shape_ids) != len(set(shape_ids)):
+            raise ValueError('不能重复选择轮廓')
+        with session_scope(self.registry) as session:
+            task = self._task(session, task_id)
+            image = session.get(AnnotationImageRecord, frame_id)
+            if image is None or image.task_id != task_id:
+                raise ValueError('标注图片不存在或不属于当前任务')
+            if image.status != 'reviewed':
+                raise ValueError('请先审核通过这张图片再设为示例图')
+            reviewed_revision = image.revision
+            classes, _ = decode_task_classes(task.classes_json)
+            if class_key not in classes:
+                raise ValueError('所选类别不属于当前任务')
+            shapes = list(session.scalars(select(AnnotationShapeRecord).where(
+                AnnotationShapeRecord.frame_id == frame_id,
+                AnnotationShapeRecord.class_name == class_key,
+                AnnotationShapeRecord.status == 'confirmed',
+            ).order_by(AnnotationShapeRecord.created_at, AnnotationShapeRecord.id)))
+            if shape_ids is not None:
+                wanted = set(shape_ids)
+                if not wanted or not wanted.issubset({shape.id for shape in shapes}):
+                    raise ValueError('所选轮廓不存在、未确认或不属于该类别')
+                shapes = [shape for shape in shapes if shape.id in wanted]
+            if not shapes:
+                raise ValueError('该类没有可用的已确认标注')
+            if len(shapes) > 32:
+                raise ValueError('示例图最多包含 32 个轮廓')
+            normalized = []
+            for shape in shapes:
+                expected = 'box' if task.task_type == 'detect' else 'polygon'
+                if shape.shape_type != expected:
+                    raise ValueError('所选轮廓类型与任务不匹配')
+                try:
+                    coordinates = json.loads(shape.coordinates_json)
+                    if not isinstance(coordinates, list) or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in coordinates):
+                        raise ValueError('invalid coordinates')
+                    if expected == 'box':
+                        if len(coordinates) != 4:
+                            raise ValueError('invalid box')
+                        cx, cy, width, height = coordinates
+                        if width <= 0 or height <= 0:
+                            raise ValueError('invalid box')
+                        clamp = lambda value: max(0.0, min(1.0, value))
+                        points = [clamp(cx-width/2), clamp(cy-height/2), clamp(cx+width/2), clamp(cy+height/2)]
+                        if points[0] >= points[2] or points[1] >= points[3]:
+                            raise ValueError('invalid box')
+                    else:
+                        points = coordinates
+                    normalized.append({'shape_type': expected, 'points': points})
+                except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                    raise ValueError('标注轮廓数据无效') from exc
+            try:
+                validate_shapes(normalized, task.task_type)
+            except ValueError as exc:
+                raise ValueError('标注轮廓数据无效') from exc
+            try:
+                source = Path(image.image_path)
+                path = (source if source.is_absolute() else self.root / source).resolve()
+                path.relative_to(self.root)
+            except (OSError, ValueError) as exc:
+                raise ValueError('标注图片路径无效') from exc
+            extension = path.suffix.lower()
+            if extension not in ALLOWED_EXTENSIONS:
+                raise ValueError('仅支持 JPG、PNG、WebP 图片')
+            try:
+                with path.open('rb') as stream:
+                    content = stream.read(MAX_IMAGE_BYTES + 1)
+            except (OSError, ValueError) as exc:
+                raise ValueError('标注图片不存在或无法读取') from exc
+            if not content or len(content) > MAX_IMAGE_BYTES:
+                raise ValueError('标注图片为空或超过 5 MB')
+            expected_format = {'.jpg': 'JPEG', '.jpeg': 'JPEG', '.png': 'PNG', '.webp': 'WEBP'}[extension]
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('error', Image.DecompressionBombWarning)
+                    with Image.open(io.BytesIO(content)) as source_image:
+                        if source_image.format != expected_format or source_image.width * source_image.height > 20_000_000:
+                            raise ValueError('标注图片格式不匹配或像素超过安全上限')
+                        source_image.verify()
+                    with Image.open(io.BytesIO(content)) as source_image:
+                        source_image.load()
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError('标注图片损坏或无法解码') from exc
+        return self.create(task_id, class_key=class_key, caption=caption, shapes_json=json.dumps(normalized), extension=extension, content=content,
+                           expected_annotation=(frame_id, reviewed_revision))
 
     def dataset_image(self, task_id: str, release_id: str, image_path: str) -> tuple[str, bytes]:
         """Read a published release image without allowing paths to escape the release."""
@@ -259,10 +355,19 @@ class TaskClassExamplesService:
         shapes_json: str,
         extension: str,
         content: bytes,
+        expected_annotation: tuple[str, int] | None = None,
     ) -> TaskClassExample:
         key = class_key.strip()
         normalized_caption = _normalize_caption(caption)
         with session_scope(self.registry) as session:
+            if expected_annotation is not None:
+                # Lock writers until the example row is committed so a review
+                # cannot be revoked between validation and copying its shapes.
+                session.connection().exec_driver_sql('BEGIN IMMEDIATE')
+                frame_id, revision = expected_annotation
+                image = session.get(AnnotationImageRecord, frame_id)
+                if image is None or image.task_id != task_id or image.status != 'reviewed' or image.revision != revision:
+                    raise ValueError('标注状态已变化，请重新审核后再设为示例图')
             task = self._task(session, task_id)
             classes, _ = decode_task_classes(task.classes_json)
             if key not in classes:
