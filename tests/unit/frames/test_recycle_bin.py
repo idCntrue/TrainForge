@@ -118,6 +118,22 @@ def test_purge_reports_deletion_failure_and_preserves_record(tmp_path: Path, mon
         assert session.get(FrameAsset, "frame") is not None
 
 
+def test_purge_preserves_a_file_still_referenced_by_another_frame(tmp_path: Path) -> None:
+    recycle, registry = _recycle_bin(tmp_path)
+    with session_scope(registry) as session:
+        original = session.get(FrameAsset, "frame")
+        session.add(FrameAsset(id="other-frame", batch_id=original.batch_id, video_id=original.video_id,
+                               stored_path=original.stored_path, storage_key=original.storage_key,
+                               sha256="d" * 64, timestamp_ms=1, frame_index=1, status="selected"))
+    recycle.trash(["frame"])
+    result = recycle.purge(["frame"])
+    assert result.deleted_count == 1
+    assert result.failed_keys == ()
+    assert (tmp_path / "frame-batches/task/batch/selected/one.jpg").is_file()
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "other-frame") is not None
+
+
 def test_repeated_request_id_returns_the_original_mutation_result(tmp_path: Path) -> None:
     recycle, _ = _recycle_bin(tmp_path)
 
