@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import pytest
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -104,7 +105,7 @@ def test_dataset_example_validation_and_quota(tmp_path: Path) -> None:
     (directory / 'wrong.txt').write_bytes(_png())
     with _client(tmp_path, storage) as client:
         url = '/api/tasks/inspection/class-examples/from-dataset'
-        for path in ['../outside.png', str((directory / 'first.png').resolve()), 'train/images/missing.png', 'train/images/broken.png', 'train/images/oversize.png', 'train/images/wrong.txt']:
+        for path in ['../outside.png', 'bad\u0000.png', str((directory / 'first.png').resolve()), 'train/images/missing.png', 'train/images/broken.png', 'train/images/oversize.png', 'train/images/wrong.txt']:
             assert client.post(url, json=_dataset_payload(image_path=path)).status_code == 422
         assert client.post(url, json=_dataset_payload(shapes_json=[])).status_code == 422
         assert client.post(url, json=_dataset_payload(caption='')).status_code == 422
@@ -112,6 +113,21 @@ def test_dataset_example_validation_and_quota(tmp_path: Path) -> None:
         for _ in range(3):
             assert client.post(url, json=_dataset_payload()).status_code == 201
         assert client.post(url, json=_dataset_payload()).status_code == 422
+
+
+def test_dataset_example_rejects_escaping_symlink(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    directory = _release(storage)
+    outside = storage / 'outside.png'
+    outside.write_bytes(_png())
+    link = directory / 'link.png'
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip('当前系统不允许创建符号链接')
+    with _client(tmp_path, storage) as client:
+        response = client.post('/api/tasks/inspection/class-examples/from-dataset', json=_dataset_payload(image_path='train/images/link.png'))
+        assert response.status_code == 422
 
 
 def test_migration_is_reentrant(tmp_path: Path) -> None:

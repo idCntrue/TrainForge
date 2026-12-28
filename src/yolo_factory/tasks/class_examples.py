@@ -117,15 +117,23 @@ class TaskClassExamplesService:
                 raise ValueError('数据集版本不属于当前任务')
             if release.status != 'published':
                 raise ValueError('只能使用已发布的数据集版本')
-            release_root = (self.root / release.release_path).resolve()
+            try:
+                release_root = (self.root / release.release_path).resolve()
+            except (OSError, ValueError) as exc:
+                raise ValueError('数据集路径无效') from exc
         try:
             release_root.relative_to(self.root)
         except ValueError as exc:
             raise ValueError('数据集路径不在存储目录内') from exc
+        if release_root == self.root:
+            raise ValueError('数据集路径不能是存储根目录')
         posix, windows = PurePosixPath(image_path), PureWindowsPath(image_path)
         if not image_path or posix.is_absolute() or windows.is_absolute() or windows.drive or '..' in posix.parts or '..' in windows.parts:
             raise ValueError('图片路径无效')
-        path = (release_root / image_path).resolve()
+        try:
+            path = (release_root / image_path).resolve()
+        except (OSError, ValueError) as exc:
+            raise ValueError('图片路径无效') from exc
         try:
             path.relative_to(release_root)
         except ValueError as exc:
@@ -136,7 +144,7 @@ class TaskClassExamplesService:
         try:
             with path.open('rb') as stream:
                 content = stream.read(MAX_IMAGE_BYTES + 1)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise ValueError('数据集图片不存在或无法读取') from exc
         if not content or len(content) > MAX_IMAGE_BYTES:
             raise ValueError('图片为空或超过 5 MB')
