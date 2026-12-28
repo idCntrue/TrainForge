@@ -3,14 +3,21 @@ import { createPortal } from 'react-dom'
 import './annotationOnboardingTour.css'
 
 export const ANNOTATION_TOUR_KEY = 'trainforge.annotationTour.v1'
-export function shouldShowAnnotationTour(): boolean {
-  try { return window.localStorage.getItem(ANNOTATION_TOUR_KEY) !== 'done' } catch { return true }
+export function annotationTourStorageKey(userKey?: string): string {
+  return `${ANNOTATION_TOUR_KEY}:${userKey || 'local'}`
 }
-export function rememberAnnotationTour(remember: boolean): void {
+export function shouldShowAnnotationTour(userKey?: string): boolean {
+  try { return window.localStorage.getItem(annotationTourStorageKey(userKey)) !== 'done' } catch { return true }
+}
+export function rememberAnnotationTour(remember: boolean, userKey?: string): void {
   try {
-    if (remember) window.localStorage.setItem(ANNOTATION_TOUR_KEY, 'done')
-    else window.localStorage.removeItem(ANNOTATION_TOUR_KEY)
+    if (remember) window.localStorage.setItem(annotationTourStorageKey(userKey), 'done')
+    else window.localStorage.removeItem(annotationTourStorageKey(userKey))
   } catch { /* Storage may be unavailable in private browsing. */ }
+}
+export function finishAnnotationTour(remember: boolean, userKey: string | undefined, onClose: () => void): void {
+  rememberAnnotationTour(remember, userKey)
+  onClose()
 }
 export function annotationTourSteps(taskType?: string) {
   const tools = taskType === 'detect'
@@ -34,27 +41,36 @@ export function visibleTourRect(rect: Rect, width: number, height: number): Rect
   const right = Math.min(width, rect.left + rect.width), bottom = Math.min(height, rect.top + rect.height)
   return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : null
 }
+export function sameTourRect(a: Rect | null, b: Rect | null): boolean {
+  return a === b || !!(a && b && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height)
+}
+export function measureTourTarget(target: string, root: Pick<Document, 'querySelector'>, width: number, height: number): Rect | null {
+  const element = target ? root.querySelector(`[data-tour="${target}"]`) : null
+  return element ? visibleTourRect(element.getBoundingClientRect(), width, height) : null
+}
 
-export function AnnotationOnboardingTour({ taskType, onClose }: { taskType?: string; onClose: () => void }) {
+export function AnnotationOnboardingTour({ taskType, userKey, onClose }: { taskType?: string; userKey?: string; onClose: () => void }) {
   const [step, setStep] = useState(0)
   const [remember, setRemember] = useState(true)
   const [rect, setRect] = useState<Rect | null>(null)
   const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
+  const [cardHeight, setCardHeight] = useState(310)
   const card = useRef<HTMLDivElement>(null)
   const titleId = useId()
   const steps = annotationTourSteps(taskType)
   const current = steps[step]
-  const finish = (save: boolean) => { rememberAnnotationTour(save); onClose() }
+  const finish = (save: boolean) => finishAnnotationTour(save, userKey, onClose)
 
   useEffect(() => {
-    card.current?.focus()
+    if (!card.current?.contains(document.activeElement)) card.current?.focus()
+  }, [step])
+  useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(true) }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finishAnnotationTour(remember, userKey, onClose) }
     }
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
-  // The parent closes the tour; the escape handler intentionally always remembers a skip.
-  }, [])
+  }, [remember, userKey, onClose])
 
   useLayoutEffect(() => {
     let frame = 0
@@ -62,27 +78,29 @@ export function AnnotationOnboardingTour({ taskType, onClose }: { taskType?: str
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         const width = window.innerWidth, height = window.innerHeight
-        setViewport({ width, height })
-        const target = current.target ? document.querySelector(`[data-tour="${current.target}"]`) : null
-        setRect(target ? visibleTourRect(target.getBoundingClientRect(), width, height) : null)
+        setViewport(previous => previous.width === width && previous.height === height ? previous : { width, height })
+        const heightNow = card.current?.offsetHeight || 310
+        setCardHeight(previous => previous === heightNow ? previous : heightNow)
+        const next = measureTourTarget(current.target, document, width, height)
+        setRect(previous => sameTourRect(previous, next) ? previous : next)
       })
     }
     update()
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
-    return () => { cancelAnimationFrame(frame); window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true) }
+    const timer = window.setInterval(update, 250)
+    return () => { window.clearInterval(timer); cancelAnimationFrame(frame); window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true) }
   }, [current.target])
 
   const cardWidth = Math.min(380, viewport.width - 32)
   const left = rect ? Math.max(16, Math.min(viewport.width - cardWidth - 16, rect.left + rect.width / 2 - cardWidth / 2)) : (viewport.width - cardWidth) / 2
   // Use actual card height so the explanation stays inside short viewports too.
-  const cardHeight = card.current?.offsetHeight || 310
   const below = rect && rect.top + rect.height + 16 + cardHeight <= viewport.height - 16
   const top = rect ? Math.max(16, Math.min(viewport.height - cardHeight - 16, below ? rect.top + rect.height + 16 : rect.top - cardHeight - 16)) : Math.max(16, (viewport.height - cardHeight) / 2)
 
   return createPortal(<div className="annotation-tour-layer">
     {rect ? <div className="annotation-tour-spotlight" style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }} /> : <div className="annotation-tour-dim" />}
-    <div ref={card} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="annotation-tour-card" style={{ left, top, width: cardWidth }}>
+    <div ref={card} tabIndex={-1} role="dialog" aria-labelledby={titleId} className="annotation-tour-card" style={{ left, top, width: cardWidth }}>
       <span className="annotation-tour-badge">新手引导 · {step + 1}/6</span>
       <h2 id={titleId}>{current.title}</h2>
       <p>{current.text}</p>
@@ -93,7 +111,7 @@ export function AnnotationOnboardingTour({ taskType, onClose }: { taskType?: str
       </div>
       {(step === 0 || step === steps.length - 1) && <label className="annotation-tour-remember"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />下次不再自动显示</label>}
       <div className="annotation-tour-actions">
-        <button type="button" className="annotation-tour-skip" onClick={() => finish(true)}>跳过引导</button>
+        <button type="button" className="annotation-tour-skip" onClick={() => finish(remember)}>跳过引导</button>
         <span />
         {step > 0 && <button type="button" onClick={() => setStep(step - 1)}>上一步</button>}
         <button type="button" className="annotation-tour-primary" onClick={() => step === steps.length - 1 ? finish(remember) : setStep(step + 1)}>{step === steps.length - 1 ? '开始标注' : '下一步'}</button>

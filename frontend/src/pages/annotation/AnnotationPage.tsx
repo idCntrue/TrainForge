@@ -7,6 +7,7 @@ import AnnotationCanvas from './AnnotationCanvas'
 import AnnotationImageEnhancementControl from './AnnotationImageEnhancementControl'
 import { AnnotationInspector } from './AnnotationInspector'
 import { AnnotationOnboardingTour, shouldShowAnnotationTour } from './AnnotationOnboardingTour'
+import { useAuth } from '../../auth/AuthContext'
 import { ClassExampleFromAnnotationModal } from './ClassExampleFromAnnotationModal'
 import { AnnotationQualityPanel } from './AnnotationQualityPanel'
 import { ClassExamplePin, ClassExamplesDrawer, ClassExampleTrigger, ClassExamplesEntryButton, type ClassExampleGuideContext } from './ClassExampleGuide'
@@ -46,7 +47,14 @@ type StatusFilter = AnnotationStatus | undefined
 
 export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: { tasks: TaskSummary[]; onNavigate: WorkflowNavigate; refreshDashboard: () => void }) {
   const isMobile = useMobileViewport()
-  const [tourOpen, setTourOpen] = useState(shouldShowAnnotationTour)
+  const { user } = useAuth()
+  const tourUserKey = user?.id || user?.username || 'local'
+  const [tourState, setTourState] = useState(() => ({ userKey: tourUserKey, open: shouldShowAnnotationTour(tourUserKey) }))
+  const tourOpen = tourState.userKey === tourUserKey ? tourState.open : shouldShowAnnotationTour(tourUserKey)
+  const setTourOpen = (open: boolean) => setTourState({ userKey: tourUserKey, open })
+  useEffect(() => {
+    setTourState({ userKey: tourUserKey, open: shouldShowAnnotationTour(tourUserKey) })
+  }, [tourUserKey])
   const [classExamples, setClassExamples] = useState<TaskClassExample[]>([])
   const [examplesOpen, setExamplesOpen] = useState(false)
   const [setExampleOpen, setSetExampleOpen] = useState(false)
@@ -805,7 +813,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
   }, [current?.frame_id, interaction.tool])
 
   return <div className="annotation-page">
-    {tourOpen && <AnnotationOnboardingTour taskType={current?.task_type} onClose={() => setTourOpen(false)} />}
+    {tourOpen && <AnnotationOnboardingTour key={tourUserKey} userKey={tourUserKey} taskType={current?.task_type} onClose={() => setTourOpen(false)} />}
     <header className="annotation-header">
       <div className="annotation-header-top">
         <div className="annotation-heading">
