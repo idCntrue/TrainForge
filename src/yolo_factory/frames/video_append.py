@@ -215,10 +215,14 @@ def append_videos_to_batch(
             candidates_dir.mkdir(parents=True, exist_ok=True)
             for _, staged, destination in imported:
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.exists():
+                    raise ValueError(f"destination already exists: {destination.name}")
                 staged.replace(destination)
                 moved_paths.append(destination)
             for _, staged, destination in created_frames:
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.exists():
+                    raise ValueError(f"destination already exists: {destination.name}")
                 staged.replace(destination)
                 moved_paths.append(destination)
 

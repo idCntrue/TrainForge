@@ -93,6 +93,31 @@ def test_purge_accepts_legacy_absolute_paths_inside_storage_root(tmp_path: Path)
     assert not image.exists()
 
 
+def test_purge_prefers_current_path_over_stale_storage_key(tmp_path: Path) -> None:
+    recycle, registry = _recycle_bin(tmp_path)
+    image = tmp_path / "frame-batches/task/batch/selected/one.jpg"
+    with session_scope(registry) as session:
+        frame = session.get(FrameAsset, "frame")
+        frame.storage_key = "frame-batches/task/batch/candidates/one.jpg"
+        frame.stored_path = image.resolve().as_posix()
+    recycle.trash(["frame"])
+    result = recycle.purge(["frame"])
+    assert result.failed_keys == ()
+    assert result.deleted_count == 1
+    assert not image.exists()
+
+
+def test_purge_reports_deletion_failure_and_preserves_record(tmp_path: Path, monkeypatch) -> None:
+    recycle, registry = _recycle_bin(tmp_path)
+    recycle.trash(["frame"])
+    monkeypatch.setattr(recycle.storage, "delete", lambda key: (_ for _ in ()).throw(OSError("locked")))
+    result = recycle.purge(["frame"])
+    assert result.deleted_count == 0
+    assert result.failed_keys
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame") is not None
+
+
 def test_repeated_request_id_returns_the_original_mutation_result(tmp_path: Path) -> None:
     recycle, _ = _recycle_bin(tmp_path)
 

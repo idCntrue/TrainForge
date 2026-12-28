@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -85,7 +86,24 @@ class FrameRecycleBin:
         temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, path)
 
+    @contextmanager
+    def _lock_frame_batches(self, frame_ids: list[str]):
+        from yolo_factory.frames.selection import batch_lock
+        if not isinstance(self.storage, LocalObjectStorage) or not frame_ids:
+            yield
+            return
+        with session_scope(self.registry) as session:
+            batch_ids = sorted(set(session.scalars(select(FrameAsset.batch_id).where(FrameAsset.id.in_(frame_ids)))))
+        with ExitStack() as stack:
+            for batch_id in batch_ids:
+                stack.enter_context(batch_lock(self.storage.root, batch_id))
+            yield
+
     def trash(self, frame_ids: list[str], *, now: datetime | None = None, request_id: str | None = None) -> int:
+        with self._lock_frame_batches(frame_ids):
+            return self._trash_locked(frame_ids, now=now, request_id=request_id)
+
+    def _trash_locked(self, frame_ids: list[str], *, now: datetime | None = None, request_id: str | None = None) -> int:
         cached = self._load_operation("trash", request_id)
         if cached is not None:
             return int(cached["affected_count"])
@@ -109,6 +127,10 @@ class FrameRecycleBin:
         return changed
 
     def restore(self, frame_ids: list[str], *, request_id: str | None = None) -> int:
+        with self._lock_frame_batches(frame_ids):
+            return self._restore_locked(frame_ids, request_id=request_id)
+
+    def _restore_locked(self, frame_ids: list[str], *, request_id: str | None = None) -> int:
         cached = self._load_operation("restore", request_id)
         if cached is not None:
             return int(cached["affected_count"])
@@ -132,12 +154,17 @@ class FrameRecycleBin:
         return changed
 
     def purge(self, frame_ids: list[str], *, request_id: str | None = None) -> PurgeResult:
+        with self._lock_frame_batches(frame_ids):
+            return self._purge_locked(frame_ids, request_id=request_id)
+
+    def _purge_locked(self, frame_ids: list[str], *, request_id: str | None = None) -> PurgeResult:
         cached = self._load_operation("purge", request_id)
         if cached is not None:
             return PurgeResult(int(cached["deleted_count"]), int(cached["released_bytes"]), tuple(cached.get("failed_keys", [])))
         if not frame_ids:
             return PurgeResult(0, 0)
-        keys: list[str] = []
+        failed: list[str] = []
+        deleted_ids: list[str] = []
         released = 0
         with session_scope(self.registry) as session:
             frames = list(session.scalars(select(FrameAsset).where(FrameAsset.id.in_(frame_ids))))
@@ -145,9 +172,20 @@ class FrameRecycleBin:
                 raise KeyError("frame not found")
             if any(frame.lifecycle_status != "trashed" for frame in frames):
                 raise ValueError("permanent delete is limited to the recycle bin")
+            references = self._reference_counts(session)
             for frame in frames:
-                keys.append(frame.storage_key or frame.stored_path)
-                released += frame.size_bytes
+                source = session.get(VideoAsset, frame.video_id)
+                try:
+                    frame_key = self._frame_key(frame)
+                    source_is_frame = source is not None and self._normalized_key(source.stored_path) == frame_key
+                except ValueError:
+                    source_is_frame = False
+                failure, removed = self._delete_frame_file(references, frame)
+                if failure:
+                    failed.append(failure)
+                    continue
+                released += int(frame.size_bytes or 0) if removed else 0
+                deleted_ids.append(frame.id)
                 session.execute(delete(AnnotationShapeRecord).where(AnnotationShapeRecord.frame_id == frame.id))
                 session.execute(delete(AnnotationImageRecord).where(AnnotationImageRecord.frame_id == frame.id))
                 video_id = frame.video_id
@@ -156,12 +194,10 @@ class FrameRecycleBin:
                 remaining = session.scalar(
                     select(func.count()).select_from(FrameAsset).where(FrameAsset.video_id == video_id)
                 ) or 0
-                if remaining == 0:
-                    source = session.get(VideoAsset, video_id)
-                    if source is not None:
-                        session.delete(source)
-        failed = list(self._delete_stored_keys(keys))
-        result = PurgeResult(len(frame_ids), released, tuple(failed))
+                if remaining == 0 and source_is_frame and source is not None:
+                    session.delete(source)
+        failed.extend(self._delete_thumbnails(deleted_ids))
+        result = PurgeResult(len(deleted_ids), released, tuple(failed))
         self._store_operation("purge", request_id, {
             "deleted_count": result.deleted_count,
             "released_bytes": result.released_bytes,
@@ -187,6 +223,84 @@ class FrameRecycleBin:
                 failed.append(key)
         return tuple(failed)
 
+    def _delete_thumbnails(self, frame_ids: list[str]) -> list[str]:
+        failed: list[str] = []
+        if isinstance(self.storage, LocalObjectStorage):
+            for frame_id in frame_ids:
+                digest = hashlib.sha256(frame_id.encode('utf-8')).hexdigest()
+                for group in ('frames', 'annotations'):
+                    path = self.storage.root / 'thumbnails' / group / f'{digest}.jpg'
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        failed.append(path.relative_to(self.storage.root).as_posix())
+        return failed
+
+    def _frame_key(self, frame: FrameAsset) -> str:
+        """Prefer the current location; accept legacy absolute keys under root."""
+        if not isinstance(self.storage, LocalObjectStorage):
+            return frame.stored_path or frame.storage_key
+        root = self.storage.root
+        from yolo_factory.frames.selection import managed_path
+        primary = managed_path(root, frame.stored_path)
+        if not primary.is_file() and frame.storage_key:
+            fallback = managed_path(root, frame.storage_key)
+            if fallback.is_file():
+                primary = fallback
+        relative = primary.relative_to(root)
+        parts = relative.parts
+        if len(parts) < 5 or parts[0] != 'frame-batches' or parts[2] != frame.batch_id:
+            raise ValueError('frame path is outside its batch directory')
+        if not primary.is_file():
+            from yolo_factory.frames.selection import _selection_files
+            batch_dir = root.joinpath(*parts[:3])
+            matches = [path for path, _, _ in _selection_files(batch_dir) if path.name == primary.name]
+            if len(matches) != 1:
+                raise FileNotFoundError('frame file is missing or its location is ambiguous')
+            primary = managed_path(root, str(matches[0]), batch_dir)
+            relative = primary.relative_to(root)
+        return relative.as_posix()
+
+    def _normalized_key(self, value: str) -> str:
+        if not isinstance(self.storage, LocalObjectStorage):
+            return value
+        from yolo_factory.frames.selection import managed_path
+        return managed_path(self.storage.root, value).relative_to(self.storage.root).as_posix()
+
+    def _reference_counts(self, session) -> dict[str, set[str]]:
+        references: dict[str, set[str]] = {}
+        from yolo_factory.frames.selection import managed_path
+        rows = [(frame_id, (stored_path, storage_key)) for frame_id, stored_path, storage_key in session.execute(select(FrameAsset.id, FrameAsset.stored_path, FrameAsset.storage_key))]
+        shared_videos = set(session.scalars(select(FrameAsset.video_id).group_by(FrameAsset.video_id).having(func.count() > 1)))
+        for identity, path in session.execute(select(VideoAsset.id, VideoAsset.stored_path)):
+            rows.append((f'video:{identity}', (path,)))
+            if identity in shared_videos:
+                rows.append((f'video-shared:{identity}', (path,)))
+        rows.extend((f'annotation:{identity}', (path,)) for identity, path in session.execute(select(AnnotationImageRecord.frame_id, AnnotationImageRecord.image_path)))
+        for owner, values in rows:
+            for value in values:
+                if not value:
+                    continue
+                try:
+                    key = managed_path(self.storage.root, value).relative_to(self.storage.root).as_posix() if isinstance(self.storage, LocalObjectStorage) else value
+                except ValueError:
+                    continue
+                references.setdefault(key, set()).add(owner)
+        return references
+
+    def _delete_frame_file(self, references: dict[str, set[str]], frame: FrameAsset) -> tuple[str | None, bool]:
+        try:
+            key = self._frame_key(frame)
+            own_references = {frame.id, f'video:{frame.video_id}', f'annotation:{frame.id}'}
+            if references.get(key, set()) - own_references:
+                references[key].difference_update(own_references)
+                return None, False
+            if self._delete_stored_keys([key]):
+                return key, False
+            return None, True
+        except (OSError, ValueError):
+            return frame.stored_path or frame.storage_key or frame.id, False
+
     def rejected_summary(self, batch_id: str) -> RejectedSummary:
         with session_scope(self.registry) as session:
             if session.get(FrameBatch, batch_id) is None:
@@ -209,6 +323,13 @@ class FrameRecycleBin:
         )
 
     def purge_rejected(self, batch_id: str, *, confirm_count: int, request_id: str | None = None) -> PurgeResult:
+        from yolo_factory.frames.selection import batch_lock
+        if isinstance(self.storage, LocalObjectStorage):
+            with batch_lock(self.storage.root, batch_id):
+                return self._purge_rejected_locked(batch_id, confirm_count=confirm_count, request_id=request_id)
+        return self._purge_rejected_locked(batch_id, confirm_count=confirm_count, request_id=request_id)
+
+    def _purge_rejected_locked(self, batch_id: str, *, confirm_count: int, request_id: str | None = None) -> PurgeResult:
         action = f"purge-rejected:{batch_id}"
         cached = self._load_operation(action, request_id)
         if cached is not None:
@@ -218,7 +339,7 @@ class FrameRecycleBin:
                 tuple(cached.get("failed_keys", [])),
                 int(cached.get("skipped_annotated_count", 0)),
             )
-        keys: list[str] = []
+        failed: list[str] = []
         frame_ids: list[str] = []
         released = 0
         task_id: str | None = None
@@ -240,29 +361,37 @@ class FrameRecycleBin:
             skipped_annotated_count = len(candidates) - len(frames)
             if confirm_count != len(frames):
                 raise ValueError(f"confirmation count does not match: expected {len(frames)} rejected images without annotations")
+            references = self._reference_counts(session)
             for frame in frames:
-                keys.append(frame.storage_key or frame.stored_path)
-                released += int(frame.size_bytes or 0)
+                source = session.get(VideoAsset, frame.video_id)
+                try:
+                    frame_key = self._frame_key(frame)
+                    source_is_frame = source is not None and self._normalized_key(source.stored_path) == frame_key
+                except ValueError:
+                    source_is_frame = False
+                failure, removed = self._delete_frame_file(references, frame)
+                if failure:
+                    failed.append(failure)
+                    continue
+                released += int(frame.size_bytes or 0) if removed else 0
                 frame_ids.append(frame.id)
                 session.execute(delete(AnnotationShapeRecord).where(AnnotationShapeRecord.frame_id == frame.id))
                 session.execute(delete(AnnotationImageRecord).where(AnnotationImageRecord.frame_id == frame.id))
                 session.delete(frame)
+                session.flush()
+                if source_is_frame and source is not None:
+                    remaining = session.scalar(select(func.count()).select_from(FrameAsset).where(FrameAsset.video_id == source.id)) or 0
+                    if remaining == 0:
+                        session.delete(source)
             session.flush()
-        failed = list(self._delete_stored_keys(keys))
+        failed.extend(self._delete_thumbnails(frame_ids))
         if isinstance(self.storage, LocalObjectStorage):
-            for frame_id in frame_ids:
-                digest = hashlib.sha256(frame_id.encode("utf-8")).hexdigest()
-                for group in ("frames", "annotations"):
-                    try:
-                        (self.storage.root / "thumbnails" / group / f"{digest}.jpg").unlink(missing_ok=True)
-                    except OSError:
-                        pass
             if task_id:
                 from yolo_factory.frames.selection import sync_selection
                 try:
-                    sync_selection(batch_id, self.storage.root / "frame-batches" / task_id / batch_id, self.registry)
+                    sync_selection(batch_id, self.storage.root / "frame-batches" / task_id / batch_id, self.registry, storage_root=self.storage.root, lock_held=True)
                 except (OSError, ValueError):
-                    pass
+                    failed.append(f"frame-batches/{task_id}/{batch_id}/selection-manifest.yaml")
         result = PurgeResult(len(frame_ids), released, tuple(failed), skipped_annotated_count)
         self._store_operation(action, request_id, {
             "deleted_count": result.deleted_count,

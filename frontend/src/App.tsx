@@ -75,6 +75,7 @@ import { taskDisplayName, taskOptionLabel, taskQualifiedName } from './taskPrese
 import { IMAGE_UPLOAD_GUIDANCE, partitionImageUploads, uploadLimitError } from './uploadPolicy'
 import { parseReviewUrlState, reviewUrlSearch } from './pages/review/reviewUrlState'
 import { reviewStatusLabel } from './pages/review/reviewStatusPresentation'
+import { ReviewFrameImage } from './pages/review/ReviewFrameImage'
 import { annotationHandoffSearch, createReviewSaveLock, resolveReviewTaskId, reviewHandoffSearch, saveAndHandoff, type WorkflowNavigate, type WorkflowNavigationOptions } from './workflowHandoff'
 import { createRequestId } from './requestId'
 import ChangePasswordModal from './components/ChangePasswordModal'
@@ -1449,7 +1450,7 @@ function ReviewWorkspace(props: {
                         return (
                           <div className={`image-card ${status.startsWith('rejected') ? 'rejected' : status === 'selected' ? 'selected' : ''} ${checked ? 'bulk-selected' : ''}`} key={frame.id} onClick={(event) => { if (!(event.target as HTMLElement).closest('.ant-select, .ant-select-dropdown')) toggleFrameSelection(frame.filename, event.shiftKey) }}>
                             <label className="image-select-checkbox" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={checked} readOnly onClick={(event) => toggleFrameSelection(frame.filename, event.shiftKey)} /><span>选择</span></label>
-                            <img alt={frame.filename} className="image-card-img" src={imageSrc} />
+                            <ReviewFrameImage name={frame.filename} src={imageSrc} />
 
                             {/* Visual status badge */}
                             {status === 'selected' && <div className="image-badge selected">{reviewStatusLabel(status)}</div>}

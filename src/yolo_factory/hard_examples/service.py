@@ -148,7 +148,11 @@ def read_evidence(root: Path, source_path: str, media_type: str, frame_index: in
 
 def import_example(registry: Registry, root: Path, item_id: str, target_task_id: str | None,
                    target_batch_id: str | None, actor: str) -> dict:
+    from yolo_factory.frames.selection import batch_lock
     with _IMPORT_LOCK:
+        if target_batch_id:
+            with batch_lock(root, target_batch_id):
+                return _import_example(registry, root, item_id, target_task_id, target_batch_id, actor)
         return _import_example(registry, root, item_id, target_task_id, target_batch_id, actor)
 
 

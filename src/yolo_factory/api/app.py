@@ -170,7 +170,7 @@ from yolo_factory.frames.extractor import extract_interval_frames
 from yolo_factory.frames.video_append import append_videos_to_batch
 from yolo_factory.frames.deduplication import cached_duplicate_groups
 from yolo_factory.frames.image_validation import MAX_IMAGE_BYTES, image_validation_error
-from yolo_factory.frames.selection import IMAGE_EXTENSIONS, sync_selection
+from yolo_factory.frames.selection import IMAGE_EXTENSIONS, batch_lock, sync_selection
 from yolo_factory.frames.recycle_bin import FrameRecycleBin
 from yolo_factory.storage.objects import LocalObjectStorage
 from yolo_factory.tasks.class_examples import ALLOWED_EXTENSIONS as CLASS_EXAMPLE_EXTENSIONS
@@ -372,20 +372,21 @@ def bg_video_import(job_id: str, args: dict):
 
 
 def bg_frame_extract(job_id: str, args: dict):
-    run_frame_extract(
-        job_id,
-        tracker=args.get("job_tracker", fallback_job_tracker),
-        collection_id=args["collection_id"],
-        batch_id=args["batch_id"],
-        task_id=args["task_id"],
-        storage_root=args["storage_root"],
-        registry=args["registry"],
-        interval=args["interval"],
-        quality=args["quality"],
-        start_seconds=args.get("start_seconds"),
-        end_seconds=args.get("end_seconds"),
-        max_frames=args.get("max_frames"),
-    )
+    with batch_lock(args["storage_root"], args["batch_id"]):
+        run_frame_extract(
+            job_id,
+            tracker=args.get("job_tracker", fallback_job_tracker),
+            collection_id=args["collection_id"],
+            batch_id=args["batch_id"],
+            task_id=args["task_id"],
+            storage_root=args["storage_root"],
+            registry=args["registry"],
+            interval=args["interval"],
+            quality=args["quality"],
+            start_seconds=args.get("start_seconds"),
+            end_seconds=args.get("end_seconds"),
+            max_frames=args.get("max_frames"),
+        )
 
 
 def run_frame_extract(
@@ -431,100 +432,88 @@ def run_frame_extract(
                 end_seconds=end_seconds,
                 max_frames=max_frames,
             ))
-        else:
-            # Re-running into the same batch keeps the row describing what the
-            # frames on disk were actually produced with.
+
+    total = len(videos)
+    all_frames = []
+    sha256_to_db_id = {sha256: video_db_id for video_db_id, _, sha256 in videos}
+    staging = storage_root / ".operations" / "frame-extract" / uuid.uuid4().hex
+    staging.mkdir(parents=True, exist_ok=True)
+    moved_paths: list[Path] = []
+    old_manifest = manifest_path.read_bytes() if manifest_path.is_file() else None
+    manifest_saved = False
+    try:
+        for idx, (video_db_id, stored_path, sha256) in enumerate(videos):
+            full_video_path = storage_root / stored_path
+            tracker.update_job(job_id, progress=round((idx / total) * 90.0, 1), message=f"正在抽帧视频 ({idx + 1}/{total}): {full_video_path.name}")
+            all_frames.extend(extract_interval_frames(full_video_path, staging, collection_id, video_db_id, interval, quality,
+                start_seconds=start_seconds, end_seconds=end_seconds, max_frames=max_frames))
+        tracker.update_job(job_id, progress=90.0, message="正在注册帧文件到数据库...")
+        manifest = {
+            "task_id": task_id, "batch_id": batch_id, "collection_id": collection_id,
+            "source": "video-frames", "interval_seconds": interval, "jpeg_quality": quality,
+            "start_seconds": start_seconds, "end_seconds": end_seconds, "max_frames": max_frames,
+            "frame_count": len(all_frames),
+            "videos": [{"video_id": video_db_id, "stored_path": stored_path, "sha256": sha256} for video_db_id, stored_path, sha256 in videos],
+        }
+        with session_scope(registry) as session:
+            batch = session.get(FrameBatch, batch_id)
             batch.interval_seconds = interval
             batch.jpeg_quality = quality
             batch.start_seconds = start_seconds
             batch.end_seconds = end_seconds
             batch.max_frames = max_frames
+            for f_idx, frame in enumerate(all_frames):
+                frame_id = f"frame-{batch_id}-{frame.sha256[:16]}-{f_idx}"
+                video_db_id = sha256_to_db_id.get(frame.source_video_sha256)
+                if session.get(FrameAsset, frame_id) is not None or video_db_id is None:
+                    continue
+                destination = candidates_dir / frame.path.name
+                if destination.exists():
+                    raise ValueError(f"frame destination already exists: {destination.name}")
+                frame.path.replace(destination)
+                moved_paths.append(destination)
+                storage_key = destination.resolve().relative_to(storage_root.resolve()).as_posix()
+                session.add(FrameAsset(id=frame_id, batch_id=batch_id, video_id=video_db_id, stored_path=storage_key,
+                    sha256=frame.sha256, timestamp_ms=frame.timestamp_ms, frame_index=frame.frame_index,
+                    status="candidate", storage_key=storage_key, size_bytes=destination.stat().st_size))
+            temporary = manifest_path.with_name(f".{manifest_path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                temporary.write_text(yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                os.replace(temporary, manifest_path)
+                manifest_saved = True
+            finally:
+                temporary.unlink(missing_ok=True)
+        return len(all_frames)
+    except Exception:
+        for path in moved_paths:
+            path.unlink(missing_ok=True)
+        if manifest_saved:
+            if old_manifest is None:
+                manifest_path.unlink(missing_ok=True)
+            else:
+                manifest_path.write_bytes(old_manifest)
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
-    total = len(videos)
-    all_frames = []
-    sha256_to_db_id = {sha256: video_db_id for video_db_id, _, sha256 in videos}
-
-    for idx, (video_db_id, stored_path, sha256) in enumerate(videos):
-        full_video_path = storage_root / stored_path
-        tracker.update_job(
-            job_id,
-            progress=round((idx / total) * 90.0, 1),
-            message=f"正在抽帧视频 ({idx + 1}/{total}): {full_video_path.name}"
-        )
-
-        frames = extract_interval_frames(
-            full_video_path,
-            candidates_dir,
-            collection_id,
-            video_db_id,
-            interval,
-            quality,
-            start_seconds=start_seconds,
-            end_seconds=end_seconds,
-            max_frames=max_frames,
-        )
-        all_frames.extend(frames)
-
-    tracker.update_job(job_id, progress=90.0, message="正在注册帧文件到数据库...")
-
-    with session_scope(registry) as session:
-        for f_idx, frame in enumerate(all_frames):
-            frame_id = f"frame-{batch_id}-{frame.sha256[:16]}-{f_idx}"
-            existing = session.get(FrameAsset, frame_id)
-            video_db_id = sha256_to_db_id.get(frame.source_video_sha256)
-            if existing is None and video_db_id is not None:
-                storage_key = frame.path.resolve().relative_to(storage_root.resolve()).as_posix()
-                session.add(FrameAsset(
-                    id=frame_id,
-                    batch_id=batch_id,
-                    video_id=video_db_id,
-                    stored_path=storage_key,
-                    sha256=frame.sha256,
-                    timestamp_ms=frame.timestamp_ms,
-                    frame_index=frame.frame_index,
-                    status="candidate",
-                    storage_key=storage_key,
-                    size_bytes=frame.path.stat().st_size,
-                ))
-
-    manifest = {
-        "task_id": task_id,
-        "batch_id": batch_id,
-        "collection_id": collection_id,
-        "source": "video-frames",
-        "interval_seconds": interval,
-        "jpeg_quality": quality,
-        "start_seconds": start_seconds,
-        "end_seconds": end_seconds,
-        "max_frames": max_frames,
-        "frame_count": len(all_frames),
-        "videos": [
-            {"video_id": video_db_id, "stored_path": stored_path, "sha256": sha256}
-            for video_db_id, stored_path, sha256 in videos
-        ],
-    }
-    manifest_path.write_text(
-        yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
-    )
-    return len(all_frames)
 
 
 def bg_append_batch_videos(job_id: str, args: dict):
     tracker = args.get("job_tracker", fallback_job_tracker)
     source_dir = Path(args["source_dir"])
     try:
-        result = append_videos_to_batch(
-            args["batch_id"],
-            source_dir,
-            args["storage_root"],
-            args["registry"],
-            interval=args["interval"],
-            quality=args["quality"],
-            start_seconds=args.get("start_seconds"),
-            end_seconds=args.get("end_seconds"),
-            max_frames=args.get("max_frames"),
-        )
+        with batch_lock(args["storage_root"], args["batch_id"]):
+            result = append_videos_to_batch(
+                args["batch_id"],
+                source_dir,
+                args["storage_root"],
+                args["registry"],
+                interval=args["interval"],
+                quality=args["quality"],
+                start_seconds=args.get("start_seconds"),
+                end_seconds=args.get("end_seconds"),
+                max_frames=args.get("max_frames"),
+            )
         payload = asdict(result)
         tracker.update_job(
             job_id,
@@ -4446,6 +4435,15 @@ def create_app(
 
     @app.post("/api/frame-batches/{batch_id}/images", status_code=201)
     async def append_batch_images(batch_id: str, files: list[UploadFile] = File(...)) -> dict:
+        lock = batch_lock(root, batch_id)
+        if not lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="该批次正在生成图片或保存筛选，请完成后重试")
+        try:
+            return await _append_batch_images_locked(batch_id, files)
+        finally:
+            lock.release()
+
+    async def _append_batch_images_locked(batch_id: str, files: list[UploadFile]) -> dict:
         with session_scope(registry) as session:
             batch = session.get(FrameBatch, batch_id)
             if batch is None:
@@ -4486,11 +4484,6 @@ def create_app(
                 frames.append(FrameAsset(id=frame_id, batch_id=batch_id, video_id=video_id, stored_path=storage_key, sha256=sha256, timestamp_ms=0, frame_index=next_index, status="candidate", storage_key=storage_key, size_bytes=len(content)))
                 imported.append({"id": frame_id, "filename": stored_name, "stored_path": storage_key, "status": "candidate", "frame_index": next_index})
                 next_index += 1
-            if assets:
-                with session_scope(registry) as session:
-                    session.add_all(assets)
-                    session.flush()
-                    session.add_all(frames)
         except Exception:
             for storage_key in stored_keys:
                 object_storage.delete(storage_key)
@@ -4499,48 +4492,51 @@ def create_app(
         if not imported:
             raise HTTPException(status_code=422, detail={"code": "image_validation_failed", "message": "所有图片校验失败，未导入任何文件", "failures": failures})
 
-        with session_scope(registry) as session:
-            manifest_frames = list(session.scalars(
-                select(FrameAsset)
-                .where(FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active")
-                .order_by(FrameAsset.frame_index, FrameAsset.id)
-            ))
         manifest_path = (root / manifest_key).resolve()
-        if root not in manifest_path.parents:
-            raise HTTPException(status_code=500, detail="batch manifest is outside storage root")
-        if manifest_path.is_file():
-            raw_manifest = manifest_path.read_text(encoding="utf-8")
-            manifest = (
-                yaml.safe_load(raw_manifest)
-                if manifest_path.suffix.lower() in {".yaml", ".yml"}
-                else json.loads(raw_manifest)
-            ) or {}
-            if not isinstance(manifest, dict):
-                raise HTTPException(status_code=500, detail="batch manifest must be an object")
-        else:
-            manifest = {"task_id": task_id, "batch_id": batch_id}
-
-        appended_images = manifest.get("appended_images")
-        if not isinstance(appended_images, list):
-            appended_images = []
-        appended_images.extend({**item, "source": "manual-upload"} for item in imported)
-        manifest["appended_images"] = appended_images
-        if manifest.get("source") == "image-upload":
-            manifest["frames"] = [{
-                "id": frame.id,
-                "filename": Path(frame.stored_path).name,
-                "stored_path": frame.stored_path,
-                "status": frame.status,
-                "frame_index": frame.frame_index,
-            } for frame in manifest_frames]
-
-        serialized_manifest = (
-            yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False)
-            if manifest_path.suffix.lower() in {".yaml", ".yml"}
-            else json.dumps(manifest, ensure_ascii=False, indent=2)
-        )
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(serialized_manifest, encoding="utf-8")
+        original_manifest = None
+        manifest_saved = False
+        try:
+            if root.resolve() not in manifest_path.parents:
+                raise HTTPException(status_code=500, detail="batch manifest is outside storage root")
+            original_manifest = manifest_path.read_bytes() if manifest_path.is_file() else None
+            if original_manifest is not None:
+                raw_manifest = original_manifest.decode("utf-8")
+                manifest = (yaml.safe_load(raw_manifest) if manifest_path.suffix.lower() in {".yaml", ".yml"} else json.loads(raw_manifest)) or {}
+                if not isinstance(manifest, dict):
+                    raise HTTPException(status_code=500, detail="batch manifest must be an object")
+            else:
+                manifest = {"task_id": task_id, "batch_id": batch_id}
+            appended_images = manifest.get("appended_images")
+            if not isinstance(appended_images, list):
+                appended_images = []
+            appended_images.extend({**item, "source": "manual-upload"} for item in imported)
+            manifest["appended_images"] = appended_images
+            with session_scope(registry) as session:
+                session.add_all(assets)
+                session.flush()
+                session.add_all(frames)
+                session.flush()
+                if manifest.get("source") == "image-upload":
+                    manifest_frames = list(session.scalars(select(FrameAsset).where(FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active").order_by(FrameAsset.frame_index, FrameAsset.id)))
+                    manifest["frames"] = [{"id": frame.id, "filename": Path(frame.stored_path).name, "stored_path": frame.stored_path, "status": frame.status, "frame_index": frame.frame_index} for frame in manifest_frames]
+                serialized = yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False) if manifest_path.suffix.lower() in {".yaml", ".yml"} else json.dumps(manifest, ensure_ascii=False, indent=2)
+                manifest_path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = manifest_path.with_name(f".{manifest_path.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    temporary.write_text(serialized, encoding="utf-8")
+                    os.replace(temporary, manifest_path)
+                    manifest_saved = True
+                finally:
+                    temporary.unlink(missing_ok=True)
+        except Exception:
+            for storage_key in stored_keys:
+                object_storage.delete(storage_key)
+            if manifest_saved:
+                if original_manifest is None:
+                    manifest_path.unlink(missing_ok=True)
+                else:
+                    manifest_path.write_bytes(original_manifest)
+            raise
         return {"batch_id": batch_id, "imported_count": len(imported), "frames": imported, "failures": failures}
 
     def _release_root(release_id: str) -> Path:
@@ -4999,44 +4995,22 @@ def create_app(
     def _bulk_frame_selection(job_id: str, args: dict) -> None:
         batch_id = args["batch_id"]
         selection = args["selection"]
-        target_status = args["target_status"]
-        with session_scope(registry) as session:
-            task_id = session.execute(select(VideoCollection.task_id).select_from(FrameBatch).join(VideoCollection, FrameBatch.collection_id == VideoCollection.id).where(FrameBatch.id == batch_id)).scalar_one()
-            if selection["mode"] == "explicit":
-                filters = [FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active", FrameAsset.id.in_(selection["ids"])]
-            else:
-                filters = _frame_filters(batch_id, selection.get("status"), selection.get("search", ""))
-                if selection.get("excluded_ids"):
-                    filters.append(FrameAsset.id.not_in(selection["excluded_ids"]))
-            frames = list(session.scalars(select(FrameAsset).where(*filters).order_by(FrameAsset.id)))
-            total = len(frames)
-            batch_dir = root / "frame-batches" / task_id / batch_id
-            for index, frame in enumerate(frames, start=1):
-                source = Path(frame.stored_path)
-                if not source.is_absolute():
-                    source = root / source
-                if target_status == "selected":
-                    destination = batch_dir / "selected" / source.name
-                    reason = None
-                    db_status = "selected"
-                elif target_status.startswith("rejected/"):
-                    reason = target_status.split("/", 1)[1]
-                    destination = batch_dir / "rejected" / reason / source.name
-                    db_status = "rejected"
+        with batch_lock(root, batch_id):
+            with session_scope(registry) as session:
+                task_id = session.execute(select(VideoCollection.task_id).select_from(FrameBatch).join(VideoCollection, FrameBatch.collection_id == VideoCollection.id).where(FrameBatch.id == batch_id)).scalar_one()
+                if selection["mode"] == "explicit":
+                    filters = [FrameAsset.batch_id == batch_id, FrameAsset.lifecycle_status == "active", FrameAsset.id.in_(selection["ids"])]
                 else:
-                    destination = batch_dir / "candidates" / source.name
-                    reason = None
-                    db_status = "candidate"
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                if source.resolve() != destination.resolve() and source.exists():
-                    shutil.move(source, destination)
-                frame.stored_path = destination.as_posix()
-                frame.status = db_status
-                frame.rejection_reason = reason
-                if index % 100 == 0 or index == total:
-                    job_tracker.update_job(job_id, progress=(index / max(total, 1)) * 90, message=f"正在更新 {index}/{total} 张图片")
-        result = sync_selection(batch_id, root / "frame-batches" / task_id / batch_id, registry)
-        job_tracker.update_job(job_id, progress=95, payload={"affected_count": total, "summary": {"candidate": result.candidate, "selected": result.selected, "rejected": result.rejected}})
+                    filters = _frame_filters(batch_id, selection.get("status"), selection.get("search", ""))
+                    if selection.get("excluded_ids"):
+                        filters.append(FrameAsset.id.not_in(selection["excluded_ids"]))
+                frame_ids = list(session.scalars(select(FrameAsset.id).where(*filters).order_by(FrameAsset.id)))
+            total = len(frame_ids)
+            result = sync_selection(batch_id, root / "frame-batches" / task_id / batch_id, registry,
+                                    storage_root=root, changes={frame_id: args["target_status"] for frame_id in frame_ids},
+                                    lock_held=True,
+                                    progress=lambda index, count: job_tracker.update_job(job_id, progress=(index / max(count, 1)) * 90) if index % 100 == 0 or index == count else None)
+        job_tracker.update_job(job_id, progress=95, payload={"affected_count": total, "summary": {"candidate": result.candidate, "selected": result.selected, "rejected": result.rejected, "orphan_count": result.orphan_count}})
 
     @app.post("/api/frame-batches/{batch_id}/bulk-selection", status_code=202)
     def bulk_frame_selection(batch_id: str, req: BulkFrameSelectionRequest) -> dict:
@@ -5116,42 +5090,22 @@ def create_app(
             raise HTTPException(status_code=404, detail="batch not found")
 
         batch_dir = root / "frame-batches" / task_id / batch_id
-        candidates_dir = batch_dir / "candidates"
-        selected_dir = batch_dir / "selected"
-        rejected_dir = batch_dir / "rejected"
-
-        selected_dir.mkdir(exist_ok=True)
-        rejected_dir.mkdir(exist_ok=True)
-
-        current_locations = {}
-        for path in batch_dir.rglob("*"):
-            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
-                current_locations[path.name] = path
-
-        for filename, target_status in req.selections.items():
-            if filename not in current_locations:
-                continue
-            src_path = current_locations[filename]
-            if target_status == "selected":
-                dest_path = selected_dir / filename
-            elif target_status.startswith("rejected/"):
-                reason = target_status.split("/", 1)[1]
-                reason_dir = rejected_dir / reason
-                reason_dir.mkdir(parents=True, exist_ok=True)
-                dest_path = reason_dir / filename
-            else:
-                dest_path = candidates_dir / filename
-
-            if src_path != dest_path:
-                shutil.move(src_path, dest_path)
-
-        result = sync_selection(batch_id, batch_dir, registry)
+        lock = batch_lock(root, batch_id)
+        if not lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="该批次正在生成图片或保存筛选，请完成后重试")
+        try:
+            result = sync_selection(batch_id, batch_dir, registry, storage_root=root, filenames=req.selections, lock_held=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=f"保存筛选失败，请检查批次图片后重试：{exc}") from exc
+        finally:
+            lock.release()
         return {
             "candidate": result.candidate,
             "selected": result.selected,
             "rejected": result.rejected,
             "duplicate": result.duplicate,
-            "manifest_path": result.manifest_path.relative_to(root).as_posix()
+            "orphan_count": result.orphan_count,
+            "manifest_path": result.manifest_path.relative_to(root).as_posix(),
         }
 
     @app.post("/api/frame-batches/{batch_id}/annotation-package")

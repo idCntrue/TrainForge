@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import time
 import pytest
 from pathlib import Path
@@ -11,6 +13,7 @@ from yolo_factory.api.app import create_app
 from yolo_factory.common.hashing import sha256_file
 from yolo_factory.frames.extractor import ExtractedFrame
 from yolo_factory.frames.video_append import VideoAppendResult, append_videos_to_batch
+from yolo_factory.frames.selection import sync_selection
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import (
     AnnotationImageRecord,
@@ -69,6 +72,35 @@ def _arrange(tmp_path: Path):
     return storage, registry, source, manifest
 
 
+def test_storage_repair_dry_run_and_apply_quarantines_orphans(tmp_path: Path) -> None:
+    storage, registry, _, manifest = _arrange(tmp_path)
+    batch = manifest.parent
+    old = batch / "selected" / "old.jpg"
+    actual = batch / "rejected" / "duplicate" / "old.jpg"
+    actual.parent.mkdir(parents=True)
+    old.rename(actual)
+    orphan = actual.parent / "unregistered.jpg"
+    orphan.write_bytes(b"orphan")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "repair-batch-storage.py"
+    command = [sys.executable, str(script), "--storage-root", str(storage), "--db", str(storage / "registry/factory.db"), "--batch", "batch-existing"]
+    dry = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
+    result = json.loads(dry.stdout)["batches"][0]
+    assert result["repairs"][0]["id"] == "frame-old"
+    assert result["orphan_files"] == ["rejected/duplicate/unregistered.jpg"]
+    assert orphan.exists() and actual.exists() and not (batch / "orphans").exists()
+    applied = subprocess.run([*command, "--apply"], check=True, capture_output=True, encoding="utf-8")
+    report = json.loads(applied.stdout)["batches"][0]
+    assert not orphan.exists() and actual.exists()
+    repair_manifest = storage / report["repair_manifest"]
+    assert repair_manifest.is_file()
+    assert (repair_manifest.parent / "rejected/duplicate/unregistered.jpg").read_bytes() == b"orphan"
+    assert (batch / "selection-manifest.yaml").is_file()
+    with session_scope(registry) as session:
+        frame = session.get(FrameAsset, "frame-old")
+        assert frame.stored_path == frame.storage_key == actual.relative_to(storage).as_posix()
+        assert frame.status == "rejected" and frame.rejection_reason == "duplicate"
+
+
 def test_appends_only_new_video_frames_and_preserves_existing_batch(tmp_path: Path) -> None:
     storage, registry, source, manifest = _arrange(tmp_path)
 
@@ -106,6 +138,7 @@ def test_appends_only_new_video_frames_and_preserves_existing_batch(tmp_path: Pa
         assert new.status == "candidate"
         assert not Path(new.stored_path).is_absolute()
         assert new.storage_key == new.stored_path
+        new_id = new.id
         assert len(videos) == 2
         assert not Path(videos[-1].stored_path).is_absolute()
 
@@ -114,6 +147,12 @@ def test_appends_only_new_video_frames_and_preserves_existing_batch(tmp_path: Pa
     assert payload["interval"] == 2.0
     assert payload["frames"] == [{"id": "frame-old", "video_id": "video-old"}]
     assert payload["appended_videos"][0]["original_name"] == "new.mp4"
+    sync_selection("batch-existing", manifest.parent, registry, storage_root=storage, changes={new_id: "rejected/duplicate"})
+    with session_scope(registry) as session:
+        moved = session.get(FrameAsset, new_id)
+        assert moved.storage_key == moved.stored_path
+        assert "/rejected/duplicate/" in moved.stored_path
+        assert (storage / moved.stored_path).is_file()
 
 
 def test_forwards_frame_extraction_bounds_and_records_them_in_manifest(tmp_path: Path) -> None:

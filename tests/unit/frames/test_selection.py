@@ -1,10 +1,13 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-from yolo_factory.frames.selection import sync_selection
+from yolo_factory.frames.selection import batch_lock, sync_selection
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import (
     FrameAsset,
@@ -111,7 +114,7 @@ def test_syncs_selected_and_rejected_folders(tmp_path: Path) -> None:
     ]
 
 
-def test_rejects_unregistered_file(tmp_path: Path) -> None:
+def test_ignores_unregistered_file(tmp_path: Path) -> None:
     batch_dir = tmp_path / "frames-20260713-001"
     selected = batch_dir / "selected"
     selected.mkdir(parents=True)
@@ -119,12 +122,85 @@ def test_rejects_unregistered_file(tmp_path: Path) -> None:
     registry = create_registry(tmp_path / "registry.db")
     _seed_frames(registry, batch_dir)
 
-    with pytest.raises(ValueError, match="unregistered"):
-        sync_selection(
-            batch_id="frames-20260713-001",
-            batch_dir=batch_dir,
-            registry=registry,
-        )
+    result = sync_selection(batch_id="frames-20260713-001", batch_dir=batch_dir, registry=registry)
+    assert result.orphan_count == 1
+    assert (selected / "unknown.jpg").is_file()
+
+
+def test_repairs_wrong_location_and_keeps_relative_paths(tmp_path: Path) -> None:
+    batch_dir = tmp_path / "frame-batches/task/frames-20260713-001"
+    rejected = batch_dir / "rejected" / "duplicate"
+    rejected.mkdir(parents=True)
+    (rejected / "selected.jpg").write_bytes(b"selected")
+    (rejected / "orphan.jpg").write_bytes(b"orphan")
+    registry = create_registry(tmp_path / "registry.db")
+    _seed_frames(registry, batch_dir)
+    summary = sync_selection("frames-20260713-001", batch_dir, registry, storage_root=tmp_path)
+    with session_scope(registry) as session:
+        frame = session.get(FrameAsset, "frame-selected")
+        assert frame.stored_path == "frame-batches/task/frames-20260713-001/rejected/duplicate/selected.jpg"
+        assert frame.storage_key == frame.stored_path
+        assert frame.status == "rejected" and frame.rejection_reason == "duplicate"
+    assert summary.orphan_count == 1
+
+
+def test_selection_rolls_back_moves_and_database_when_manifest_fails(tmp_path: Path, monkeypatch) -> None:
+    batch_dir = tmp_path / "frame-batches/task/frames-20260713-001"
+    source = batch_dir / "candidates" / "selected.jpg"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"selected")
+    registry = create_registry(tmp_path / "registry.db")
+    _seed_frames(registry, batch_dir)
+    def fail(*args, **kwargs):
+        raise OSError("manifest failure")
+    monkeypatch.setattr("yolo_factory.frames.selection.write_manifest", fail)
+    with pytest.raises(OSError, match="manifest failure"):
+        sync_selection("frames-20260713-001", batch_dir, registry, storage_root=tmp_path, filenames={"selected.jpg": "rejected/duplicate"})
+    assert source.is_file()
+    assert not (batch_dir / "rejected/duplicate/selected.jpg").exists()
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame-selected").stored_path == source.as_posix()
+
+
+def test_repeated_and_concurrent_selection_is_idempotent(tmp_path: Path) -> None:
+    batch_dir = tmp_path / "frame-batches/task/frames-20260713-001"
+    source = batch_dir / "candidates" / "selected.jpg"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"selected")
+    registry = create_registry(tmp_path / "registry.db")
+    _seed_frames(registry, batch_dir)
+    def save():
+        return sync_selection("frames-20260713-001", batch_dir, registry, storage_root=tmp_path, changes={"frame-selected": "selected"})
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: save(), range(2)))
+    assert all(result.selected == 1 for result in results)
+    assert (batch_dir / "selected/selected.jpg").read_bytes() == b"selected"
+    with session_scope(registry) as session:
+        frame = session.get(FrameAsset, "frame-selected")
+        assert frame.storage_key == frame.stored_path == "frame-batches/task/frames-20260713-001/selected/selected.jpg"
+
+
+def test_rejects_ambiguous_filename_without_moving_anything(tmp_path: Path) -> None:
+    batch_dir = tmp_path / "frame-batches/task/frames-20260713-001"
+    candidate = batch_dir / "candidates/selected.jpg"
+    selected = batch_dir / "selected/selected.jpg"
+    candidate.parent.mkdir(parents=True)
+    selected.parent.mkdir(parents=True)
+    candidate.write_bytes(b"candidate")
+    selected.write_bytes(b"selected")
+    registry = create_registry(tmp_path / "registry.db")
+    _seed_frames(registry, batch_dir)
+    with pytest.raises(ValueError, match="ambiguous"):
+        sync_selection("frames-20260713-001", batch_dir, registry, storage_root=tmp_path, changes={"frame-selected": "selected"})
+    assert candidate.read_bytes() == b"candidate"
+    assert selected.read_bytes() == b"selected"
+
+
+def test_batch_lock_is_shared_across_processes(tmp_path: Path) -> None:
+    command = [sys.executable, "-c", "import sys; from pathlib import Path; from yolo_factory.frames.selection import batch_lock; print(batch_lock(Path(sys.argv[1]), 'batch').acquire(blocking=False))", str(tmp_path)]
+    with batch_lock(tmp_path, "batch"):
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        assert result.stdout.strip() == "False"
 
 
 def test_sync_ignores_trashed_registered_frames(tmp_path: Path) -> None:

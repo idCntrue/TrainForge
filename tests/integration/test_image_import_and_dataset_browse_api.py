@@ -1,5 +1,6 @@
 import json
 import io
+import os
 import time
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from PIL import Image
 from starlette.datastructures import UploadFile
 
 from yolo_factory.api.app import create_app
+from yolo_factory.frames.selection import batch_lock
 from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.registry.models import AnnotationExport, DatasetRelease, FrameAsset, FrameBatch, Task, VideoAsset, VideoCollection
 from yolo_factory.storage.objects import LocalObjectStorage
@@ -282,6 +284,67 @@ def test_selection_save_moves_png_and_webp_frames(tmp_path: Path) -> None:
     assert (batch_dir / "selected" / names[2]).is_file()
 
 
+def test_selection_ignores_orphans_repairs_paths_and_purges_current_file(tmp_path: Path) -> None:
+    storage = tmp_path / "storage"
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(Task(id="inspection", task_type="detect", annotation_format="yolo-detect", classes_json='["defect"]'))
+    with TestClient(create_app(storage_root=storage, training_engine="simulation")) as client:
+        uploaded = client.post("/api/image-imports", data={"task_id": "inspection", "batch_id": "repair-batch"}, files=[("files", ("one.jpg", _image_bytes(), "image/jpeg")), ("files", ("two.jpg", _image_bytes(), "image/jpeg"))]).json()
+        first, second = uploaded["frames"]
+        batch = storage / "frame-batches/inspection/repair-batch"
+        # Simulate an earlier interrupted move and an unrelated unregistered file.
+        misplaced = batch / "rejected/duplicate" / first["filename"]
+        misplaced.parent.mkdir(parents=True, exist_ok=True)
+        (storage / first["stored_path"]).rename(misplaced)
+        orphan = misplaced.parent / "orphan.jpg"
+        orphan.write_bytes(b"orphan")
+        selections = {second["filename"]: "rejected/duplicate"}
+        with batch_lock(storage, "repair-batch"):
+            busy = client.post("/api/frame-batches/repair-batch/selection", json={"selections": selections})
+            assert busy.status_code == 409
+        response = client.post("/api/frame-batches/repair-batch/selection", json={"selections": selections})
+        assert response.status_code == 200, response.text
+        assert response.json()["orphan_count"] == 1
+        assert client.post("/api/frame-batches/repair-batch/selection", json={"selections": selections}).status_code == 200
+        with session_scope(registry) as session:
+            for frame in (first, second):
+                row = session.get(FrameAsset, frame["id"])
+                assert row.storage_key == row.stored_path
+                assert (storage / row.stored_path).is_file()
+        purged = client.post("/api/frame-batches/repair-batch/rejected-frames/purge", json={"confirm_count": 2, "request_id": "purge-consistency"})
+        assert purged.status_code == 200, purged.text
+        assert purged.json()["deleted_count"] == 2 and not purged.json()["failed_keys"]
+        assert not misplaced.exists()
+        assert not (batch / "rejected/duplicate" / second["filename"]).exists()
+        assert orphan.is_file()
+
+
+def test_append_images_rolls_back_files_and_database_if_manifest_write_fails(tmp_path: Path, monkeypatch) -> None:
+    storage = tmp_path / "storage"
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(Task(id="inspection", task_type="detect", annotation_format="yolo-detect", classes_json='["defect"]'))
+    with TestClient(create_app(storage_root=storage, training_engine="simulation"), raise_server_exceptions=False) as client:
+        result = client.post("/api/image-imports", data={"task_id": "inspection", "batch_id": "rollback-batch"}, files=[("files", ("old.jpg", _image_bytes(), "image/jpeg"))])
+        assert result.status_code == 201
+        batch_dir = storage / "frame-batches/inspection/rollback-batch"
+        manifest = batch_dir / "manifest.json"
+        before = manifest.read_bytes()
+        replace = os.replace
+        def fail_manifest(source, destination):
+            if Path(destination).resolve() == manifest.resolve():
+                raise OSError("manifest failure")
+            return replace(source, destination)
+        monkeypatch.setattr(os, "replace", fail_manifest)
+        response = client.post("/api/frame-batches/rollback-batch/images", files=[("files", ("new.jpg", _image_bytes(), "image/jpeg"))])
+        assert response.status_code == 500
+        assert manifest.read_bytes() == before
+        assert not list((batch_dir / "candidates").glob("*new.jpg"))
+        with session_scope(registry) as session:
+            assert session.query(FrameAsset).filter_by(batch_id="rollback-batch").count() == 1
+
+
 def test_appends_images_to_video_batch_without_rewriting_video_manifest(tmp_path: Path) -> None:
     storage = tmp_path / "storage"
     manifest_path = storage / "frame-batches" / "inspection" / "video-batch" / "manifest.yaml"
@@ -432,6 +495,11 @@ def test_syncs_appended_storage_key_images_into_annotation_queue(tmp_path: Path)
         assert synced.status_code == 200, synced.text
         assert synced.json() == {"synced_count": 1, "total_count": 2}
         assert queue.json()["total"] == 2
+        with session_scope(registry) as session:
+            moved = session.get(FrameAsset, candidates["items"][0]["id"])
+            assert moved.storage_key == moved.stored_path
+            assert "/selected/" in moved.stored_path
+            assert (storage / moved.stored_path).is_file()
         for item in queue.json()["items"]:
             content = client.get(f"/api/annotation-images/{item['frame_id']}/content")
             assert content.status_code == 200
