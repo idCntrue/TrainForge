@@ -316,6 +316,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
           uploadFiles,
           willExtract ? { batchId: suggestBatchId(), extract: true, params } : undefined,
           setUploadProgress,
+          setUploadPhase,
         )
         onJobStarted(result.job_id)
         watchJob(result.job_id, willExtract ? collectionId : undefined)
@@ -792,7 +793,7 @@ export default function VideosPage({ tasks, onNavigate, onJobStarted, refreshDas
               </Form.Item>
             </> : null}
           </div> : null}
-          {uploadMode === 'image' ? <ImageUploadStatus files={uploadFiles} uploading={uploading} percent={uploadProgress} phase={uploadPhase} error={uploadError} /> : <>{uploading && <Progress percent={uploadProgress} status="active" />}{uploadError && <Alert type="error" showIcon message="上传失败" description={uploadError} />}</>}
+          {uploadMode === 'image' ? <ImageUploadStatus files={uploadFiles} uploading={uploading} percent={uploadProgress} phase={uploadPhase} error={uploadError} /> : <>{uploading && <><Progress percent={uploadProgress} status="active" /><p aria-live="polite">{uploadPhase === 'renewing' ? '登录凭证已过期，正在续期并重新上传…' : uploadPhase === 'processing' ? '上传完成，正在提交后台处理，请稍候' : `正在上传 ${uploadProgress}%`}</p></>}{uploadError && <Alert type="error" showIcon message="上传失败" description={uploadError} />}</>}
         </Form>
       </Modal>
 

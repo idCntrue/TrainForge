@@ -665,6 +665,8 @@ function ReviewWorkspace(props: {
   const [appendVideoFiles, setAppendVideoFiles] = useState<File[]>([])
   const [appendVideoUploading, setAppendVideoUploading] = useState(false)
   const [appendVideoProgress, setAppendVideoProgress] = useState(0)
+  const [appendVideoPhase, setAppendVideoPhase] = useState<UploadPhase>('uploading')
+  const [appendVideoError, setAppendVideoError] = useState('')
   const [appendVideoInterval, setAppendVideoInterval] = useState(1)
   const [appendVideoQuality, setAppendVideoQuality] = useState(95)
   const [appendVideoStartSeconds, setAppendVideoStartSeconds] = useState<number | null>(null)
@@ -1045,6 +1047,8 @@ function ReviewWorkspace(props: {
     }
     setAppendVideoUploading(true)
     setAppendVideoProgress(0)
+    setAppendVideoPhase('uploading')
+    setAppendVideoError('')
     try {
       const result = await api.appendBatchVideos(
         selectedBatchId,
@@ -1057,13 +1061,16 @@ function ReviewWorkspace(props: {
           maxFrames: appendVideoMaxFrames,
         },
         setAppendVideoProgress,
+        setAppendVideoPhase,
       )
       setAppendVideoVisible(false)
       setAppendVideoFiles([])
       props.onJobStarted(result.job_id)
       message.success(`已上传 ${result.uploaded_count} 个视频，正在后台抽帧`)
     } catch (error) {
-      message.error(error instanceof Error ? error.message : '追加视频失败')
+      const detail = error instanceof Error ? error.message : '追加视频失败'
+      setAppendVideoError(detail)
+      message.error(detail)
     } finally {
       setAppendVideoUploading(false)
     }
@@ -1303,7 +1310,7 @@ function ReviewWorkspace(props: {
               </Button>
               <Dropdown menu={{ items: [
                 { key: 'images', label: '追加图片', onClick: () => { setAppendFiles([]); setAppendProgress(0); setAppendError(''); setAppendVisible(true) } },
-                { key: 'video', label: '追加视频（抽成图片）', onClick: () => { setAppendVideoFiles([]); setAppendVideoProgress(0); setAppendVideoVisible(true) } },
+                { key: 'video', label: '追加视频（抽成图片）', onClick: () => { setAppendVideoFiles([]); setAppendVideoProgress(0); setAppendVideoError(''); setAppendVideoVisible(true) } },
               ] }}>
                 <Button icon={<Upload size={15} />}>追加素材</Button>
               </Dropdown>
@@ -1701,7 +1708,8 @@ function ReviewWorkspace(props: {
           <InputNumber min={1} step={10} precision={0} value={appendVideoMaxFrames} onChange={setAppendVideoMaxFrames} placeholder="不限" style={{ width: '100%', marginTop: 6 }} disabled={appendVideoUploading} />
           <p className="muted" style={{ margin: '6px 0 0' }}>长视频建议填上，避免一次生成几千张待筛图片。开始/结束时间按每个视频自己的时间轴计算。</p>
         </div>
-        {appendVideoUploading && <Progress percent={appendVideoProgress} size="small" style={{ marginTop: 16 }} />}
+        {appendVideoUploading && <><Progress percent={appendVideoProgress} size="small" style={{ marginTop: 16 }} /><p aria-live="polite">{appendVideoPhase === 'renewing' ? '登录凭证已过期，正在续期并重新上传…' : appendVideoPhase === 'processing' ? '上传完成，正在提交后台处理，请稍候' : `正在上传 ${appendVideoProgress}%`}</p></>}
+        {appendVideoError && <Alert type="error" showIcon message="追加视频失败" description={appendVideoError} />}
         <Alert
           type="info"
           showIcon

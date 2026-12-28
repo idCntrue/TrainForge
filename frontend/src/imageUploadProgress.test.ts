@@ -82,6 +82,21 @@ describe('image upload transport', () => {
     expect(FakeUpload.instances[1].body?.getAll('files')).toEqual(selected)
     expect(phase.mock.calls.map(([value]) => value)).toEqual(['uploading', 'renewing', 'uploading'])
   })
+  it('keeps a video upload retryable when the second request has a non-terminal 401', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
+    const video = new File(['video'], 'long.mp4', { type: 'video/mp4' })
+    const progress = vi.fn(), phase = vi.fn()
+    const pending = api.uploadVideos('task', 'collection', [video], undefined, progress, phase).catch((error) => error)
+    FakeUpload.instances[0].respond(401, { detail: { code: 'access_expired' } })
+    await vi.waitFor(() => expect(FakeUpload.instances).toHaveLength(2))
+    FakeUpload.instances[1].respond(401, { detail: { code: 'unauthenticated' } })
+    const error = await pending
+    expect(error.message).toContain('已选文件仍保留')
+    expect(FakeUpload.instances[1].body?.getAll('files')).toEqual([video])
+    expect(progress).toHaveBeenCalledWith(0)
+    expect(phase).toHaveBeenCalledWith('renewing')
+    expect(events).toHaveLength(0)
+  })
   it.each(['session_expired', 'session_revoked', 'account_disabled'])('signals terminal 401 without retry (%s)', async (code) => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)

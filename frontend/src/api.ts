@@ -2021,6 +2021,7 @@ export const api = {
     files: File[],
     options?: { batchId?: string; extract?: boolean; params?: FrameExtractParams },
     onProgress?: (percent: number) => void,
+    onPhase?: (phase: UploadPhase) => void,
   ) => {
     const form = new FormData()
     form.append('task_id', taskId)
@@ -2031,7 +2032,7 @@ export const api = {
       appendFrameExtractParams(form, options.params)
     }
     files.forEach((file) => form.append('files', file))
-    return postFormWithProgress<{ job_id: string; uploaded_count: number; filenames: string[]; batch_id: string | null }>('/video-collections/upload', form, onProgress)
+    return postFormWithProgress<{ job_id: string; uploaded_count: number; filenames: string[]; batch_id: string | null }>('/video-collections/upload', form, onProgress, onPhase)
   },
 
   getJobStatus: (jobId: string) =>
@@ -2098,12 +2099,12 @@ export const api = {
 
     return { batch_id: batchId, imported_count: importedCount, frames, failures }
   },
-  appendBatchVideos: (batchId: string, files: File[], params: FrameExtractParams, onProgress?: (percent: number) => void) => {
+  appendBatchVideos: (batchId: string, files: File[], params: FrameExtractParams, onProgress?: (percent: number) => void, onPhase?: (phase: UploadPhase) => void) => {
     const form = new FormData()
     files.forEach((file) => form.append('files', file))
     appendFrameExtractParams(form, params)
     return postFormWithProgress<{ job_id: string; uploaded_count: number; filenames: string[] }>(
-      `/frame-batches/${encodeURIComponent(batchId)}/videos`, form, onProgress,
+      `/frame-batches/${encodeURIComponent(batchId)}/videos`, form, onProgress, onPhase,
     )
   },
   trashBatchFrames: (batchId: string, input: { mode: 'explicit' | 'all_matching'; ids?: string[]; names?: string[]; status?: string; search?: string; excluded_ids?: string[]; request_id: string }) =>
