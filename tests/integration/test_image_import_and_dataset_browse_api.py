@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
 from yolo_factory.api.app import create_app
@@ -343,6 +344,27 @@ def test_append_images_rolls_back_files_and_database_if_manifest_write_fails(tmp
         assert not list((batch_dir / "candidates").glob("*new.jpg"))
         with session_scope(registry) as session:
             assert session.query(FrameAsset).filter_by(batch_id="rollback-batch").count() == 1
+
+
+def test_initial_image_import_rolls_back_all_records_if_frame_insert_fails(tmp_path: Path, monkeypatch) -> None:
+    storage = tmp_path / "storage"
+    registry = create_registry(storage / "registry" / "factory.db")
+    with session_scope(registry) as session:
+        session.add(Task(id="inspection", task_type="detect", annotation_format="yolo-detect", classes_json='["defect"]'))
+    original_add_all = Session.add_all
+    def fail_frames(session, objects):
+        objects = list(objects)
+        if any(isinstance(obj, FrameAsset) for obj in objects):
+            raise RuntimeError("injected frame failure")
+        return original_add_all(session, objects)
+    with TestClient(create_app(storage_root=storage, training_engine="simulation"), raise_server_exceptions=False) as client:
+        monkeypatch.setattr(Session, "add_all", fail_frames)
+        response = client.post("/api/image-imports", data={"task_id": "inspection", "batch_id": "failed-batch"}, files=[("files", ("one.jpg", _image_bytes(), "image/jpeg"))])
+        assert response.status_code == 500
+    with session_scope(registry) as session:
+        assert session.get(FrameBatch, "failed-batch") is None
+        assert session.get(VideoCollection, "image-import-failed-batch") is None
+    assert not (storage / "frame-batches/inspection/failed-batch").exists()
 
 
 def test_appends_images_to_video_batch_without_rewriting_video_manifest(tmp_path: Path) -> None:

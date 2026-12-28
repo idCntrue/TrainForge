@@ -3817,15 +3817,13 @@ def create_app(
                 "evaluation_id": run_id,
                 "frames": imported,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
-            # One table per transaction: without ORM relationships SQLAlchemy
-            # does not order inserts across mappers, so a single flush can put
-            # frame_assets before frame_batches and trip the foreign key.
+            # Explicit flushes preserve foreign-key order in one transaction.
             with session_scope(registry) as session:
                 session.add(VideoCollection(id=collection_id, task_id=req.task_id))
-            with session_scope(registry) as session:
+                session.flush()
                 session.add(FrameBatch(id=batch_id, collection_id=collection_id, manifest_path=manifest_path.relative_to(root).as_posix()))
                 session.add_all(assets)
-            with session_scope(registry) as session:
+                session.flush()
                 session.add_all(frames)
         except Exception:
             shutil.rmtree(batch_directory, ignore_errors=True)
@@ -4423,10 +4421,10 @@ def create_app(
             manifest_path.write_text(json.dumps({"task_id": task_id, "batch_id": batch_id, "source": "image-upload", "frames": imported}, ensure_ascii=False, indent=2), encoding="utf-8")
             with session_scope(registry) as session:
                 session.add(VideoCollection(id=collection_id, task_id=task_id))
-            with session_scope(registry) as session:
+                session.flush()
                 session.add(FrameBatch(id=batch_id, collection_id=collection_id, manifest_path=manifest_path.relative_to(root).as_posix()))
                 session.add_all(assets)
-            with session_scope(registry) as session:
+                session.flush()
                 session.add_all(frames)
         except Exception:
             shutil.rmtree(batch_directory, ignore_errors=True)

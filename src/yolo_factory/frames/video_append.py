@@ -134,6 +134,7 @@ def append_videos_to_batch(
     duplicate_frame_count = 0
     appended_history: list[dict] = []
     moved_paths: list[Path] = []
+    records_committed = False
     original_manifest = manifest_path.read_bytes() if manifest_path.is_file() else None
 
     try:
@@ -230,6 +231,7 @@ def append_videos_to_batch(
                 session.add_all([record for record, _, _ in imported])
                 session.flush()
                 session.add_all([record for record, _, _ in created_frames])
+            records_committed = True
 
             manifest = _read_manifest(manifest_path)
             manifest.setdefault("task_id", task_id)
@@ -247,7 +249,7 @@ def append_videos_to_batch(
     except Exception:
         frame_ids = [record.id for record, _, _ in created_frames]
         video_ids = [record.id for record, _, _ in imported]
-        if frame_ids or video_ids:
+        if records_committed and (frame_ids or video_ids):
             with session_scope(registry) as session:
                 if frame_ids:
                     session.execute(delete(FrameAsset).where(FrameAsset.id.in_(frame_ids)))

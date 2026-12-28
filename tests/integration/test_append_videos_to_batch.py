@@ -1,4 +1,5 @@
 import json
+import hashlib
 import subprocess
 import sys
 import time
@@ -99,6 +100,27 @@ def test_storage_repair_dry_run_and_apply_quarantines_orphans(tmp_path: Path) ->
         frame = session.get(FrameAsset, "frame-old")
         assert frame.stored_path == frame.storage_key == actual.relative_to(storage).as_posix()
         assert frame.status == "rejected" and frame.rejection_reason == "duplicate"
+
+
+def test_failed_append_never_deletes_preexisting_id_on_insert_conflict(tmp_path: Path) -> None:
+    storage, registry, source, manifest = _arrange(tmp_path)
+    content = b"new-frame-collision"
+    digest = hashlib.sha256(content).hexdigest()
+    identity = hashlib.sha256(f"batch-existing:{digest}".encode()).hexdigest()[:32]
+    existing_id = f"frame-{identity}"
+    with session_scope(registry) as session:
+        session.add(FrameAsset(id=existing_id, batch_id="batch-existing", video_id="video-old", stored_path=(manifest.parent / "selected/old.jpg").relative_to(storage).as_posix(), sha256="c" * 64, timestamp_ms=0, frame_index=3, status="selected"))
+    def fake_extract(video_path, output_dir, collection_id, video_id, interval, quality, **options):
+        output_dir.mkdir(parents=True, exist_ok=True)
+        frame_path = output_dir / "new.jpg"
+        frame_path.write_bytes(content)
+        return [ExtractedFrame(path=frame_path, sha256=digest, source_video_sha256=sha256_file(video_path), timestamp_ms=0, frame_index=0, width=10, height=10)]
+    with pytest.raises(Exception):
+        append_videos_to_batch("batch-existing", source, storage, registry, interval=1.0, quality=90, extractor=fake_extract)
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, existing_id) is not None
+        assert session.get(VideoAsset, "video-old") is not None
+    assert (manifest.parent / "selected/old.jpg").is_file()
 
 
 def test_appends_only_new_video_frames_and_preserves_existing_batch(tmp_path: Path) -> None:
