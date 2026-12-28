@@ -366,7 +366,7 @@ describe('frame recycle requests', () => {
     }
     vi.stubGlobal('XMLHttpRequest', RejectedUpload)
     const rejected = () => ({ ok: false, status: 422, text: async () => JSON.stringify({ detail }) })
-    const fetchMock = vi.fn().mockResolvedValueOnce(rejected()).mockRejectedValueOnce(new Error('offline'))
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, status: 200 }).mockResolvedValueOnce(rejected()).mockRejectedValueOnce(new Error('offline'))
     vi.stubGlobal('fetch', fetchMock)
     await expect(api.uploadImages('task', 'batch', [new File([], 'bad.jpg')])).rejects.toMatchObject({ status: 422, detail })
     expect(imageImportFailures(new ApiError(detail.message, 422, detail))).toEqual(detail.failures)

@@ -1649,10 +1649,51 @@ async function sendForm<T>(method: 'POST' | 'PATCH', path: string, form: FormDat
 
 export type UploadPhase = 'uploading' | 'renewing' | 'processing'
 
-async function postFormWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void, onPhase?: (phase: UploadPhase) => void): Promise<T> {
-  onPhase?.('uploading')
+class UploadConnectionError extends Error {}
+
+async function uploadSessionPreflight(): Promise<void> {
+  let response: Response
   try {
-    return await uploadWithProgress<T>(path, form, onProgress, onPhase)
+    response = await apiRequest('/auth/me')
+  } catch {
+    // Older/local installations and transient network errors should still use
+    // the upload endpoint's normal error handling.
+    return
+  }
+  if (response.status === 401) {
+    const payload = await response.clone().json().catch(() => null)
+    throw new ApiError('登录已过期，请重新登录', 401, payload?.detail)
+  }
+}
+
+async function uploadConnectionMessage(): Promise<string> {
+  try {
+    // Check without auth handling first so a successful refresh can be
+    // distinguished from an ordinary network interruption.
+    const initial = await apiRequest('/auth/me', {}, { authFlow: true })
+    if (initial.status === 401) {
+      const checked = await apiRequest('/auth/me')
+      if (checked.status === 401) return '登录已过期，请重新登录'
+      if (checked.ok) return '登录状态在传输过程中已更新，请重试上传，已选文件仍保留'
+    }
+  } catch {
+    // The diagnostic itself may fail while offline.
+  }
+  return '上传连接中断：请检查网络后重试，已选文件仍保留'
+}
+
+async function postFormWithProgress<T>(path: string, form: FormData, onProgress?: (percent: number) => void, onPhase?: (phase: UploadPhase) => void): Promise<T> {
+  await uploadSessionPreflight()
+  onPhase?.('uploading')
+  const upload = async () => {
+    try { return await uploadWithProgress<T>(path, form, onProgress, onPhase) }
+    catch (error) {
+      if (error instanceof UploadConnectionError) throw new Error(await uploadConnectionMessage())
+      throw error
+    }
+  }
+  try {
+    return await upload()
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 401) throw error
     const expired = (detail: unknown): never => {
@@ -1666,7 +1707,7 @@ async function postFormWithProgress<T>(path: string, form: FormData, onProgress?
     onProgress?.(0)
     if (!(await refreshSession())) return expired(error.detail)
     onPhase?.('uploading')
-    try { return await uploadWithProgress<T>(path, form, onProgress, onPhase) }
+    try { return await upload() }
     catch (retryError) {
       if (retryError instanceof ApiError && retryError.status === 401) {
         if (terminal(retryError.detail)) return expired(retryError.detail)
@@ -1713,8 +1754,9 @@ function uploadWithProgress<T>(path: string, form: FormData, onProgress?: (perce
       const detailMessage = parsed.detail !== undefined ? parsed.message : ''
       reject(new ApiError(detailMessage || fallback, request.status, parsed.detail))
     }
-    request.onerror = () => reject(new Error('文件上传失败，请检查网络后重试'))
-    request.onabort = () => reject(new Error('上传已中断，请重试'))
+    request.onerror = () => reject(new UploadConnectionError())
+    request.onabort = () => reject(new Error('上传已中断，请重试，已选文件仍保留'))
+    request.ontimeout = () => reject(new Error('上传连接超时，请重试，已选文件仍保留'))
     request.send(form)
   })
 }
