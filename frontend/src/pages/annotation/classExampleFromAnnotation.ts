@@ -26,3 +26,15 @@ export function shapeIdsForClass(groups: Record<string, AnnotationShapeApiRespon
 export function canSaveAnnotationExample(input: { loading: boolean; loadFailed: boolean; classKey: string; shapeIds: string[]; caption: string; count: number }): boolean {
   return !input.loading && !input.loadFailed && !!input.classKey && input.shapeIds.length > 0 && !!input.caption.trim() && input.count < 3
 }
+
+export async function saveAnnotationExample(
+  create: () => Promise<TaskClassExample>, onSaved: (example: TaskClassExample) => void,
+): Promise<string | undefined> {
+  try {
+    const example = await create()
+    onSaved(example)
+    return undefined
+  } catch (error) {
+    return error instanceof Error ? error.message : '保存示例图失败'
+  }
+}

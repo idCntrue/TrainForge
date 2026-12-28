@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Checkbox, Input, Modal, Radio, Spin, message } from 'antd'
 import { api, type AnnotationImageApiResponse, type TaskClassExample } from '../../api'
-import { canSaveAnnotationExample, confirmedShapesByClass, exampleCount, shapeIdsForClass } from './classExampleFromAnnotation'
+import { canSaveAnnotationExample, confirmedShapesByClass, exampleCount, saveAnnotationExample, shapeIdsForClass } from './classExampleFromAnnotation'
 import { imageContextTitle } from './annotationQueuePresentation'
 
 export function ClassExampleFromAnnotationModal({ open, image, displayNames, onCancel, onSaved }: {
@@ -39,9 +39,12 @@ export function ClassExampleFromAnnotationModal({ open, image, displayNames, onC
     if (!classKey || !shapeIds.length || !caption.trim() || count >= 3) return
     setSaving(true); setError('')
     try {
-      const result = await api.createTaskClassExampleFromAnnotation(image.task_id, { frame_id: image.frame_id, class_key: classKey, shape_ids: shapeIds, caption: caption.trim() })
-      message.success('已设为类别示例图'); onSaved(result)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '保存示例图失败') }
+      const error = await saveAnnotationExample(
+        () => api.createTaskClassExampleFromAnnotation(image.task_id, { frame_id: image.frame_id, class_key: classKey, shape_ids: shapeIds, caption: caption.trim() }),
+        (example) => { message.success('已设为类别示例图'); onSaved(example) },
+      )
+      if (error) setError(error)
+    }
     finally { setSaving(false) }
   }
   return <Modal title="设为任务类别示例图" open={open} onCancel={() => { if (!saving) onCancel() }} onOk={() => void save()} okText="保存示例图" confirmLoading={saving} okButtonProps={{ disabled: saving || !canSaveAnnotationExample({ loading, loadFailed, classKey, shapeIds, caption, count }) }} width="min(640px, calc(100vw - 24px))" destroyOnHidden>
