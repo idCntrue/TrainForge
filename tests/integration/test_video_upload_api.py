@@ -144,6 +144,14 @@ def test_upload_extracts_frames_with_custom_settings(tmp_path: Path, monkeypatch
         assert batch["end_seconds"] == 1.1
         assert batch["max_frames"] == 2
 
+        ok, image = cv2.imencode('.jpg', np.zeros((16, 16, 3), dtype=np.uint8))
+        assert ok
+        appended = client.post('/api/frame-batches/frames-test/images', files=[('files', ('extra.jpg', image.tobytes(), 'image/jpeg'))])
+        assert appended.status_code == 201, appended.text
+        regenerated = client.post('/api/frame-batches', json={'collection_id': 'upload-extract', 'batch_id': 'frames-regen', 'interval': 0.5, 'quality': 90})
+        assert regenerated.status_code == 200, regenerated.text
+        assert _wait_for_job(client, regenerated.json()['job_id'])['status'] == 'completed'
+
     manifest = storage / "frame-batches" / "inspection" / "frames-test" / "manifest.yaml"
     assert manifest.is_file()
     text = manifest.read_text(encoding="utf-8")

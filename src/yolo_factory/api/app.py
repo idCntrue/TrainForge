@@ -407,10 +407,13 @@ def run_frame_extract(
 ) -> int:
     """Extract frames for one collection and record the settings on the batch."""
     with session_scope(registry) as session:
-        videos = list(session.execute(
-            select(VideoAsset.id, VideoAsset.stored_path, VideoAsset.sha256)
+        assets = list(session.execute(
+            select(VideoAsset.id, VideoAsset.stored_path, VideoAsset.sha256, VideoAsset.original_name)
             .where(VideoAsset.collection_id == collection_id)
         ).all())
+        # Image appends share the collection but must not be opened as videos.
+        videos = [(asset_id, path, digest) for asset_id, path, digest, name in assets
+                  if Path(name).suffix.lower() in VIDEO_EXTENSIONS]
 
     if not videos:
         raise ValueError(f"no videos in collection: {collection_id}")
