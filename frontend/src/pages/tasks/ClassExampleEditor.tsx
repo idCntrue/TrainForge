@@ -4,6 +4,7 @@ import { ImagePlus, Trash2, Undo2 } from 'lucide-react'
 
 import { api, type TaskClassExample, type TaskClassExampleShape } from '../../api'
 import { ClassExampleOverlay } from './ClassExampleOverlay'
+import { ClassExampleDatasetPicker, type DatasetExampleSelection } from './ClassExampleDatasetPicker'
 import {
   boxRect,
   cleanPolygonPoints,
@@ -29,6 +30,8 @@ export interface ClassExampleEditorProps {
 export function ClassExampleEditor(props: ClassExampleEditorProps) {
   const { open, taskId, taskType, classKey, classLabel, existing } = props
   const [file, setFile] = useState<File>()
+  const [dataset, setDataset] = useState<DatasetExampleSelection>()
+  const [datasetPickerOpen, setDatasetPickerOpen] = useState(false)
   const [localUrl, setLocalUrl] = useState<string>()
   const [shapes, setShapes] = useState<TaskClassExampleShape[]>([])
   const [caption, setCaption] = useState('')
@@ -43,6 +46,8 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
   useEffect(() => {
     if (!open) return
     setFile(undefined)
+    setDataset(undefined)
+    setDatasetPickerOpen(false)
     setShapes(existing?.shapes ?? [])
     setCaption(existing?.caption ?? '')
     setDraftPoints([])
@@ -62,8 +67,8 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
     return () => URL.revokeObjectURL(url)
   }, [file])
 
-  const imageUrl = localUrl ?? (existing ? api.getTaskClassExampleImageUrl(existing.id) : undefined)
-  const hasImage = Boolean(file || existing)
+  const imageUrl = localUrl ?? (dataset ? api.getDatasetReleaseImageUrl(dataset.releaseId, dataset.imagePath) : existing ? api.getTaskClassExampleImageUrl(existing.id) : undefined)
+  const hasImage = Boolean(file || dataset || existing)
 
   const closeDraft = () => {
     const cleaned = cleanPolygonPoints(draftPoints)
@@ -157,6 +162,7 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
       return
     }
     setFile(next)
+    setDataset(undefined)
     setShapes([])
     setDraftPoints([])
     setDragStart(undefined)
@@ -188,6 +194,10 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
       setError(issue)
       return
     }
+    if (dataset && !caption.trim()) {
+      setError('请填写示例图说明')
+      return
+    }
     const form = new FormData()
     if (file) form.append('file', file)
     form.append('caption', caption.trim())
@@ -196,7 +206,11 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
     setError('')
     try {
       let saved: TaskClassExample
-      if (existing) {
+      if (dataset && existing) {
+        saved = await api.updateTaskClassExampleFromDataset(taskId, existing.id, { release_id: dataset.releaseId, image_path: dataset.imagePath, shapes_json: shapes, caption: caption.trim() })
+      } else if (dataset) {
+        saved = await api.createTaskClassExampleFromDataset(taskId, { release_id: dataset.releaseId, image_path: dataset.imagePath, class_key: classKey, shapes_json: shapes, caption: caption.trim() })
+      } else if (existing) {
         saved = await api.updateTaskClassExample(taskId, existing.id, form)
       } else {
         form.append('class_key', classKey)
@@ -237,6 +251,7 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
         <Button icon={<ImagePlus size={15} />} onClick={() => fileInputRef.current?.click()} disabled={saving}>
           {file ? '更换图片' : existing ? '替换图片' : '选择图片'}
         </Button>
+        <Button disabled={saving} onClick={() => setDatasetPickerOpen(true)}>从数据集选择</Button>
         <input
           ref={fileInputRef}
           type="file"
@@ -257,6 +272,7 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
         >闭合当前多边形（{draftPoints.length / 2} 点）</Button>}
         <span className="class-example-editor-count">已画 {shapes.length} 个轮廓</span>
       </Space>
+      {dataset && <Alert type="info" showIcon message="保存时会复制为任务示例图，不引用、不修改原数据集文件。请重新绘制轮廓并填写说明。" />}
 
       <div className="class-example-editor-canvas">
         {imageUrl
@@ -314,7 +330,7 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
       </div>
 
       <label className="class-example-editor-caption">
-        <span>说明（可选，最多 {MAX_CAPTION_LENGTH} 字）</span>
+        <span>说明（{dataset ? '必填' : '可选'}，最多 {MAX_CAPTION_LENGTH} 字）</span>
         <Input.TextArea
           value={caption}
           maxLength={MAX_CAPTION_LENGTH}
@@ -328,5 +344,8 @@ export function ClassExampleEditor(props: ClassExampleEditorProps) {
       {!shapes.length && <div className="class-example-editor-hint">{hasImage ? '请先在示例图上画出要标注的物体' : '选择图片后，在图上画出要标注的物体'}</div>}
       {(error || (validation && hasImage)) && <Alert type="error" showIcon message={error || validation} />}
     </div>
+    <ClassExampleDatasetPicker open={datasetPickerOpen} taskId={taskId} onCancel={() => setDatasetPickerOpen(false)} onSelect={(selection) => {
+      setFile(undefined); setDataset(selection); setShapes([]); setDraftPoints([]); setDragStart(undefined); setDragCurrent(undefined); setError(''); setDatasetPickerOpen(false)
+    }} />
   </Modal>
 }

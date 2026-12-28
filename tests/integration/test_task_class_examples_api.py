@@ -13,7 +13,7 @@ from yolo_factory.api.app import create_app
 from yolo_factory.auth.service import AuthService
 from yolo_factory.migrations.task_class_examples import migrate_task_class_examples
 from yolo_factory.registry.database import create_registry, session_scope
-from yolo_factory.registry.models import AnnotationImageRecord, FrameAsset, Task, TaskClassExample
+from yolo_factory.registry.models import AnnotationExport, AnnotationImageRecord, DatasetRelease, FrameAsset, Task, TaskClassExample
 
 ADMIN = {"username": "admin", "password": "admin123"}
 MEMBER = {"username": "annotator", "password": "annotator-pass-2026"}
@@ -53,6 +53,65 @@ def _create(client: TestClient, task_id: str, class_key: str, *, shapes: object 
 
 def _client(tmp_path: Path, storage: Path) -> TestClient:
     return TestClient(create_app(storage_root=storage, task_config_dir=tmp_path / "task-configs", training_engine="simulation"))
+
+
+def _release(storage: Path, task_id: str = 'inspection', status: str = 'published') -> Path:
+    registry = create_registry(storage / 'registry' / 'factory.db')
+    with session_scope(registry) as session:
+        session.add(AnnotationExport(id='export-test', task_id=task_id, provider_project='p', provider_version='1', zip_path='x', sha256='x'))
+        session.flush()
+        session.add(DatasetRelease(id='release-test', task_id=task_id, annotation_export_id='export-test', version='v1', release_path='releases/test', status=status))
+    directory = storage / 'releases' / 'test' / 'train' / 'images'
+    directory.mkdir(parents=True)
+    (directory / 'first.png').write_bytes(_png('red'))
+    (directory / 'second.png').write_bytes(_png('blue'))
+    return directory
+
+
+def _dataset_payload(**overrides):
+    return {'release_id': 'release-test', 'image_path': 'train/images/first.png', 'class_key': 'scratch',
+            'shapes_json': [{'shape_type': 'box', 'points': [0.1, 0.2, 0.6, 0.7]}], 'caption': '划痕示例', **overrides}
+
+
+def test_dataset_example_copy_replace_and_original_unchanged(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    directory = _release(storage)
+    original = (directory / 'first.png').read_bytes()
+    with _client(tmp_path, storage) as client:
+        response = client.post('/api/tasks/inspection/class-examples/from-dataset', json=_dataset_payload())
+        assert response.status_code == 201, response.text
+        example = response.json()
+        assert client.get(example['image_url']).content == original
+        assert (directory / 'first.png').read_bytes() == original
+        registry = create_registry(storage / 'registry' / 'factory.db')
+        with session_scope(registry) as session:
+            row = session.get(TaskClassExample, example['id'])
+            old_image, old_thumb = storage / row.storage_key, storage / row.thumb_key
+        replaced = client.patch(f"/api/tasks/inspection/class-examples/{example['id']}/from-dataset", json=_dataset_payload(image_path='train/images/second.png'))
+        assert replaced.status_code == 200, replaced.text
+        assert client.get(example['image_url']).content == (directory / 'second.png').read_bytes()
+        assert not old_image.exists() and not old_thumb.exists()
+        assert client.get(example['thumbnail_url']).status_code == 200
+        (directory / 'second.png').unlink()
+        assert client.get(example['image_url']).status_code == 200
+
+
+def test_dataset_example_validation_and_quota(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    directory = _release(storage)
+    (directory / 'broken.png').write_bytes(b'not an image')
+    (directory / 'oversize.png').write_bytes(b'x' * (5 * 1024 * 1024 + 1))
+    (directory / 'wrong.txt').write_bytes(_png())
+    with _client(tmp_path, storage) as client:
+        url = '/api/tasks/inspection/class-examples/from-dataset'
+        for path in ['../outside.png', str((directory / 'first.png').resolve()), 'train/images/missing.png', 'train/images/broken.png', 'train/images/oversize.png', 'train/images/wrong.txt']:
+            assert client.post(url, json=_dataset_payload(image_path=path)).status_code == 422
+        assert client.post(url, json=_dataset_payload(shapes_json=[])).status_code == 422
+        assert client.post(url, json=_dataset_payload(caption='')).status_code == 422
+        assert client.post('/api/tasks/shapes/class-examples/from-dataset', json=_dataset_payload(class_key='hole')).status_code == 422
+        for _ in range(3):
+            assert client.post(url, json=_dataset_payload()).status_code == 201
+        assert client.post(url, json=_dataset_payload()).status_code == 422
 
 
 def test_migration_is_reentrant(tmp_path: Path) -> None:
@@ -210,6 +269,8 @@ def test_class_example_permissions_with_auth_enabled(tmp_path: Path, monkeypatch
     assert member.post("/api/auth/login", json=MEMBER).status_code == 200
     assert member.get("/api/tasks/inspection/class-examples").status_code == 200
     assert _create(member, "inspection", "scratch").status_code == 403
+    assert member.post('/api/tasks/inspection/class-examples/from-dataset', json=_dataset_payload()).status_code == 403
+    assert member.patch('/api/tasks/inspection/class-examples/any/from-dataset', json=_dataset_payload()).status_code == 403
 
     admin = TestClient(app)
     assert admin.post("/api/auth/login", json=ADMIN).status_code == 200

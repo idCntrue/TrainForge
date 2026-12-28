@@ -61,6 +61,8 @@ from yolo_factory.api.schemas import (
     RecyclePurgeRequest,
     RejectedPurgeRequest,
     TaskClassExampleResponse,
+    TaskClassExampleFromDatasetRequest,
+    TaskClassExampleReplaceFromDatasetRequest,
     SamPreviewRequest,
     DuplicateGroupSummary,
     SelectionUpdateRequest,
@@ -1627,6 +1629,36 @@ def create_app(
             raise HTTPException(status_code=404, detail="task not found") from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _class_example_response(example)
+
+    @app.post('/api/tasks/{task_id}/class-examples/from-dataset', response_model=TaskClassExampleResponse, status_code=201, dependencies=[Depends(require_operator)])
+    def create_class_example_from_dataset(task_id: str, req: TaskClassExampleFromDatasetRequest) -> TaskClassExampleResponse:
+        try:
+            if not (req.caption or '').strip():
+                raise ValueError('请填写示例图说明')
+            extension, content = class_examples.dataset_image(task_id, req.release_id, req.image_path)
+            shapes = json.dumps(req.shapes_json, ensure_ascii=False) if isinstance(req.shapes_json, list) else req.shapes_json
+            example = class_examples.create(task_id, class_key=req.class_key, caption=req.caption,
+                shapes_json=shapes, extension=extension, content=content)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='任务或数据集版本不存在') from exc
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=422, detail=detail if any('\u4e00' <= ch <= '\u9fff' for ch in detail) else f'示例图校验失败：{detail}') from exc
+        return _class_example_response(example)
+
+    @app.patch('/api/tasks/{task_id}/class-examples/{example_id}/from-dataset', response_model=TaskClassExampleResponse, dependencies=[Depends(require_operator)])
+    def update_class_example_from_dataset(task_id: str, example_id: str, req: TaskClassExampleReplaceFromDatasetRequest) -> TaskClassExampleResponse:
+        try:
+            extension, content = class_examples.dataset_image(task_id, req.release_id, req.image_path)
+            shapes = json.dumps(req.shapes_json, ensure_ascii=False) if isinstance(req.shapes_json, list) else req.shapes_json
+            example = class_examples.replace_from_dataset(task_id, example_id, extension=extension, content=content,
+                shapes_json=shapes, caption=req.caption, sort_order=req.sort_order)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='任务、示例图或数据集版本不存在') from exc
+        except ValueError as exc:
+            detail = str(exc)
+            raise HTTPException(status_code=422, detail=detail if any('\u4e00' <= ch <= '\u9fff' for ch in detail) else f'示例图校验失败：{detail}') from exc
         return _class_example_response(example)
 
     @app.patch(

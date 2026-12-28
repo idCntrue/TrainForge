@@ -1767,6 +1767,8 @@ export const api = {
   deleteTask: (id: string, deleteArtifacts = true, cascade = false) => deleteResource(`/tasks/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
   listTaskClassExamples: (taskId: string) => getJson<TaskClassExample[]>(`/tasks/${encodeURIComponent(taskId)}/class-examples`),
   createTaskClassExample: (taskId: string, form: FormData) => sendForm<TaskClassExample>('POST', `/tasks/${encodeURIComponent(taskId)}/class-examples`, form),
+  createTaskClassExampleFromDataset: (taskId: string, input: { release_id: string; image_path: string; class_key: string; shapes_json: TaskClassExampleShape[]; caption: string }) => postJson<TaskClassExample>(`/tasks/${encodeURIComponent(taskId)}/class-examples/from-dataset`, input),
+  updateTaskClassExampleFromDataset: (taskId: string, exampleId: string, input: { release_id: string; image_path: string; shapes_json: TaskClassExampleShape[]; caption: string; sort_order?: number }) => mutateJson<TaskClassExample>('PATCH', `/tasks/${encodeURIComponent(taskId)}/class-examples/${encodeURIComponent(exampleId)}/from-dataset`, input),
   updateTaskClassExample: (taskId: string, exampleId: string, form: FormData) => sendForm<TaskClassExample>('PATCH', `/tasks/${encodeURIComponent(taskId)}/class-examples/${encodeURIComponent(exampleId)}`, form),
   deleteTaskClassExample: (taskId: string, exampleId: string) => deleteResource(`/tasks/${encodeURIComponent(taskId)}/class-examples/${encodeURIComponent(exampleId)}`),
   getTaskClassExampleImageUrl: (exampleId: string) => `${API_BASE_URL}/task-class-examples/${encodeURIComponent(exampleId)}/image`,

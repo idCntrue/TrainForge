@@ -5,13 +5,15 @@ import json
 import math
 from pathlib import Path
 import uuid
+import warnings
+from pathlib import PureWindowsPath, PurePosixPath
 
 from PIL import Image, ImageOps
 from sqlalchemy import delete, func, select
 
 from yolo_factory.common.task_metadata import decode_task_classes
 from yolo_factory.registry.database import Registry, session_scope
-from yolo_factory.registry.models import Task, TaskClassExample
+from yolo_factory.registry.models import DatasetRelease, Task, TaskClassExample
 
 MAX_EXAMPLES_PER_CLASS = 3
 MAX_CAPTION_LENGTH = 200
@@ -103,6 +105,94 @@ class TaskClassExamplesService:
         if task is None:
             raise KeyError(task_id)
         return task
+
+    def dataset_image(self, task_id: str, release_id: str, image_path: str) -> tuple[str, bytes]:
+        """Read a published release image without allowing paths to escape the release."""
+        with session_scope(self.registry) as session:
+            self._task(session, task_id)
+            release = session.get(DatasetRelease, release_id)
+            if release is None:
+                raise KeyError(release_id)
+            if release.task_id != task_id:
+                raise ValueError('数据集版本不属于当前任务')
+            if release.status != 'published':
+                raise ValueError('只能使用已发布的数据集版本')
+            release_root = (self.root / release.release_path).resolve()
+        try:
+            release_root.relative_to(self.root)
+        except ValueError as exc:
+            raise ValueError('数据集路径不在存储目录内') from exc
+        posix, windows = PurePosixPath(image_path), PureWindowsPath(image_path)
+        if not image_path or posix.is_absolute() or windows.is_absolute() or windows.drive or '..' in posix.parts or '..' in windows.parts:
+            raise ValueError('图片路径无效')
+        path = (release_root / image_path).resolve()
+        try:
+            path.relative_to(release_root)
+        except ValueError as exc:
+            raise ValueError('图片路径超出数据集目录') from exc
+        extension = path.suffix.lower()
+        if extension not in ALLOWED_EXTENSIONS:
+            raise ValueError('仅支持 JPG、PNG、WebP 图片')
+        try:
+            with path.open('rb') as stream:
+                content = stream.read(MAX_IMAGE_BYTES + 1)
+        except OSError as exc:
+            raise ValueError('数据集图片不存在或无法读取') from exc
+        if not content or len(content) > MAX_IMAGE_BYTES:
+            raise ValueError('图片为空或超过 5 MB')
+        expected = {'.jpg': 'JPEG', '.jpeg': 'JPEG', '.png': 'PNG', '.webp': 'WEBP'}[extension]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(content)) as image:
+                    if image.format != expected or image.width * image.height > 20_000_000:
+                        raise ValueError('图片格式不匹配或像素超过安全上限')
+                    image.verify()
+                with Image.open(io.BytesIO(content)) as image:
+                    image.load()
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError('数据集图片损坏或无法解码') from exc
+        return extension, content
+
+    def replace_from_dataset(self, task_id: str, example_id: str, *, extension: str, content: bytes,
+                             shapes_json: str | None, caption: str | None, sort_order: int | None) -> TaskClassExample:
+        new_storage = new_thumb = None
+        try:
+            with session_scope(self.registry) as session:
+                task = self._task(session, task_id)
+                example = session.get(TaskClassExample, example_id)
+                if example is None or example.task_id != task_id:
+                    raise KeyError(example_id)
+                if not (caption if caption is not None else example.caption or '').strip():
+                    raise ValueError('请填写示例图说明')
+                if shapes_json is None:
+                    raise ValueError('更换图片后请重新绘制轮廓')
+                shapes = validate_shapes(shapes_json, task.task_type)
+                if sort_order is not None and sort_order < 0:
+                    raise ValueError('排序不能小于零')
+                old_storage, old_thumb = example.storage_key, example.thumb_key
+                file_id = f'{example_id}-{uuid.uuid4().hex}'
+                try:
+                    new_storage, new_thumb = self._write_files(file_id, task_id, extension, content)
+                except Exception:
+                    self._remove_files(f'{EXAMPLE_DIR}/{task_id}/{file_id}{extension}', f'{THUMBNAIL_DIR}/{file_id}.jpg')
+                    raise
+                example.storage_key, example.thumb_key = new_storage, new_thumb
+                example.shapes_json = json.dumps(shapes, ensure_ascii=False)
+                if caption is not None:
+                    example.caption = _normalize_caption(caption)
+                if sort_order is not None:
+                    example.sort_order = sort_order
+                session.flush()
+                session.refresh(example)
+        except Exception:
+            if new_storage:
+                self._remove_files(new_storage, new_thumb)
+            raise
+        self._remove_files(old_storage, old_thumb)
+        return example
 
     def _write_files(self, example_id: str, task_id: str, extension: str, content: bytes) -> tuple[str, str]:
         image = _decode_image(content)

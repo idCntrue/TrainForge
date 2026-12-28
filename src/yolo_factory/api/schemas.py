@@ -356,6 +356,22 @@ class RejectedPurgeRequest(BaseModel):
     request_id: str | None = Field(default=None, min_length=8, max_length=128)
 
 
+class TaskClassExampleFromDatasetRequest(BaseModel):
+    release_id: str
+    image_path: str
+    class_key: str
+    shapes_json: str | list
+    caption: str | None = None
+
+
+class TaskClassExampleReplaceFromDatasetRequest(BaseModel):
+    release_id: str
+    image_path: str
+    shapes_json: str | list | None = None
+    caption: str | None = None
+    sort_order: int | None = None
+
+
 class TaskClassExampleResponse(BaseModel):
     id: str
     task_id: str
