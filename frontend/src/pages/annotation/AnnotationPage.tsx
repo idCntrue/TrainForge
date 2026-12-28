@@ -6,6 +6,7 @@ import { api, type AiConnection, type AiFrameReviewApiResponse, type AnnotationI
 import AnnotationCanvas from './AnnotationCanvas'
 import AnnotationImageEnhancementControl from './AnnotationImageEnhancementControl'
 import { AnnotationInspector } from './AnnotationInspector'
+import { AnnotationOnboardingTour, shouldShowAnnotationTour } from './AnnotationOnboardingTour'
 import { ClassExampleFromAnnotationModal } from './ClassExampleFromAnnotationModal'
 import { AnnotationQualityPanel } from './AnnotationQualityPanel'
 import { ClassExamplePin, ClassExamplesDrawer, ClassExampleTrigger, ClassExamplesEntryButton, type ClassExampleGuideContext } from './ClassExampleGuide'
@@ -45,6 +46,7 @@ type StatusFilter = AnnotationStatus | undefined
 
 export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: { tasks: TaskSummary[]; onNavigate: WorkflowNavigate; refreshDashboard: () => void }) {
   const isMobile = useMobileViewport()
+  const [tourOpen, setTourOpen] = useState(shouldShowAnnotationTour)
   const [classExamples, setClassExamples] = useState<TaskClassExample[]>([])
   const [examplesOpen, setExamplesOpen] = useState(false)
   const [setExampleOpen, setSetExampleOpen] = useState(false)
@@ -803,6 +805,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
   }, [current?.frame_id, interaction.tool])
 
   return <div className="annotation-page">
+    {tourOpen && <AnnotationOnboardingTour taskType={current?.task_type} onClose={() => setTourOpen(false)} />}
     <header className="annotation-header">
       <div className="annotation-header-top">
         <div className="annotation-heading">
@@ -818,7 +821,8 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
             <span><b>{reviewedCountForTask}</b> / {allCount} 张已审核</span>
             <Progress percent={reviewPercent} showInfo={false} size="small" strokeColor="#17816b" />
           </div>
-          <ClassExamplesEntryButton context={exampleContext} onClick={() => setExamplesOpen(true)} />
+          <Button onClick={() => setTourOpen(true)}>新手引导</Button>
+          <span data-tour="examples"><ClassExamplesEntryButton context={exampleContext} onClick={() => setExamplesOpen(true)} /></span>
           <Button icon={<RotateCcw size={15} />} onClick={() => void sync()} loading={busy}>同步新图片</Button>
           <Tooltip title="检查重复框、越界框、极小或超大目标、低置信草稿。只读，不会修改标注。">
             <Button icon={<ShieldCheck size={15} />} disabled={busy || !resolveAnnotationTaskId(taskId, current?.task_id)} onClick={openQuality}>
@@ -863,7 +867,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
     {autoSyncPending && !autoSyncError && <Alert type="info" showIcon message="正在同步已保留图片，同步完成后将显示待标注队列。" />}
 
     <div className="annotation-workspace">
-      <aside className="annotation-queue">
+      <aside className="annotation-queue" data-tour="queue">
         <div className="annotation-pane-heading">
           <div><strong>标注队列</strong><span>{total} 张</span></div>
           <div className="annotation-queue-stepper">
@@ -912,7 +916,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
               <span>{imageContextMeta(current)}</span>
             </> : <span>未选择图片</span>}
           </div>
-          <div className="annotation-stage-tools">
+          <div className="annotation-stage-tools" data-tour="tools">
             <div className="annotation-tool-group" role="toolbar" aria-label="标注工具">
               <Tooltip title="选择 / 移动对象 (V)"><Button disabled={!current || busy} type={interaction.tool === 'select' ? 'primary' : 'default'} icon={<MousePointer2 size={15} />} onClick={() => changeTool('select')}><span className="annotation-tool-label">选择</span></Button></Tooltip>
               <Tooltip title="画矩形 (B)"><Button disabled={!current || busy || current.status === 'reviewed' || current.task_type === 'segment'} type={interaction.tool === 'box' ? 'primary' : 'default'} icon={<Box size={15} />} onClick={() => changeTool('box')}><span className="annotation-tool-label">矩形</span></Button></Tooltip>
@@ -968,7 +972,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
         </div>}
       </main>
 
-      <aside className="annotation-properties">
+      <aside className="annotation-properties" data-tour="inspector">
         {current ? <AnnotationInspector
           image={current}
           displayNames={displayNames}

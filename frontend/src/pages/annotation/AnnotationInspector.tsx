@@ -110,7 +110,7 @@ export function AnnotationInspector(props: AnnotationInspectorProps) {
       </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={readonly ? '这张图没有标注对象（作为负样本审核）' : '还没有对象。用画布上方的工具画一个。'} />}
     </div>
 
-    <div className="annotation-inspector-footer">
+    <div className="annotation-inspector-footer" data-tour="review">
       <Tooltip title={exampleReason}><span style={{ display: 'block' }}><Button block disabled={busy || !!exampleReason || !props.onSetExample} onClick={props.onSetExample}>设为示例图</Button></span></Tooltip>
       {readonly ? <>
         <Button block type="primary" icon={<ChevronRight size={15} />} disabled={busy} onClick={props.onNext}>下一张</Button>
