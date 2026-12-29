@@ -360,10 +360,11 @@ class TaskClassExamplesService:
         key = class_key.strip()
         normalized_caption = _normalize_caption(caption)
         with session_scope(self.registry) as session:
+            # Serialize with task-type changes before reading its contract.
+            session.connection().exec_driver_sql('BEGIN IMMEDIATE')
             if expected_annotation is not None:
                 # Lock writers until the example row is committed so a review
                 # cannot be revoked between validation and copying its shapes.
-                session.connection().exec_driver_sql('BEGIN IMMEDIATE')
                 frame_id, revision = expected_annotation
                 image = session.get(AnnotationImageRecord, frame_id)
                 if image is None or image.task_id != task_id or image.status != 'reviewed' or image.revision != revision:

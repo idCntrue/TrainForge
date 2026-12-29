@@ -211,6 +211,10 @@ def import_roboflow_export(
         raise
 
     with session_scope(registry) as session:
+        session.connection().exec_driver_sql('BEGIN IMMEDIATE')
+        current_task = session.get(Task, task.task_id)
+        if current_task is None or current_task.task_type != task.task_type:
+            raise ValueError('任务类型已变化，请重新导入标注')
         session.add(
             AnnotationExport(
                 id=import_id,

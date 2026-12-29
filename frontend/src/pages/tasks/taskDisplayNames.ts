@@ -48,10 +48,11 @@ export function validateAppendClasses(rows: AppendedClass[], existing: string[])
   return null
 }
 
-export function buildTaskUpdatePayload(rows: TaskDisplayNameRow[], displayName: string, additions: AppendedClass[]) {
+export function buildTaskUpdatePayload(rows: TaskDisplayNameRow[], displayName: string, additions: AppendedClass[], currentType?: 'detect' | 'segment', selectedType?: 'detect' | 'segment') {
   return {
     class_display_names: buildDisplayNamePayload(rows),
     display_name: displayName.trim(),
+    ...(selectedType && selectedType !== currentType ? { task_type: selectedType } : {}),
     append_classes: additions.map(({ name, display_name }) => ({
       name: name.trim(),
       ...((display_name ?? '').trim() ? { display_name: display_name!.trim() } : {}),

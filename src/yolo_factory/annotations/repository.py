@@ -165,6 +165,7 @@ class AnnotationRepository:
 
     def create_shape(self, frame_id: str, *, revision: int, class_id: int, class_name: str, shape_type: str, coordinates: list[float], source: str, status: str = "confirmed", confidence: float | None = None, model_source: str | None = None, prelabel_job_id: str | None = None) -> tuple[AnnotationShape, AnnotationImage]:
         with session_scope(self._registry) as session:
+            session.connection().exec_driver_sql('BEGIN IMMEDIATE')
             image = self._mutable_image(session, frame_id, revision)
             task = session.get(Task, image.task_id)
             classes, _ = decode_task_classes(task.classes_json)
@@ -186,6 +187,7 @@ class AnnotationRepository:
     def create_draft_shapes(self, frame_id: str, shapes: list[dict], *, model_source: str, prelabel_job_id: str | None = None, revision: int | None = None, skip_if_confirmed: bool = True) -> int:
         """Insert model-proposed shapes as drafts without clobbering human work."""
         with session_scope(self._registry) as session:
+            session.connection().exec_driver_sql('BEGIN IMMEDIATE')
             image = session.get(AnnotationImageRecord, frame_id)
             if image is None or image.status == "reviewed":
                 return 0

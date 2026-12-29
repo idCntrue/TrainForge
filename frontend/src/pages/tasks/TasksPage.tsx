@@ -135,6 +135,7 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
   const [drawerId, setDrawerId] = useState<string>()
   const [createOpen, setCreateOpen] = useState(false)
   const [editingTask, setEditingTask] = useState<TaskOverview>()
+  const [editError, setEditError] = useState('')
   const [taskExamples, setTaskExamples] = useState<TaskClassExample[]>([])
   const [examplesLoading, setExamplesLoading] = useState(false)
   const [exampleEditor, setExampleEditor] = useState<{ classKey: string; existing?: TaskClassExample } | null>(null)
@@ -143,7 +144,7 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
   const [deleteTarget, setDeleteTarget] = useState<{ task: TaskOverview; cascade: boolean }>()
   const [deleteConfirm, setDeleteConfirm] = useState('')
   const [createForm] = Form.useForm()
-  const [editForm] = Form.useForm<{ display_name?: string; rows: TaskDisplayNameRow[] }>()
+  const [editForm] = Form.useForm<{ display_name?: string; task_type: 'detect' | 'segment'; rows: TaskDisplayNameRow[] }>()
   const draftRows = Form.useWatch('class_rows', createForm) as ClassDraftRow[] | undefined
 
   const load = useCallback(async () => {
@@ -217,11 +218,13 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
 
   const openEdit = (task: TaskOverview) => {
     setEditingTask(task)
+    setEditError('')
     setAppendRows([])
     setTaskExamples([])
     setExampleEditor(null)
     editForm.setFieldsValue({
       display_name: task.display_name ?? '',
+      task_type: task.task_type,
       rows: taskDisplayNameRows(task.classes, task.class_display_names),
     })
     void reloadExamples(task.id)
@@ -267,12 +270,13 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
         return
       }
       setSubmitting(true)
-      await api.updateTask(editingTask.id, buildTaskUpdatePayload(values.rows, values.display_name ?? '', appendRows))
+      setEditError('')
+      await api.updateTask(editingTask.id, buildTaskUpdatePayload(values.rows, values.display_name ?? '', appendRows, editingTask.task_type, values.task_type))
       setEditingTask(undefined)
       await reloadAll()
       message.success('任务信息已更新，其他页面会立即使用新的名称')
     } catch (error) {
-      if (error instanceof Error) message.error(error.message)
+      if (error instanceof Error) { setEditError(error.message); message.error(error.message) }
     } finally {
       setSubmitting(false)
     }
@@ -537,8 +541,12 @@ export default function TasksPage({ onNavigate, refreshDashboard }: {
       >
         <Alert type="info" showIcon message="任务名称只影响界面显示；系统标识、Class ID、英文类别和顺序已锁定，不会影响已有标注与训练记录。" style={{ marginBottom: 16 }} />
         <Form form={editForm} layout="vertical">
+          {editError && <Alert type="error" showIcon message={editError} style={{ marginBottom: 16 }} />}
           <Form.Item name="display_name" label="任务名称" extra="给人看的名称，例如「表面缺陷检测」。留空则显示系统标识。" rules={[{ max: 200, message: '任务名称不能超过 200 个字符' }]}>
             <Input allowClear placeholder={editingTask?.id} />
+          </Form.Item>
+          <Form.Item name="task_type" label="任务类型" extra="仅在没有标注形状、类别示例图、数据集版本、训练和模型时才能切换；已有标注导出记录也不能切换。" rules={[{ required: true }]}>
+            <Select options={[{ value: 'detect', label: '检测（画矩形）' }, { value: 'segment', label: '分割（画多边形）' }]} />
           </Form.Item>
           <Form.List name="rows">{(fields) => <Space direction="vertical" style={{ width: '100%' }}>
             {fields.map((field, index) => {

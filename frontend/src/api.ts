@@ -1828,7 +1828,7 @@ export const api = {
   tasks: () => getJson<TaskSummary[]>('/tasks'),
   taskOverviews: () => getJson<TaskOverview[]>('/tasks/overview'),
   createTask: (input: CreateTaskRequest) => postJson<TaskSummary>('/tasks', input),
-  updateTask: (id: string, payload: { class_display_names: Record<string, string>; display_name: string; append_classes: { name: string; display_name?: string }[] }) => mutateJson<TaskSummary>('PATCH', `/tasks/${id}`, payload),
+  updateTask: (id: string, payload: { class_display_names: Record<string, string>; display_name: string; append_classes: { name: string; display_name?: string }[]; task_type?: 'detect' | 'segment' }) => mutateJson<TaskSummary>('PATCH', `/tasks/${id}`, payload),
   deleteTask: (id: string, deleteArtifacts = true, cascade = false) => deleteResource(`/tasks/${id}?delete_artifacts=${deleteArtifacts}&cascade=${cascade}`),
   listTaskClassExamples: (taskId: string) => getJson<TaskClassExample[]>(`/tasks/${encodeURIComponent(taskId)}/class-examples`),
   createTaskClassExample: (taskId: string, form: FormData) => sendForm<TaskClassExample>('POST', `/tasks/${encodeURIComponent(taskId)}/class-examples`, form),

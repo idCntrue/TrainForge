@@ -1,6 +1,25 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 
 import { buildDisplayNamePayload, taskDisplayNameRows, addAppendClassRow, removeAppendClassRow, validateAppendClasses, buildTaskUpdatePayload, appendClassNotice, appendDatasetNotice, appendModelNotice } from './taskDisplayNames'
+
+describe('task type edit payload', () => {
+  it('only sends task_type when it changes', () => {
+    expect(buildTaskUpdatePayload([], '', [], 'detect', 'detect')).not.toHaveProperty('task_type')
+    expect(buildTaskUpdatePayload([], '', [], 'detect', 'segment')).toMatchObject({ task_type: 'segment' })
+    expect(buildTaskUpdatePayload([], '', [], 'segment', 'detect')).toMatchObject({ task_type: 'detect' })
+  })
+  it('connects the edit type control, refresh and persistent failure message', () => {
+    const page = readFileSync('src/pages/tasks/TasksPage.tsx', 'utf8')
+    expect(page).toContain("task_type: task.task_type")
+    expect(page).toContain('检测（画矩形）')
+    expect(page).toContain('分割（画多边形）')
+    expect(page).toContain('仅在没有标注形状、类别示例图、数据集版本、训练和模型时才能切换')
+    expect(page).toContain('editingTask.task_type, values.task_type')
+    expect(page).toContain('setEditError(error.message)')
+    expect(page).toMatch(/setEditingTask\(undefined\)\r?\n\s*await reloadAll\(\)/)
+  })
+})
 
 describe('task display name editing', () => {
   it('preserves stable class IDs and order in edit rows', () => {

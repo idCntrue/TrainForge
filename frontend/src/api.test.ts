@@ -132,6 +132,16 @@ describe('task requests', () => {
 
     await expect(api.createTask({ id: 'defects', task_type: 'detect', classes: ['scratch'] })).rejects.toEqual(new Error('task id already exists'))
   })
+
+  it('submits task type changes and preserves the 409 reason', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'defects', task_type: 'segment' }) })
+      .mockResolvedValueOnce({ ok: false, status: 409, text: async () => JSON.stringify({ detail: '该任务已有标注形状，不能直接切换任务类型' }) })
+    vi.stubGlobal('fetch', fetchMock)
+    const payload = { display_name: '', class_display_names: {}, append_classes: [], task_type: 'segment' as const }
+    await expect(api.updateTask('defects', payload)).resolves.toMatchObject({ task_type: 'segment' })
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'PATCH', body: JSON.stringify(payload) })
+    await expect(api.updateTask('defects', payload)).rejects.toThrow('已有标注形状')
+  })
 })
 
 describe('API validation errors', () => {

@@ -169,6 +169,13 @@ class BusinessAuditRoute(APIRoute):
                         action, summary = 'task.classes_append', '追加任务类别'
                         if any(key in request_data and request_data[key] is not None for key in ('display_name', 'class_display_names')):
                             additional_actions.append(('task.update', '更新任务信息'))
+                    type_change = getattr(request.state, 'task_type_change', None)
+                    if type_change:
+                        type_summary = f'切换任务类型 {type_change[0]} → {type_change[1]}'
+                        if action == 'task.update':
+                            summary = type_summary
+                        else:
+                            additional_actions.append(('task.update', type_summary))
                     if action == 'annotation.shape_status':
                         status = request_data.get('status')
                         if status in {'confirmed', 'rejected'}:

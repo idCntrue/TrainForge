@@ -44,6 +44,7 @@ def export_reviewed_annotations(task_id: str, export_name: str, storage_root: Pa
         if existing is not None:
             raise ValueError(f"native annotation export already exists: {export_id}; use a new export name")
         classes, _ = decode_task_classes(task.classes_json)
+        task_type = task.task_type
     reviewed = AnnotationRepository(registry).list(task_id=task_id, status="reviewed")
     if not reviewed:
         raise ValueError("no reviewed annotations to export")
@@ -116,5 +117,9 @@ def export_reviewed_annotations(task_id: str, export_name: str, storage_root: Pa
             bundle.writestr(info, path.read_bytes())
     digest = sha256_file(archive)
     with session_scope(registry) as session:
+        session.connection().exec_driver_sql('BEGIN IMMEDIATE')
+        current_task = session.get(Task, task_id)
+        if current_task is None or current_task.task_type != task_type:
+            raise ValueError('任务类型已变化，请重新导出标注')
         session.add(AnnotationExport(id=export_id, task_id=task_id, provider_project="native", provider_version=export_name, zip_path=archive.relative_to(storage_path).as_posix(), sha256=digest))
     return NativeAnnotationExport(export_id, extracted, len(source_index), len(skipped))

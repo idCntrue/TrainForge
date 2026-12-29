@@ -19,7 +19,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from PIL import Image, ImageOps
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
 from yolo_factory.api.jobs import job_tracker as fallback_job_tracker, JobStatus, JobTracker
 from yolo_factory.api.business_audit import BusinessAuditRoute
@@ -118,7 +118,7 @@ from yolo_factory.registry.database import create_registry, session_scope
 from yolo_factory.operations.lifecycle import ApplicationLifecycle, PeriodicAction, lifespan_for
 from yolo_factory.operations.health import OperationalHealthCollector
 from yolo_factory.operations.database_backup import DatabaseBackup, DatabaseBackupService
-from yolo_factory.registry.models import AnnotationExport, AnnotationImageRecord, AnnotationShapeRecord, DatasetRelease, EvaluationRunRecord, InferenceRunRecord, ModelVersionRecord, Task, TaskClassExample, TrainingRunRecord, VideoCollection, VideoAsset, FrameBatch, FrameAsset
+from yolo_factory.registry.models import AnnotationExport, AnnotationImageRecord, AnnotationShapeRecord, BackgroundJobRecord, DatasetRelease, EvaluationRunRecord, InferenceRunRecord, ModelVersionRecord, PrelabelRunRecord, Task, TaskClassExample, TrainingRunRecord, VideoCollection, VideoAsset, FrameBatch, FrameAsset
 from yolo_factory.training.executor import ActiveTrainingRunError, LocalTrainingExecutor
 from yolo_factory.training.models import TrainingRun, TrainingRunSpec
 from yolo_factory.training.repository import ActiveTrainingRunDeletion, InvalidTrainingTransition, ReferencedTrainingRunDeletion, TrainingRunRepository
@@ -1541,57 +1541,108 @@ def create_app(
             return TaskSummary(id=task.id, display_name=task.display_name, task_type=task.task_type, annotation_format=task.annotation_format, classes=req.classes, class_display_names=req.class_display_names, created_at=task.created_at)
 
     @app.patch("/api/tasks/{task_id}", response_model=TaskSummary)
-    def update_task(task_id: str, req: TaskUpdateRequest) -> TaskSummary:
+    def update_task(task_id: str, req: TaskUpdateRequest, request: Request) -> TaskSummary:
         config_path = task_configs / f"{task_id}.yaml"
-        with session_scope(registry) as session:
-            task = session.get(Task, task_id)
-            if task is None:
-                raise HTTPException(status_code=404, detail="task not found")
-            classes, current_display_names = decode_task_classes(task.classes_json)
-            additions = []
-            seen = {name.casefold() for name in classes}
-            for item in req.append_classes:
-                name = item.name.strip()
-                if not name or name.casefold() in seen:
-                    raise HTTPException(status_code=422, detail="class names must be non-blank and unique")
-                seen.add(name.casefold())
-                additions.append((name, (item.display_name or "").strip()))
-            display_names = req.class_display_names
-            if display_names is not None:
+        old_config = None
+        config_written = False
+        type_change = None
+        try:
+            with session_scope(registry) as session:
+                # Serialize the safety check with shape/release creation on SQLite.
+                session.execute(text("BEGIN IMMEDIATE"))
+                old_config = config_path.read_bytes() if config_path.is_file() else None
+                task = session.get(Task, task_id)
+                if task is None:
+                    raise HTTPException(status_code=404, detail="task not found")
+                if req.task_type == task.task_type and req.display_name is None and req.class_display_names is None and not req.append_classes:
+                    classes, display_names = decode_task_classes(task.classes_json)
+                    return TaskSummary(id=task.id, display_name=task.display_name, task_type=task.task_type,
+                        annotation_format=task.annotation_format, classes=classes, class_display_names=display_names, created_at=task.created_at)
+                if req.task_type is not None and req.task_type != task.task_type:
+                    shape = session.scalar(select(AnnotationShapeRecord.id).join(AnnotationImageRecord, AnnotationShapeRecord.frame_id == AnnotationImageRecord.frame_id).where(AnnotationImageRecord.task_id == task_id).limit(1))
+                    if shape:
+                        raise HTTPException(status_code=409, detail="该任务已有标注形状，不能直接切换任务类型")
+                    if session.scalar(select(TaskClassExample.id).where(TaskClassExample.task_id == task_id).limit(1)):
+                        raise HTTPException(status_code=409, detail="该任务已有类别示例图，请先删除示例图再切换任务类型")
+                    if session.scalar(select(DatasetRelease.id).where(DatasetRelease.task_id == task_id).limit(1)):
+                        raise HTTPException(status_code=409, detail="该任务已有数据集版本，不能直接切换任务类型")
+                    if session.scalar(select(AnnotationExport.id).where(AnnotationExport.task_id == task_id).limit(1)):
+                        raise HTTPException(status_code=409, detail="该任务已有标注导出记录，不能直接切换任务类型")
+                    if session.scalar(select(TrainingRunRecord.id).join(DatasetRelease, TrainingRunRecord.dataset_release_id == DatasetRelease.id).where(DatasetRelease.task_id == task_id).limit(1)):
+                        raise HTTPException(status_code=409, detail="该任务已有训练记录，不能直接切换任务类型")
+                    if session.scalar(select(ModelVersionRecord.id).join(DatasetRelease, ModelVersionRecord.dataset_release_id == DatasetRelease.id).where(DatasetRelease.task_id == task_id).limit(1)):
+                        raise HTTPException(status_code=409, detail="该任务已有模型版本，不能直接切换任务类型")
+                    # Background jobs do not reliably record their task id. Be
+                    # conservative until every writer has finished.
+                    active_job = session.scalar(select(BackgroundJobRecord.id).where(BackgroundJobRecord.status.in_(("pending", "queued", "running"))).limit(1))
+                    active_prelabel = session.scalar(select(PrelabelRunRecord.id).where(PrelabelRunRecord.task_id == task_id, PrelabelRunRecord.status.in_(("pending", "queued", "running"))).limit(1))
+                    if active_job or active_prelabel:
+                        raise HTTPException(status_code=409, detail="有后台任务正在运行或排队，请等待标注、抽帧等任务完成后再切换")
+                    type_change = (task.task_type, req.task_type)
+                    task.task_type = req.task_type
+                    task.annotation_format = "yolo-detect" if req.task_type == "detect" else "yolo-seg"
+                classes, current_display_names = decode_task_classes(task.classes_json)
+                if old_config is not None:
+                    try:
+                        existing_config = yaml.safe_load(old_config.decode("utf-8")) or {}
+                    except (UnicodeError, yaml.YAMLError) as exc:
+                        raise HTTPException(status_code=409, detail="任务配置文件无法读取，请先修复配置") from exc
+                    if not isinstance(existing_config, dict):
+                        raise HTTPException(status_code=409, detail="任务配置文件格式不正确")
+                    configured_names = existing_config.get("class_display_names") or {}
+                    if isinstance(configured_names, dict):
+                        for name in classes:
+                            if name not in current_display_names and isinstance(configured_names.get(name), str):
+                                current_display_names[name] = configured_names[name]
+                else:
+                    existing_config = {}
+                additions = []
+                seen = {name.casefold() for name in classes}
+                for item in req.append_classes:
+                    name = item.name.strip()
+                    if not name or name.casefold() in seen:
+                        raise HTTPException(status_code=422, detail="class names must be non-blank and unique")
+                    seen.add(name.casefold())
+                    additions.append((name, (item.display_name or "").strip()))
+                display_names = dict(req.class_display_names) if req.class_display_names is not None else current_display_names
                 unknown = set(display_names) - set(classes)
                 if unknown:
                     raise HTTPException(status_code=422, detail="class display names must target declared classes")
-            else:
-                display_names = current_display_names
-            for name, display_name in additions:
-                classes.append(name)
-                if display_name:
-                    display_names[name] = display_name
-            task.classes_json = encode_task_classes(classes, display_names)
-            if req.display_name is not None:
-                task.display_name = req.display_name or None
-            task_configs.mkdir(parents=True, exist_ok=True)
-            temporary_path = config_path.with_suffix(".yaml.tmp")
-            temporary_path.write_text(yaml.safe_dump({
-                "task_id": task.id,
-                "display_name": task.display_name,
-                "task_type": task.task_type,
-                "classes": classes,
-                "class_display_names": display_names,
-                "annotation_format": task.annotation_format,
-            }, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            temporary_path.replace(config_path)
-            session.flush()
-            session.refresh(task)
-            return TaskSummary(
-                id=task.id,
-                display_name=task.display_name,
-                task_type=task.task_type,
-                annotation_format=task.annotation_format,
-                classes=classes,
-                class_display_names=display_names,
-                created_at=task.created_at,
-            )
+                for name, display_name in additions:
+                    classes.append(name)
+                    if display_name:
+                        display_names[name] = display_name
+                task.classes_json = encode_task_classes(classes, display_names)
+                if req.display_name is not None:
+                    task.display_name = req.display_name or None
+                existing_config.update({"task_id": task.id, "display_name": task.display_name, "task_type": task.task_type,
+                    "classes": classes, "class_display_names": display_names, "annotation_format": task.annotation_format})
+                task_configs.mkdir(parents=True, exist_ok=True)
+                temporary_path = config_path.with_name(f".{config_path.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    temporary_path.write_text(yaml.safe_dump(existing_config, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                    temporary_path.replace(config_path)
+                    config_written = True
+                finally:
+                    temporary_path.unlink(missing_ok=True)
+                session.flush()
+                result = TaskSummary(id=task.id, display_name=task.display_name, task_type=task.task_type,
+                    annotation_format=task.annotation_format, classes=classes, class_display_names=display_names, created_at=task.created_at)
+        except Exception:
+            if config_written:
+                if old_config is None:
+                    config_path.unlink(missing_ok=True)
+                else:
+                    temporary_path = config_path.with_name(f".{config_path.name}.{uuid.uuid4().hex}.restore")
+                    try:
+                        temporary_path.write_bytes(old_config)
+                        temporary_path.replace(config_path)
+                    finally:
+                        temporary_path.unlink(missing_ok=True)
+            raise
+        if type_change:
+            request.state.task_type_change = type_change
+        return result
 
     @app.get("/api/tasks/{task_id}/class-examples", response_model=list[TaskClassExampleResponse])
     def list_class_examples(task_id: str) -> list[TaskClassExampleResponse]:
