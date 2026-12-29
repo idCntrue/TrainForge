@@ -1596,6 +1596,14 @@ def create_app(
                                 current_display_names[name] = configured_names[name]
                 else:
                     existing_config = {}
+                    # Older installations may use a differently named YAML;
+                    # honor the same lookup used by task listing before creating
+                    # the preferred <task_id>.yaml override.
+                    fallback_config = resolve_task_config(task_id)
+                    if fallback_config is not None:
+                        for name in classes:
+                            if name not in current_display_names and name in fallback_config.class_display_names:
+                                current_display_names[name] = fallback_config.class_display_names[name]
                 additions = []
                 seen = {name.casefold() for name in classes}
                 for item in req.append_classes:

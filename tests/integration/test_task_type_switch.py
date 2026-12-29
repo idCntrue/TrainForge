@@ -92,6 +92,22 @@ def test_switch_creates_missing_yaml_and_preserves_legacy_yaml_display_names(tmp
     assert payload['task_type'] == 'detect' and payload['class_display_names'] == {'comb-plate': '梳齿板'}
 
 
+def test_switch_uses_alternate_named_task_config_for_legacy_display_names(tmp_path):
+    client, registry, configs = setup_task(tmp_path)
+    config = configs / 'comb-plate.yaml'
+    content = yaml.safe_load(config.read_text(encoding='utf-8'))
+    content.pop('custom')
+    (configs / 'legacy.yaml').write_text(yaml.safe_dump(content, allow_unicode=True), encoding='utf-8')
+    config.unlink()
+    with session_scope(registry) as session:
+        session.get(Task, 'comb-plate').classes_json = json.dumps(['comb-plate'])
+    with client:
+        result = client.patch('/api/tasks/comb-plate', json={'task_type': 'segment'})
+        assert result.status_code == 200, result.text
+        assert result.json()['class_display_names'] == {'comb-plate': '梳齿板'}
+    assert yaml.safe_load(config.read_text(encoding='utf-8'))['class_display_names'] == {'comb-plate': '梳齿板'}
+
+
 def test_shape_creation_and_switch_are_serialized(tmp_path, monkeypatch):
     client, registry, _ = setup_task(tmp_path)
     entered, release = threading.Event(), threading.Event()
