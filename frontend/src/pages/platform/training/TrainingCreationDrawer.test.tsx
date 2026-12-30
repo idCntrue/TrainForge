@@ -19,6 +19,15 @@ function Harness({ step, initialValues, overrides }: { step: number; initialValu
 }
 
 describe('TrainingCreationDrawer', () => {
+  it('restricts external weight uploads and explains the risk to administrators', () => {
+    const member = renderToStaticMarkup(<Harness step={0} overrides={{ canUploadWeight: false }} />)
+    expect(member).toContain('仅超级管理员可上传外部权重')
+    expect(member).toContain('disabled')
+    const admin = renderToStaticMarkup(<Harness step={0} overrides={{ canUploadWeight: true, weightMode: 'upload' }} />)
+    expect(admin).toContain('外来 .pt 会在服务端反序列化加载，请仅使用可信来源')
+    expect(admin).not.toContain('仅超级管理员可上传外部权重')
+  })
+
   it('shows history source and mapping confirmation', () => {
     const html = renderToStaticMarkup(<Harness step={0} initialValues={{ datasetReleaseId: 'release-1' }} overrides={{ weightMode: 'history', weightRef: 'history_run:r1', candidates: [{ source: 'history_run', id: 'r1', label: '历史训练 A', dataset_release_id: 'release-1', sha256: '1234567890123456', class_names: ['door'], created_at: '2026-01-01', metrics: {} }], mapping: { status: 'needs_confirmation', requires_confirmation: true, weight_classes: null, training_classes: ['door'], matched: [], new_classes: ['door'], unused_classes: [] } }} />)
     expect(html).toContain('历史训练 A')

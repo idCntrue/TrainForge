@@ -18,6 +18,7 @@ type WizardTask = { id: string; task_type: TaskType; classes: string[]; class_di
 type WizardRelease = { id: string; label: string }
 
 interface ContentProps {
+  canUploadWeight?: boolean
   form: FormInstance<CreateTrainingRunInput>
   step: number
   releases: WizardRelease[]
@@ -175,7 +176,9 @@ export function TrainingCreationWizardContent(props: ContentProps) {
         <section className="training-wizard-form-group">
         <SectionHeading title="从哪个权重开始训练" hint="官方预训练权重最省心；只有需要接着自己的模型继续训练时才上传 .pt。" />
         <p>选择权重会开启新训练（微调），不同于训练历史中的断点续训（last.pt）。</p>
-        <Form.Item label="权重来源"><Segmented block value={props.weightMode ?? (props.useCustomWeight ? 'upload' : 'official')} onChange={(value) => props.onWeightSourceChange ? props.onWeightSourceChange(value as 'official' | 'history' | 'upload') : props.onWeightModeChange(value === 'upload')} options={[{ label: '官方 YOLO 预训练权重', value: 'official' }, { label: '本任务历史权重', value: 'history' }, { label: '上传自己的 .pt', value: 'upload' }]} /></Form.Item>
+        <Form.Item label="权重来源"><Segmented block value={props.weightMode ?? (props.useCustomWeight ? 'upload' : 'official')} onChange={(value) => props.onWeightSourceChange ? props.onWeightSourceChange(value as 'official' | 'history' | 'upload') : props.onWeightModeChange(value === 'upload')} options={[{ label: '官方 YOLO 预训练权重', value: 'official' }, { label: '本任务历史权重', value: 'history' }, { label: '上传自己的 .pt', value: 'upload', disabled: props.canUploadWeight === false }]} /></Form.Item>
+        {props.canUploadWeight === false && <Alert type="info" message="仅超级管理员可上传外部权重" />}
+        {(props.weightMode === 'upload' || props.useCustomWeight) && <Alert type="warning" showIcon message="外来 .pt 会在服务端反序列化加载，请仅使用可信来源" />}
         {(props.weightMode ?? (props.useCustomWeight ? 'upload' : 'official')) === 'official' ? <Form.Item name="baseModel" label="官方基础模型" rules={[{ required: true, message: '请选择官方基础模型' }]} extra="n 最轻最快，s/m/l 依次更准也更慢；先用 n 跑通流程通常最划算。"><AutoComplete allowClear placeholder="输入或选择，例如 yolo11n.pt" options={modelPresets[props.activeTask as 'detect' | 'segment'].map((value) => ({ value }))} /></Form.Item> : props.weightMode === 'history' ? <>
           {props.candidateError && <Alert type="error" showIcon message={props.candidateError} />}
           <Select style={{ width: '100%' }} value={props.weightRef || undefined} placeholder={props.form.getFieldValue('datasetReleaseId') ? '选择本任务历史权重' : '请先选择数据集版本'} onChange={props.onWeightRefChange} options={(props.candidates ?? []).map((item) => ({ value: `${item.source}:${item.id}`, label: `${item.source === 'history_run' ? '历史训练' : '模型版本'} · ${item.label} · ${item.id} · ${item.dataset_release_id} · ${item.sha256.slice(0, 12)} · ${item.class_names?.join('、') || '类别未知'} · ${formatBeijingDateTime(item.created_at)} · ${JSON.stringify(item.metrics)}` }))} loading={props.candidatesLoading} notFoundContent={props.candidatesLoading ? '正在加载权重…' : '没有可用的历史权重'} />

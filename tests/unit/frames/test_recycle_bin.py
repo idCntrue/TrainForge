@@ -114,10 +114,65 @@ def test_purge_prefers_current_path_over_stale_storage_key(tmp_path: Path) -> No
 def test_purge_reports_deletion_failure_and_preserves_record(tmp_path: Path, monkeypatch) -> None:
     recycle, registry = _recycle_bin(tmp_path)
     recycle.trash(["frame"])
-    monkeypatch.setattr(recycle.storage, "delete", lambda key: (_ for _ in ()).throw(OSError("locked")))
+    monkeypatch.setattr("yolo_factory.frames.recycle_bin.os.replace", lambda *args: (_ for _ in ()).throw(OSError("locked")))
     result = recycle.purge(["frame"])
     assert result.deleted_count == 0
     assert result.failed_keys
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame") is not None
+
+
+def test_purge_rejects_same_name_with_different_content(tmp_path: Path) -> None:
+    recycle, registry = _recycle_bin(tmp_path)
+    recycle.trash(["frame"])
+    original = tmp_path / "frame-batches/task/batch/selected/one.jpg"
+    original.unlink()
+    other = tmp_path / "frame-batches/task/batch/rejected/duplicate/one.jpg"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"different")
+    result = recycle.purge(["frame"])
+    assert result.deleted_count == 0
+    assert result.failed_keys
+    assert other.read_bytes() == b"different"
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame") is not None
+
+
+def test_purge_restores_file_when_database_commit_fails(tmp_path: Path, monkeypatch) -> None:
+    from sqlalchemy.orm import Session
+    recycle, registry = _recycle_bin(tmp_path)
+    recycle.trash(["frame"])
+    image = tmp_path / "frame-batches/task/batch/selected/one.jpg"
+    original_commit = Session.commit
+    def fail_commit(session):
+        if not image.exists():
+            raise OSError("commit failed")
+        return original_commit(session)
+    monkeypatch.setattr(Session, "commit", fail_commit)
+    with pytest.raises(OSError, match="commit failed"):
+        recycle.purge(["frame"])
+    assert image.read_bytes() == b"image"
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame") is not None
+
+
+def test_rejected_purge_restores_file_if_commit_fails(tmp_path: Path, monkeypatch) -> None:
+    from sqlalchemy.orm import Session
+    recycle, registry = _recycle_bin(tmp_path)
+    image = tmp_path / "frame-batches/task/batch/selected/one.jpg"
+    with session_scope(registry) as session:
+        session.execute(AnnotationShapeRecord.__table__.delete())
+        session.execute(AnnotationImageRecord.__table__.delete())
+        session.get(FrameAsset, "frame").status = "rejected"
+    original_commit = Session.commit
+    def fail_commit(session):
+        if not image.exists():
+            raise OSError("commit failed")
+        return original_commit(session)
+    monkeypatch.setattr(Session, "commit", fail_commit)
+    with pytest.raises(OSError, match="commit failed"):
+        recycle.purge_rejected("batch", confirm_count=1)
+    assert image.read_bytes() == b"image"
     with session_scope(registry) as session:
         assert session.get(FrameAsset, "frame") is not None
 

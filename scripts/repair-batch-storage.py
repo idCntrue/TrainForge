@@ -9,18 +9,19 @@ from pathlib import Path
 import shutil
 import sqlite3
 import sys
+from types import SimpleNamespace
 import uuid
 import yaml
 
 # The script is runnable from a source checkout without installing the package.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from yolo_factory.frames.selection import _selection_files, batch_lock, managed_path
+from yolo_factory.frames.selection import _selection_files, batch_lock, managed_path, frame_hash_matches
 
 
 def scan_batch(conn: sqlite3.Connection, root: Path, batch_id: str, task_id: str, apply: bool, referenced_paths: set[Path]) -> dict:
     batch_dir = managed_path(root, str(root / 'frame-batches' / task_id / batch_id))
-    rows = list(conn.execute('SELECT id, stored_path, storage_key, status, rejection_reason, lifecycle_status, video_id FROM frame_assets WHERE batch_id = ?', (batch_id,)))
+    rows = list(conn.execute('SELECT id, stored_path, storage_key, status, rejection_reason, lifecycle_status, video_id, sha256 FROM frame_assets WHERE batch_id = ?', (batch_id,)))
     by_name = defaultdict(list)
     for row in rows:
         by_name[Path(row['stored_path']).name].append(row)
@@ -51,7 +52,7 @@ def scan_batch(conn: sqlite3.Connection, root: Path, batch_id: str, task_id: str
             ambiguous.append(name)
             continue
         if not current.is_file():
-            if len(files) == 1 and frame['lifecycle_status'] == 'active':
+            if len(files) == 1 and frame['lifecycle_status'] == 'active' and frame_hash_matches(SimpleNamespace(sha256=frame['sha256']), files[0][0]):
                 path, status, reason = files[0]
                 repairs.append({'id': frame['id'], 'old_path': frame['stored_path'], 'path': path.relative_to(root).as_posix(), 'status': status, 'rejection_reason': reason, 'video_id': frame['video_id']})
             else:

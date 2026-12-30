@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import uuid
 
@@ -204,7 +205,7 @@ class FrameRecycleBin:
         failed: list[str] = []
         deleted_ids: list[str] = []
         released = 0
-        with session_scope(self.registry) as session:
+        with self._staged_deletions(failed) as staged, session_scope(self.registry) as session:
             frames = list(session.scalars(select(FrameAsset).where(FrameAsset.id.in_(frame_ids))))
             if len(frames) != len(set(frame_ids)):
                 raise KeyError("frame not found")
@@ -216,9 +217,9 @@ class FrameRecycleBin:
                 try:
                     frame_key = self._frame_key(frame)
                     source_is_frame = source is not None and self._normalized_key(source.stored_path) == frame_key
-                except ValueError:
+                except (OSError, ValueError):
                     source_is_frame = False
-                failure, removed = self._delete_frame_file(references, frame)
+                failure, removed = self._delete_frame_file(references, frame, staged)
                 if failure:
                     failed.append(failure)
                     continue
@@ -284,6 +285,9 @@ class FrameRecycleBin:
         if not primary.is_file() and frame.storage_key:
             fallback = managed_path(root, frame.storage_key)
             if fallback.is_file():
+                from yolo_factory.frames.selection import frame_hash_matches
+                if not frame_hash_matches(frame, fallback):
+                    raise FileNotFoundError('frame hash missing or does not match fallback')
                 primary = fallback
         relative = primary.relative_to(root)
         parts = relative.parts
@@ -296,6 +300,9 @@ class FrameRecycleBin:
             if len(matches) != 1:
                 raise FileNotFoundError('frame file is missing or its location is ambiguous')
             primary = managed_path(root, str(matches[0]), batch_dir)
+            from yolo_factory.frames.selection import frame_hash_matches
+            if not frame_hash_matches(frame, primary):
+                raise FileNotFoundError('frame hash missing or does not match candidate')
             relative = primary.relative_to(root)
         return relative.as_posix()
 
@@ -326,15 +333,57 @@ class FrameRecycleBin:
                 references.setdefault(key, set()).add(owner)
         return references
 
-    def _delete_frame_file(self, references: dict[str, set[str]], frame: FrameAsset) -> tuple[str | None, bool]:
+    @contextmanager
+    def _staged_deletions(self, failed: list[str]):
+        # A journal is written before each rename, so a crash leaves the original
+        # location and staged file identifiable even before the database commits.
+        if not isinstance(self.storage, LocalObjectStorage):
+            raise ValueError('safe purge requires local storage')
+        directory = self.storage.root / '.operations' / 'purge' / uuid.uuid4().hex
+        entries: list[tuple[Path, Path]] = []
+        def stage(key: str) -> None:
+            original = self.storage.open_path(key)
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / f'{uuid.uuid4().hex}.frame'
+            entries.append((original, target))
+            journal = directory / 'journal.json'
+            temporary = directory / 'journal.tmp'
+            with temporary.open('w', encoding='utf-8') as stream:
+                json.dump([{'original': str(a), 'staged': str(b)} for a, b in entries], stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, journal)
+            os.replace(original, target)
+        try:
+            yield stage
+        except BaseException:
+            for original, target in reversed(entries):
+                if target.exists():
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(target, original)
+            if directory.exists():
+                shutil.rmtree(directory)
+            raise
+        else:
+            for original, target in entries:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    failed.append(str(target.relative_to(self.storage.root)))
+            if directory.exists() and not any(target.exists() for _, target in entries):
+                try:
+                    shutil.rmtree(directory)
+                except OSError:
+                    failed.append(str(directory.relative_to(self.storage.root)))
+
+    def _delete_frame_file(self, references: dict[str, set[str]], frame: FrameAsset, staged) -> tuple[str | None, bool]:
         try:
             key = self._frame_key(frame)
             own_references = {frame.id, f'video:{frame.video_id}', f'annotation:{frame.id}'}
             if references.get(key, set()) - own_references:
                 references[key].difference_update(own_references)
                 return None, False
-            if self._delete_stored_keys([key]):
-                return key, False
+            staged(key)
             return None, True
         except (OSError, ValueError):
             return frame.stored_path or frame.storage_key or frame.id, False
@@ -381,7 +430,7 @@ class FrameRecycleBin:
         frame_ids: list[str] = []
         released = 0
         task_id: str | None = None
-        with session_scope(self.registry) as session:
+        with self._staged_deletions(failed) as staged, session_scope(self.registry) as session:
             batch = session.get(FrameBatch, batch_id)
             if batch is None:
                 raise KeyError(batch_id)
@@ -405,9 +454,9 @@ class FrameRecycleBin:
                 try:
                     frame_key = self._frame_key(frame)
                     source_is_frame = source is not None and self._normalized_key(source.stored_path) == frame_key
-                except ValueError:
+                except (OSError, ValueError):
                     source_is_frame = False
-                failure, removed = self._delete_frame_file(references, frame)
+                failure, removed = self._delete_frame_file(references, frame, staged)
                 if failure:
                     failed.append(failure)
                     continue

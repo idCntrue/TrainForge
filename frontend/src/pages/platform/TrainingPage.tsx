@@ -1,3 +1,4 @@
+import { useAuth } from '../../auth/AuthContext'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Dropdown, Empty, Form, Input, message, Modal, Pagination, Progress, Select, Space, Spin, Tabs, Tooltip } from 'antd'
 import { Bell, BellOff, Box, ChevronRight, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Square } from 'lucide-react'
@@ -65,6 +66,7 @@ interface TrainingPageData {
 }
 
 export default function TrainingPage() {
+  const { user } = useAuth()
   const isMobile = useMobileViewport()
   const requestedReleaseId = useRef(parseTrainingHandoff(window.location.search)).current
   const handoffOpened = useRef(false)
@@ -639,6 +641,7 @@ export default function TrainingPage() {
       <TrainingResourceCleanup pending={cleanupPending} result={cleanupResult} onCleanup={() => void cleanupResources()} />
     </footer>
     <TrainingCreationDrawer
+      canUploadWeight={!user || user.role === 'super_admin'}
       form={form}
       open={createOpen}
       mobile={isMobile}

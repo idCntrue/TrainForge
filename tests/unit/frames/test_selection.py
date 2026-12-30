@@ -1,4 +1,5 @@
 import json
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
@@ -28,6 +29,7 @@ def _seed_frames(registry, batch_dir: Path) -> None:
                 classes_json=json.dumps(["red"]),
             )
         )
+
         session.flush()
         session.add(
             VideoCollection(
@@ -62,7 +64,7 @@ def _seed_frames(registry, batch_dir: Path) -> None:
                     batch_id="frames-20260713-001",
                     video_id="video-test",
                     stored_path=(batch_dir / "candidates" / "selected.jpg").as_posix(),
-                    sha256="2" * 64,
+                    sha256=hashlib.sha256(b"selected").hexdigest(),
                     timestamp_ms=0,
                     frame_index=0,
                 ),
@@ -71,7 +73,7 @@ def _seed_frames(registry, batch_dir: Path) -> None:
                     batch_id="frames-20260713-001",
                     video_id="video-test",
                     stored_path=(batch_dir / "candidates" / "rejected.jpg").as_posix(),
-                    sha256="3" * 64,
+                    sha256=hashlib.sha256(b"rejected").hexdigest(),
                     timestamp_ms=500,
                     frame_index=5,
                 ),
@@ -219,3 +221,21 @@ def test_sync_ignores_trashed_registered_frames(tmp_path: Path) -> None:
     assert summary.selected == 0
     manifest = yaml.safe_load((batch_dir / "selection-manifest.yaml").read_text(encoding="utf-8"))
     assert "frame-selected" not in [item["id"] for item in manifest["frames"]]
+
+
+@pytest.mark.parametrize("expected", [hashlib.sha256(b"original").hexdigest(), "", "invalid"])
+def test_reconcile_rejects_same_name_wrong_or_unknown_hash(tmp_path: Path, expected: str) -> None:
+    batch = tmp_path / "frame-batches/task/frames-20260713-001"
+    candidate = batch / "rejected/duplicate/selected.jpg"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_bytes(b"other")
+    registry = create_registry(tmp_path / "registry.db")
+    _seed_frames(registry, batch)
+    with session_scope(registry) as session:
+        frame = session.get(FrameAsset, "frame-selected")
+        frame.sha256 = expected
+        old_path = frame.stored_path
+    summary = sync_selection("frames-20260713-001", batch, registry, storage_root=tmp_path)
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame-selected").stored_path == old_path
+    assert summary.orphan_count == 1

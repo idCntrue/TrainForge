@@ -156,6 +156,20 @@ def _update_linked_paths(videos: dict, annotations: dict, frame: FrameAsset, old
                 continue
 
 
+def frame_hash_matches(frame: FrameAsset, path: Path) -> bool:
+    expected = (frame.sha256 or '').lower()
+    if len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected):
+        return False
+    try:
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(block)
+        return digest.hexdigest() == expected
+    except OSError:
+        return False
+
+
 def _reconcile(frames: list[FrameAsset], batch_dir: Path, root: Path | None) -> int:
     locations = _selection_files(batch_dir)
     by_name: dict[str, list[tuple[Path, str, str | None]]] = defaultdict(list)
@@ -181,6 +195,10 @@ def _reconcile(frames: list[FrameAsset], batch_dir: Path, root: Path | None) -> 
         path, status, reason = candidates[0]
         if root is not None:
             managed_path(root, str(path), batch_dir)
+        current = managed_path(root, frame.stored_path, batch_dir) if root is not None else Path(frame.stored_path).resolve()
+        if path.resolve() != current and not frame_hash_matches(frame, path):
+            _LOG.warning('frame %s cannot be reconciled: candidate hash missing or mismatched', frame.id)
+            continue
         matched.add(path.resolve())
         frame.stored_path = _path_value(path, root)
         frame.storage_key = frame.stored_path

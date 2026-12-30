@@ -377,6 +377,22 @@ def test_member_cannot_reach_admin_endpoints(storage: Path, monkeypatch) -> None
     assert member.get("/api/admin/users").status_code == 403
 
 
+def test_uploaded_weight_endpoints_require_operator(storage: Path, monkeypatch) -> None:
+    app = make_app(storage, monkeypatch)
+    admin = TestClient(app)
+    assert login(admin).status_code == 200
+    _create_member(admin)
+    member = TestClient(app)
+    assert login(member, "alice", "alice12345").status_code == 200
+    assert member.post('/api/auth/password', json={'current_password': 'alice12345', 'new_password': 'aliceNew12345'}).status_code == 200
+    file = {'file': ('weights.pt', b'weights', 'application/octet-stream')}
+    assert member.post('/api/training-weight-mapping/check-upload', data={'dataset_release_id': 'missing'}, files=file).status_code == 403
+    fields = {'name': 'test', 'task_type': 'detect', 'dataset_release_id': 'missing'}
+    weight = {'base_model_file': ('weights.pt', b'weights', 'application/octet-stream')}
+    assert member.post('/api/training-runs/upload', data=fields, files=weight).status_code == 403
+    assert admin.post('/api/training-runs/upload', data=fields, files=weight).status_code != 403
+
+
 def test_member_cannot_read_audit_after_password_change(storage: Path, monkeypatch) -> None:
     from yolo_factory.auth.models import AuditEvent
     monkeypatch.setenv('YOLO_FACTORY_TASK_CONFIG_DIR', str(storage / 'configs'))

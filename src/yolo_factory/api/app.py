@@ -2078,7 +2078,7 @@ def create_app(
             logging.getLogger(__name__).warning("Weight class inspection failed", exc_info=True)
             return None
 
-    @app.post("/api/training-weight-mapping/check-upload")
+    @app.post("/api/training-weight-mapping/check-upload", dependencies=[Depends(require_operator)])
     async def training_weight_mapping_check_upload(
         file: UploadFile = File(...),
         dataset_release_id: str = Form(...),
@@ -2256,7 +2256,7 @@ def create_app(
         response_model=TrainingRunResponse,
         status_code=201,
     )
-    def create_training_run(req: TrainingRunCreateRequest) -> TrainingRunResponse:
+    def create_training_run(req: TrainingRunCreateRequest, request: Request) -> TrainingRunResponse:
         base_model_path = Path(req.base_model).expanduser()
         if req.base_weight_source == "official":
             allowed_official = {f"{model}{suffix}.pt" for model in ("yolov8n", "yolov8s", "yolo11n", "yolo11s", "yolo26n", "yolo26s") for suffix in ("", "-seg")}
@@ -2267,12 +2267,18 @@ def create_app(
         if req.base_weight_source in {"history_run", "model_version"}:
             if not req.base_weight_ref:
                 raise HTTPException(status_code=422, detail="请选择权重来源记录")
+            candidate = next((item for item in weight_candidates(req.dataset_release_id)
+                              if item["source"] == req.base_weight_source and item["id"] == req.base_weight_ref), None)
+            if candidate and Path(candidate["path"]).resolve().is_relative_to((root / "model-weights" / "uploads").resolve()):
+                require_operator(request)
         elif base_model_path.parent != Path("."):
             allowed_roots = [root / "model-weights"]
             configured_model_dir = os.environ.get("YOLO_FACTORY_MODEL_DIR")
             if configured_model_dir:
                 allowed_roots.append(Path(configured_model_dir))
             resolved = base_model_path.resolve()
+            if resolved.is_relative_to((root / "model-weights" / "uploads").resolve()):
+                require_operator(request)
             if not any(resolved == allowed.resolve() or resolved.is_relative_to(allowed.resolve()) for allowed in allowed_roots):
                 raise HTTPException(status_code=403, detail="base model path is outside managed model directories")
             req = req.model_copy(update={"base_model": str(resolved)})
@@ -2283,6 +2289,7 @@ def create_app(
         "/api/training-runs/upload",
         response_model=TrainingRunResponse,
         status_code=201,
+        dependencies=[Depends(require_operator)],
     )
     async def create_training_run_with_weight(
         name: str = Form(...),
@@ -3204,11 +3211,13 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/inference-runs", response_model=InferenceRunResponse, status_code=201)
-    def create_inference_run(req: InferenceRunCreateRequest) -> InferenceRunResponse:
+    def create_inference_run(req: InferenceRunCreateRequest, request: Request) -> InferenceRunResponse:
         if req.mode not in {"image", "batch", "video", "mixed"}:
             raise HTTPException(status_code=422, detail="mode must be image, batch, video or mixed")
         if req.runtime not in {"pt", "onnx"}:
             raise HTTPException(status_code=422, detail="runtime must be pt or onnx")
+        if req.imported_model_id and req.runtime == "pt":
+            require_operator(request)
         require_compute_idle()
         model = None
         imported_model = None
@@ -3347,6 +3356,7 @@ def create_app(
 
     @app.post("/api/inference-runs/upload", response_model=InferenceRunResponse, status_code=201)
     async def create_inference_run_from_upload(
+        http_request: Request,
         model_version_id: str | None = Form(None),
         imported_model_id: str | None = Form(None),
         mode: str = Form(...),
@@ -3354,6 +3364,8 @@ def create_app(
         confidence: float = Form(...),
         files: list[UploadFile] = File(...),
     ) -> InferenceRunResponse:
+        if imported_model_id and runtime == "pt":
+            require_operator(http_request)
         if mode not in {"image", "batch", "video", "mixed"}:
             raise HTTPException(status_code=422, detail="mode must be image, batch, video or mixed")
         if not files:
@@ -3388,7 +3400,7 @@ def create_app(
                 sources=sources,
                 confidence=confidence,
             )
-            return create_inference_run(request)
+            return create_inference_run(request, http_request)
         except Exception:
             shutil.rmtree(staging_dir, ignore_errors=True)
             raise

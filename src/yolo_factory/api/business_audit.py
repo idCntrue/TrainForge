@@ -58,6 +58,7 @@ ROUTES = {
     ('DELETE', '/api/dataset-releases/{release_id}'): ('dataset.delete', 'dataset_release', '删除数据集版本'),
     ('POST', '/api/training-runs'): ('training.create', 'training_run', '创建训练'),
     ('POST', '/api/training-runs/upload'): ('training.create', 'training_run', '上传权重并创建训练'),
+    ('POST', '/api/training-weight-mapping/check-upload'): ('training.weight_inspect', 'training_weight', '检查上传权重类别'),
     ('POST', '/api/training-runs/{run_id}/cancel'): ('training.cancel', 'training_run', '取消训练'),
     ('POST', '/api/training-runs/{run_id}/retry'): ('training.retry', 'training_run', '重试训练'),
     ('POST', '/api/training-runs/{run_id}/resume'): ('training.resume', 'training_run', '断点续训'),
