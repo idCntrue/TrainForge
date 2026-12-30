@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Descriptions, Drawer, Dropdown, message, Modal, Select, Space, Spin, Table, Tooltip } from 'antd'
 import { Archive, Box, CheckCircle2, Copy, Download, FileCode2, MoreHorizontal, Play, Send, ShieldCheck, Square } from 'lucide-react'
 
-import { api } from '../../api'
+import { api, ApiError } from '../../api'
 import type { ModelGateReportApiResponse, ModelGateRunApiResponse, ThresholdRecommendationApiResponse } from '../../api'
 import { MetricStrip } from '../../components/platform/MetricStrip'
 import { PageHeader } from '../../components/platform/PageHeader'
@@ -54,7 +54,7 @@ export default function ModelsPage() {
     setThresholdLoading(true)
     void api.getThresholdRecommendation(selected.id)
       .then((recommendation) => { if (active) setThresholdRecommendation(recommendation) })
-      .catch(() => { if (active) setThresholdRecommendation(undefined) })
+      .catch((error) => { if (active) { setThresholdRecommendation(undefined); if (!(error instanceof ApiError && error.status === 404)) message.warning('推荐阈值加载失败，请稍后刷新') } })
       .finally(() => { if (active) setThresholdLoading(false) })
     void api.getModelGateReport(selected.id)
       .then((report) => { if (active) setGateReport(report) })
@@ -147,7 +147,7 @@ export default function ModelsPage() {
         } else {
           message.error(text)
         }
-        await load().catch(() => undefined)
+        await load().catch(() => { message.warning('模型列表刷新失败，请重试') })
       } finally { setBusy(false) }
     })
   }

@@ -750,7 +750,7 @@ function ReviewWorkspace(props: {
 
   useEffect(() => {
     void loadBatchesList()
-    void api.getRecycleBinSummary().then(setRecycleSummary).catch(() => undefined)
+    void api.getRecycleBinSummary().then(setRecycleSummary).catch(() => message.warning('回收站统计加载失败，请稍后刷新'))
   }, [])
 
   useEffect(() => {

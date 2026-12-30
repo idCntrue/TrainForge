@@ -63,14 +63,16 @@ function useEvaluationPolling(
   useEffect(() => {
     if (!active || !runId) return
     let cancelled = false
+    let warned = false
     const timer = window.setInterval(() => {
       void api.refreshEvaluation(runId)
         .then((next) => {
           if (cancelled) return
+          warned = false
           setRun(next)
           if (next.status !== 'queued' && next.status !== 'running') onSettled?.(next)
         })
-        .catch(() => undefined)
+        .catch(() => { if (!cancelled && !warned) { warned = true; message.warning('评估状态刷新失败，正在重试') } })
     }, POLL_MS)
     return () => { cancelled = true; window.clearInterval(timer) }
   }, [active, runId, setRun, onSettled])
