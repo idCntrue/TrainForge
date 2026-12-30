@@ -373,6 +373,44 @@ def test_onnx_video_timeout_still_fails_single_video(tmp_path: Path, monkeypatch
         runner_module.run(path)
 
 
+def test_onnx_video_streams_valid_result(tmp_path: Path, monkeypatch) -> None:
+    import types
+    import yolo_factory.inference.onnx_engine as onnx_engine
+    from yolo_factory.evaluation.false_alarm import iter_result_items
+    class Capture:
+        def __init__(self, source): self.reads = 0
+        def isOpened(self): return True
+        def get(self, key): return {1: 2, 2: 25, 3: 32, 4: 32}[key]
+        def read(self):
+            self.reads += 1
+            return (True, np.zeros((32, 32, 3), dtype=np.uint8)) if self.reads <= 2 else (False, None)
+        def release(self): pass
+    class Writer:
+        def __init__(self, *args): pass
+        def isOpened(self): return True
+        def write(self, frame): pass
+        def release(self): pass
+    class Engine:
+        def __init__(self, *args, **kwargs): pass
+        def detect(self, frame, with_timing): return [], {'inference': 1, 'preprocess': 0, 'postprocess': 0}, []
+        def annotate(self, frame, detections): return frame
+    fake_cv2 = types.SimpleNamespace(VideoCapture=Capture, VideoWriter=Writer, VideoWriter_fourcc=lambda *args: 0,
+        CAP_PROP_FRAME_COUNT=1, CAP_PROP_FPS=2, CAP_PROP_FRAME_WIDTH=3, CAP_PROP_FRAME_HEIGHT=4)
+    monkeypatch.setitem(sys.modules, 'cv2', fake_cv2)
+    monkeypatch.setattr(onnx_engine, 'OnnxDetector', Engine)
+    monkeypatch.setattr(runner_module, 'ensure_browser_compatible_video', lambda media: media)
+    monkeypatch.setattr(runner_module, '_onnx_raw_diagnostic', lambda engine, outputs: {'outputs': []})
+    manifest = {'run_id': 'video', 'runtime': 'onnx', 'mode': 'video', 'sources': ['video.mp4'], 'artifact_path': 'model.onnx', 'confidence': .25}
+    path = tmp_path / 'manifest.json'
+    path.write_text(json.dumps(manifest), encoding='utf-8')
+    assert runner_module.run(path) == 0
+    result = tmp_path / 'result.json'
+    frames = list(iter_result_items(result, chunk_size=16))
+    assert [item['index'] for item in frames] == [0, 1]
+    assert frames[0]['raw_onnx_output'] == {'outputs': []}
+    assert json.loads(result.read_text(encoding='utf-8'))['mode'] == 'video'
+
+
 def test_mixed_onnx_dispatch_continues_after_video_timeout(tmp_path: Path, monkeypatch) -> None:
     calls = []
     def fake_onnx(manifest, progress_path, output_directory):
