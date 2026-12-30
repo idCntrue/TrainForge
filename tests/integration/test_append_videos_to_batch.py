@@ -58,7 +58,7 @@ def _arrange(tmp_path: Path):
     with session_scope(registry) as session:
         session.add(FrameAsset(
             id="frame-old", batch_id="batch-existing", video_id="video-old",
-            stored_path=old_image.relative_to(storage).as_posix(), sha256="b" * 64,
+            stored_path=old_image.relative_to(storage).as_posix(), sha256=hashlib.sha256(b"old-image").hexdigest(),
             timestamp_ms=0, frame_index=0, status="selected",
         ))
     with session_scope(registry) as session:

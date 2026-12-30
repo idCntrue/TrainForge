@@ -1393,6 +1393,25 @@ def test_uploaded_weight_inspection_check_and_create(tmp_path: Path, monkeypatch
         assert calls.count(b'exact') == 2
 
 
+def test_admin_upload_records_actor(tmp_path: Path, monkeypatch) -> None:
+    import importlib
+    from sqlalchemy import select
+    from yolo_factory.auth.models import AuditEvent
+    monkeypatch.setenv('AUTH_FORCE_PASSWORD_CHANGE', '0')
+    monkeypatch.setattr(importlib.import_module('yolo_factory.api.app'), 'inspect_weight_classes', lambda _: ['light'])
+    storage = _storage(tmp_path)
+    app = create_app(storage_root=storage, training_engine='simulation', training_step_seconds=0.01, auth_enabled=True)
+    form = {key: str(value) for key, value in _request().items() if key != 'base_model'}
+    form.update(base_weight_source='upload', close_mosaic='0', selected_classes='["light"]')
+    with TestClient(app) as client:
+        assert client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'}).status_code == 200
+        created = client.post('/api/training-runs/upload', data=form, files={'base_model_file': ('model.pt', b'exact', 'application/octet-stream')})
+        assert created.status_code == 201, created.text
+        with session_scope(app.state.registry) as session:
+            event = session.scalar(select(AuditEvent).where(AuditEvent.action == 'training.create'))
+            assert event is not None and event.actor_username == 'admin'
+
+
 def test_mismatched_uploaded_weight_can_be_confirmed(tmp_path: Path, monkeypatch) -> None:
     import importlib
     monkeypatch.setattr(importlib.import_module('yolo_factory.api.app'), 'inspect_weight_classes', lambda _: ['other'])
