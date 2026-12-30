@@ -353,7 +353,17 @@ class FrameRecycleBin:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, journal)
-            os.replace(original, target)
+            try:
+                os.replace(original, target)
+            except OSError:
+                # A filesystem wrapper may report failure after completing the
+                # rename. Never commit a row that still points at that file.
+                if target.exists() and not original.exists():
+                    try:
+                        os.replace(target, original)
+                    except OSError as exc:
+                        raise RuntimeError('could not restore staged frame') from exc
+                raise
         try:
             yield stage
         except BaseException:

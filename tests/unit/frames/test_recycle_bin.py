@@ -156,6 +156,25 @@ def test_purge_restores_file_when_database_commit_fails(tmp_path: Path, monkeypa
         assert session.get(FrameAsset, "frame") is not None
 
 
+def test_purge_restores_when_move_reports_error_after_rename(tmp_path: Path, monkeypatch) -> None:
+    import os
+    recycle, registry = _recycle_bin(tmp_path)
+    recycle.trash(["frame"])
+    image = tmp_path / "frame-batches/task/batch/selected/one.jpg"
+    replace = os.replace
+    def interrupted(source, destination):
+        replace(source, destination)
+        if Path(source) == image:
+            raise OSError("rename reported failure")
+    monkeypatch.setattr("yolo_factory.frames.recycle_bin.os.replace", interrupted)
+    result = recycle.purge(["frame"])
+    assert result.deleted_count == 0
+    assert result.failed_keys
+    assert image.read_bytes() == b"image"
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame") is not None
+
+
 def test_rejected_purge_restores_file_if_commit_fails(tmp_path: Path, monkeypatch) -> None:
     from sqlalchemy.orm import Session
     recycle, registry = _recycle_bin(tmp_path)
