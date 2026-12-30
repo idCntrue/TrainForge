@@ -32,6 +32,11 @@ afterEach(() => vi.unstubAllGlobals())
 describe('image upload transport', () => {
   const files = () => [new File(['abc'], 'a.jpg', { type: 'image/jpeg' })]
   const response = (status: number, code?: string) => new Response(JSON.stringify({ detail: code ? { code } : null }), { status, headers: { 'Content-Type': 'application/json' } })
+  it('stops before upload when session preflight cannot reach the server', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
+    await expect(api.uploadImages('task', 'batch', files())).rejects.toThrow('无法连接服务器')
+    expect(FakeUpload.instances).toHaveLength(0)
+  })
   it('checks the session before opening an upload without refreshing a valid session', async () => {
     const fetchMock = vi.fn().mockResolvedValue(response(200))
     vi.stubGlobal('fetch', fetchMock)
@@ -184,7 +189,7 @@ describe('image upload transport', () => {
     expect(events).toHaveLength(0)
   })
   it.each(['session_expired', 'session_revoked', 'account_disabled'])('signals terminal 401 without retry (%s)', async (code) => {
-    const fetchMock = vi.fn()
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 })
     vi.stubGlobal('fetch', fetchMock)
     const pending = api.uploadImages('task', 'batch', files()).catch((error) => error)
     await vi.waitFor(() => expect(FakeUpload.instances).toHaveLength(1))

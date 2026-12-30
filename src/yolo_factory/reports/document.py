@@ -792,7 +792,9 @@ def _false_alarm_section(report: dict) -> str:
         return ""
     totals = record.get("totals") or {}
     body = f"<p>误报测试：{_e(record.get('evaluation_id'))}；推理记录：{_e(record.get('inference_run_id'))}</p>"
-    body += _facts([("每小时误报", _num(totals.get("alarms_per_hour"), 3), "按报警次数计算"), ("每千帧误报", _num(totals.get("alarms_per_1000_frames"), 3), "报警次数 / 实际处理帧数 × 1000"), ("已处理帧数", _int(totals.get("processed_frames")), "")])
+    body += _facts([("每小时误报", _num(totals.get("alarms_per_hour"), 3), "按实际处理帧数计算"), ("每千帧误报", _num(totals.get("alarms_per_1000_frames"), 3), "报警次数 / 实际处理帧数 × 1000"), ("已处理帧数", _int(totals.get("processed_frames")), "")])
+    if (record.get('video') or {}).get('incomplete'):
+        body += '<p>视频未完整处理；误报率按实际处理帧数计算。</p>'
     return _section("", "真实视频误报", "报警统计", body)
 
 

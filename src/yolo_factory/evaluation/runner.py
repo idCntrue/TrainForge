@@ -385,6 +385,7 @@ def _run_false_alarm(manifest: dict, progress_path: Path, output_directory: Path
         consecutive=int(manifest.get("consecutive", 3)),
         cooldown_seconds=float(manifest.get("cooldown_seconds", 30)),
         frame_count=frame_count,
+        ordered_input=True,
         alarm_frame_limit=int(manifest.get("alarm_frame_limit", 200)),
     )
     _emit(progress_path, "running", 80, "Saving alarm frames as negative-sample candidates")

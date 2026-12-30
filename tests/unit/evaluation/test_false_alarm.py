@@ -105,4 +105,29 @@ def test_alarm_rate_uses_processed_frames_not_metadata():
     result = analyze_alarms(frames, fps=10, confidence=0.5, consecutive=1, cooldown_seconds=0, frame_count=1000)
     assert result['totals']['processed_frames'] == 4
     assert result['totals']['alarms_per_1000_frames'] == 1000
+    assert result['totals']['alarms_per_hour'] == 36000
+    assert result['video']['source_frame_count'] == 1000
+    assert result['video']['incomplete'] is True
     assert analyze_alarms([], fps=10, confidence=0.5, consecutive=1, cooldown_seconds=0)['totals']['alarms_per_1000_frames'] is None
+
+
+def test_ordered_stream_matches_unsorted_input_and_checks_order():
+    frames = [frame(0, .9), frame(1, .9), frame(2)]
+    kw = dict(fps=10, confidence=.5, consecutive=1, cooldown_seconds=0, frame_count=2)
+    streamed = analyze_alarms(iter(frames), ordered_input=True, **kw)
+    assert streamed == analyze_alarms(reversed(frames), **kw)
+    assert streamed['video']['incomplete'] is False
+    with pytest.raises(ValueError, match='increasing'):
+        analyze_alarms(reversed(frames), ordered_input=True, **kw)
+
+
+def test_video_result_spool_produces_compatible_json(tmp_path):
+    from yolo_factory.inference.runner import _FrameResultSpool
+    spool = _FrameResultSpool()
+    items = [frame(0, .9), frame(1)]
+    for item in items:
+        spool.append(item)
+    path = tmp_path / 'result.json'
+    spool.publish(path, {'run_id': 'r', 'runtime': 'pt', 'mode': 'video'}, ['out.mp4'])
+    assert list(iter_result_items(path, chunk_size=7)) == items
+    assert json.loads(path.read_text(encoding='utf-8'))['media'] == ['out.mp4']

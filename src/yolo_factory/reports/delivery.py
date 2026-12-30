@@ -646,7 +646,7 @@ def build_delivery_report(
             raw = _read_json(result_path) if result_path and result_path.is_file() else None
             payload = (raw or {}).get("result", raw)
             if isinstance(payload, dict):
-                false_alarm = {"evaluation_id": candidate["id"], "inference_run_id": candidate["inference_run_id"], "totals": payload.get("totals") or {}}
+                false_alarm = {"evaluation_id": candidate["id"], "inference_run_id": candidate["inference_run_id"], "totals": payload.get("totals") or {}, "video": payload.get("video") or {}}
                 break
 
     dataset = _dataset_section(

@@ -89,6 +89,7 @@ def analyze_alarms(
     cooldown_seconds: float,
     frame_count: int | None = None,
     alarm_frame_limit: int = DEFAULT_ALARM_FRAME_LIMIT,
+    ordered_input: bool = False,
 ) -> dict[str, Any]:
     """Fold per-frame detections into alarm counts and alarm-frame records.
 
@@ -105,11 +106,18 @@ def analyze_alarms(
     state: dict[int, dict[str, Any]] = {}
     alarms: list[dict[str, Any]] = []
     frames_with_detections = 0
-    ordered = sorted(frames, key=lambda item: int(item["index"]))
+    ordered = frames if ordered_input else sorted(frames, key=lambda item: int(item["index"]))
     last_index = -1
+    processed_frames = 0
     for frame in ordered:
         index = int(frame["index"])
+        if ordered_input and index <= last_index:
+            raise ValueError("ordered input must have strictly increasing frame indexes")
+        if last_index >= 0 and index > last_index + 1:
+            for stats in state.values():
+                stats["streak"] = 0
         last_index = max(last_index, index)
+        processed_frames += 1
         timestamp = index / fps
         present: dict[int, dict[str, Any]] = {}
         for detection in frame.get("detections") or ():
@@ -164,7 +172,7 @@ def analyze_alarms(
             if class_id not in present:
                 stats["streak"] = 0
 
-    duration_frames = max(frame_count or 0, last_index + 1)
+    duration_frames = processed_frames
     duration_seconds = duration_frames / fps if duration_frames else 0.0
     per_class = [
         {
@@ -188,14 +196,16 @@ def analyze_alarms(
         "video": {
             "fps": round(fps, 4),
             "frame_count": duration_frames,
+            "source_frame_count": frame_count,
+            "incomplete": frame_count is not None and processed_frames < frame_count,
             "duration_seconds": round(duration_seconds, 3),
         },
         "totals": {
             "alarms": total_alarms,
             "alarms_per_hour": round(total_alarms / (duration_seconds / 3600), 3) if duration_seconds > 0 else None,
             # Count actual result frames; source metadata can overstate processed frames.
-            "alarms_per_1000_frames": round(total_alarms * 1000 / len(ordered), 3) if ordered else None,
-            "processed_frames": len(ordered),
+            "alarms_per_1000_frames": round(total_alarms * 1000 / processed_frames, 3) if processed_frames else None,
+            "processed_frames": processed_frames,
             "frames_with_detections": frames_with_detections,
         },
         "per_class": per_class,

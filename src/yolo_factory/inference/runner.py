@@ -2,6 +2,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +11,33 @@ import numpy as np
 
 
 ONNX_RAW_PREVIEW_LIMIT = 256
+
+
+class _FrameResultSpool:
+    """Keep per-frame JSON on disk and publish the result atomically."""
+    def __init__(self):
+        self.stream = tempfile.TemporaryFile(mode='w+', encoding='utf-8')
+        self.count = 0
+
+    def append(self, item: dict) -> None:
+        if self.count:
+            self.stream.write(',')
+        json.dump(item, self.stream, ensure_ascii=False)
+        self.count += 1
+
+    def publish(self, path: Path, manifest: dict, media: list[str]) -> None:
+        temporary = path.with_suffix('.json.tmp')
+        try:
+            with temporary.open('w', encoding='utf-8') as output:
+                prefix = {key: manifest[key] for key in ('run_id', 'runtime', 'mode')}
+                output.write(json.dumps(prefix, ensure_ascii=False)[:-1] + ',"items":[')
+                self.stream.seek(0)
+                shutil.copyfileobj(self.stream, output)
+                output.write('],"media":' + json.dumps(media, ensure_ascii=False) + '}')
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+            self.stream.close()
 
 
 def _emit(path: Path, status: str, progress: float, message: str) -> None:
@@ -205,7 +233,7 @@ def _run_onnx(manifest: dict, progress_path: Path, output_directory: Path) -> in
         writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (width, height))
         if not writer.isOpened():
             raise RuntimeError("Could not open a video writer for annotated output")
-        items: list[dict] = []
+        items = _FrameResultSpool()
         index = 0
         try:
             while True:
@@ -240,9 +268,8 @@ def _run_onnx(manifest: dict, progress_path: Path, output_directory: Path) -> in
         if index == 0:
             raise RuntimeError(f"No frames could be read from {source}")
         media = ensure_browser_compatible_video([str(video_path.resolve())])
-        payload = {"run_id": manifest["run_id"], "runtime": manifest["runtime"], "mode": mode, "items": items, "media": media}
-        (progress_path.parent / "result.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        _emit(progress_path, "completed", 100, f"Completed {len(items)} item(s)")
+        items.publish(progress_path.parent / "result.json", manifest, media)
+        _emit(progress_path, "completed", 100, f"Completed {index} item(s)")
         return 0
 
     items = []
@@ -351,6 +378,23 @@ def run(manifest_path: Path) -> int:
     output_directory.mkdir()
     model = YOLO(manifest["artifact_path"], task=manifest["task_type"])
     _emit(progress_path, "running", 10, "Model loaded; inference started")
+    if manifest['mode'] == 'video':
+        spool = _FrameResultSpool()
+        for source in prediction_inputs(manifest):
+            results = model.predict(source=source, conf=manifest['confidence'], device=manifest['device'],
+                save=True, project=str(output_directory), name='annotated', exist_ok=True, stream=True, verbose=False)
+            for result in results:
+                index = spool.count
+                spool.append({'index': index, 'source': str(result.path), 'detections': _detections(result),
+                              'speed': result.speed, **_raw_onnx_diagnostic(manifest['runtime'], None)})
+                _emit(progress_path, 'running', min(95, 10 + 85 * (index + 1) / max(1, len(manifest['sources']))),
+                      f'Processed {index + 1} item(s)')
+        media = sorted(str(path.resolve()) for path in (output_directory / 'annotated').rglob('*') if path.is_file())
+        media = ensure_browser_compatible_video(media)
+        count = spool.count
+        spool.publish(manifest_path.parent / 'result.json', manifest, media)
+        _emit(progress_path, 'completed', 100, f'Completed {count} item(s)')
+        return 0
     normalized = []
     total_sources = len(manifest["sources"])
     for source in prediction_inputs(manifest):

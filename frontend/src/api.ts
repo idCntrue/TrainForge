@@ -1157,7 +1157,7 @@ export interface FalseAlarmPerClass {
 
 export interface FalseAlarmResult {
   kind: 'false_alarm'
-  video: { fps: number; frame_count: number; duration_seconds: number }
+  video: { fps: number; frame_count: number; duration_seconds: number; source_frame_count?: number | null; incomplete?: boolean }
   totals: { alarms: number; alarms_per_hour: number | null; alarms_per_1000_frames?: number | null; processed_frames?: number; frames_with_detections: number }
   per_class: FalseAlarmPerClass[]
   alarm_frames: FalseAlarmFrame[]
@@ -1656,9 +1656,7 @@ async function uploadSessionPreflight(): Promise<void> {
   try {
     response = await apiRequest('/auth/me')
   } catch {
-    // Older/local installations and transient network errors should still use
-    // the upload endpoint's normal error handling.
-    return
+    throw new Error('无法连接服务器，请检查网络后重试，已选文件仍保留')
   }
   if (response.status === 401) {
     const payload = await response.clone().json().catch(() => null)

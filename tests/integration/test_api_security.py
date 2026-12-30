@@ -108,6 +108,14 @@ def test_artifact_endpoint_hides_dotfiles(storage: Path, monkeypatch) -> None:
     assert response.status_code == 403, response.text
 
 
+def test_artifact_rejects_unknown_storage_directory(storage: Path, monkeypatch) -> None:
+    client = member_client(storage, monkeypatch)
+    secret = storage / 'internal' / 'settings.json'
+    secret.parent.mkdir(parents=True, exist_ok=True)
+    secret.write_text('{}', encoding='utf-8')
+    assert client.get('/api/artifacts', params={'path': 'internal/settings.json'}).status_code == 403
+
+
 def test_normal_training_artifacts_stay_readable(storage: Path, monkeypatch) -> None:
     client = member_client(storage, monkeypatch)
     artifact = storage / "training-runs" / "run-1" / "results.csv"

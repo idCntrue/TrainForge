@@ -135,6 +135,17 @@ def _validate_segmentation_dataset(
 
 
 def import_roboflow_export(
+    zip_path: Path, task: TaskConfig, provider_project: str, provider_version: str,
+    storage_root: Path, registry: Registry,
+) -> AnnotationImportResult:
+    validate_path_component(provider_project, "project")
+    validate_path_component(provider_version, "provider_version")
+    from yolo_factory.frames.selection import batch_lock
+    with batch_lock(storage_root, f'task:{task.task_id}'):
+        return _import_roboflow_export(zip_path, task, provider_project, provider_version, storage_root, registry)
+
+
+def _import_roboflow_export(
     zip_path: Path,
     task: TaskConfig,
     provider_project: str,
@@ -210,21 +221,25 @@ def import_roboflow_export(
         shutil.rmtree(temporary_root, ignore_errors=True)
         raise
 
-    with session_scope(registry) as session:
-        session.connection().exec_driver_sql('BEGIN IMMEDIATE')
-        current_task = session.get(Task, task.task_id)
-        if current_task is None or current_task.task_type != task.task_type:
-            raise ValueError('任务类型已变化，请重新导入标注')
-        session.add(
-            AnnotationExport(
-                id=import_id,
-                task_id=task.task_id,
-                provider_project=provider_project,
-                provider_version=provider_version,
-                zip_path=original_zip.relative_to(storage_path).as_posix(),
-                sha256=content_hash,
+    try:
+        with session_scope(registry) as session:
+            session.connection().exec_driver_sql('BEGIN IMMEDIATE')
+            current_task = session.get(Task, task.task_id)
+            if current_task is None or current_task.task_type != task.task_type:
+                raise ValueError('任务类型已变化，请重新导入标注')
+            session.add(
+                AnnotationExport(
+                    id=import_id,
+                    task_id=task.task_id,
+                    provider_project=provider_project,
+                    provider_version=provider_version,
+                    zip_path=original_zip.relative_to(storage_path).as_posix(),
+                    sha256=content_hash,
+                )
             )
-        )
+    except BaseException:
+        shutil.rmtree(export_root, ignore_errors=True)
+        raise
 
     return AnnotationImportResult(
         import_id=import_id,

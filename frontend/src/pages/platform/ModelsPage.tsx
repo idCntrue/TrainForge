@@ -72,7 +72,7 @@ export default function ModelsPage() {
     setGateRunning(false)
     void api.getModelGateStatus(selected.id)
       .then((state) => { if (active) setGateRunning(state.running) })
-      .catch(() => undefined)
+      .catch(() => { if (active) message.warning('门禁状态加载失败，请重试') })
     return () => { active = false }
   }, [selected?.id])
   useEffect(() => {
@@ -90,10 +90,10 @@ export default function ModelsPage() {
         setGateRunning(false)
         // A finished or cancelled run must refresh both the model card and the
         // history, otherwise the cancelled attempt stays invisible.
-        await load().catch(() => undefined)
+        await load().catch(() => { message.warning('模型列表刷新失败，请重试') })
         const [report, runs] = await Promise.all([
-          api.getModelGateReport(selected.id).catch(() => undefined),
-          api.listModelGateRuns(selected.id).catch(() => undefined),
+          api.getModelGateReport(selected.id).catch(() => { message.warning('门禁报告刷新失败'); return undefined }),
+          api.listModelGateRuns(selected.id).catch(() => { message.warning('门禁历史刷新失败'); return undefined }),
         ])
         if (!active) return
         if (report) setGateReport(report)

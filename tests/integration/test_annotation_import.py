@@ -91,6 +91,31 @@ def test_imports_detection_export_with_datumaro(tmp_path: Path) -> None:
     assert (result.extracted_root / "data.yaml").exists()
 
 
+def test_failed_import_commit_cleans_owned_directory_and_can_retry(tmp_path: Path, monkeypatch) -> None:
+    from contextlib import contextmanager
+    from yolo_factory.annotations import import_service
+    task = TaskConfig(task_id='task', task_type='detect', classes=['red'], annotation_format='yolo-detect')
+    archive = _build_export(tmp_path, 'detect', ['red'], '0 0.5 0.5 0.25 0.25')
+    registry = create_registry(tmp_path / 'registry.db')
+    _seed_task(registry, task)
+    original = import_service.session_scope
+    calls = 0
+    @contextmanager
+    def fail_second(registry):
+        nonlocal calls
+        calls += 1
+        with original(registry) as session:
+            yield session
+            if calls == 2:
+                raise OSError('commit failure')
+    monkeypatch.setattr(import_service, 'session_scope', fail_second)
+    with pytest.raises(OSError, match='commit failure'):
+        import_roboflow_export(archive, task, 'project', '1', tmp_path / 'storage', registry)
+    assert not (tmp_path / 'storage/annotation-exports/task/project/1').exists()
+    monkeypatch.setattr(import_service, 'session_scope', original)
+    assert import_roboflow_export(archive, task, 'project', '1', tmp_path / 'storage', registry).sample_count == 1
+
+
 def test_imports_segmentation_export_with_polygon_parser(tmp_path: Path) -> None:
     task = TaskConfig(
         task_id="signal-light-segmentation",

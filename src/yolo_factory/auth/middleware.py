@@ -65,7 +65,7 @@ class EarlyAuthMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get('path', '')
-        if not path.startswith('/api/') or path in PUBLIC_PATHS or scope.get('method') == 'OPTIONS':
+        if not path.startswith('/api/') or (path.rstrip('/') or '/') in PUBLIC_PATHS or scope.get('method') == 'OPTIONS':
             await self.app(scope, receive, send)
             return
         request = Request(scope)

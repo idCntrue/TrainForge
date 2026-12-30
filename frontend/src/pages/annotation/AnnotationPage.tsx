@@ -1184,7 +1184,7 @@ export default function AnnotationPage({ tasks, onNavigate, refreshDashboard }: 
     {current && <ClassExampleFromAnnotationModal open={setExampleOpen} image={current} displayNames={displayNames} onCancel={() => setSetExampleOpen(false)} onSaved={(example) => {
       setSetExampleOpen(false)
       if (activeTaskRef.current === example.task_id) setClassExamples((items) => [...items.filter((item) => item.id !== example.id), example])
-      void api.listTaskClassExamples(example.task_id).then((items) => { if (activeTaskRef.current === example.task_id) setClassExamples(items) }).catch(() => undefined)
+      void api.listTaskClassExamples(example.task_id).then((items) => { if (activeTaskRef.current === example.task_id) setClassExamples(items) }).catch(() => message.warning('示例图已保存，但列表刷新失败，请稍后刷新'))
     }} />}
     <Drawer
       title="标注质检"

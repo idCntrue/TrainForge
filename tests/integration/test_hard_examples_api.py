@@ -292,7 +292,7 @@ def test_low_confidence_mining_background_dedup_and_limits(setup):
     assert client.post('/api/inference-runs/run1/low-confidence-mining', json={'low': .5, 'high': .5}).status_code == 422
     assert client.post('/api/inference-runs/run1/low-confidence-mining', json={'max_items': 201}).status_code == 422
     def launch():
-        response = client.post('/api/inference-runs/run1/low-confidence-mining', json={'task_id': 'task1', 'max_items': 2})
+        response = client.post('/api/inference-runs/run1/low-confidence-mining', json={'task_id': 'task1', 'max_items': 3})
         assert response.status_code == 202, response.text
         for _ in range(100):
             job = app.state.job_tracker.get_job(response.json()['job_id'])
@@ -301,10 +301,10 @@ def test_low_confidence_mining_background_dedup_and_limits(setup):
             time.sleep(.05)
         pytest.fail('mining did not finish')
     job = launch()
-    assert job.status == 'completed' and job.payload['created'] == 2
+    assert job.status == 'completed' and job.payload['created'] == 3
     rows = client.get('/api/hard-examples', params={'source_type': 'low_confidence'}).json()['items']
-    assert {row['frame_index'] for row in rows} == {None, 0}
-    assert next(row for row in rows if row['frame_index'] is None)['class_name'] == 'a-low'
+    assert {row['frame_index'] for row in rows} == {None, 0, 2}
+    assert next(row for row in rows if row['frame_index'] is None)['class_name'] == 'a'
     assert all(row['status'] == 'pending' and row['target_frame_id'] is None for row in rows)
-    assert launch().payload['duplicates'] == 2
+    assert launch().payload['duplicates'] == 3
     assert client.get(f"/api/hard-examples/{rows[0]['id']}/lineage").json()['reason'] == '尚无批次'

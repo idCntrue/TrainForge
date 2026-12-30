@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ImageImportBatchError, api, imageImportFailures } from './api'
 
@@ -418,6 +418,7 @@ describe('frame recycle requests', () => {
 })
 
 describe('video upload requests', () => {
+  beforeEach(() => vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200 })))
   it('sends selected browser files as multipart form data', async () => {
     class FakeXMLHttpRequest {
       static instance: FakeXMLHttpRequest
@@ -583,6 +584,7 @@ describe('video upload requests', () => {
 })
 
 describe('cloud file upload requests', () => {
+  beforeEach(() => vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200 })))
   afterEach(() => vi.unstubAllGlobals())
 
   class FakeXMLHttpRequest {
@@ -687,6 +689,7 @@ describe('video collection pagination', () => {
 })
 
 it('sends upload weight source and confirmation in multipart form', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200 }))
   class FakeWeightRequest {
     static instance: FakeWeightRequest
     upload = {}

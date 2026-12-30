@@ -5,6 +5,17 @@ import pytest
 import yaml
 
 from yolo_factory.training.resource_policy import TrainingResourcePolicy
+from yolo_factory.training.ultralytics_adapter import _validate_model
+
+
+def test_weight_task_uses_loaded_metadata_not_filename():
+    from types import SimpleNamespace
+    _validate_model('segment', SimpleNamespace(task='segment'))
+    _validate_model('detect', SimpleNamespace(task='detect'))
+    with pytest.raises(ValueError, match='segment'):
+        _validate_model('segment', SimpleNamespace(task='detect'))
+    with pytest.raises(ValueError, match='detect'):
+        _validate_model('detect', SimpleNamespace(task='segment'))
 from yolo_factory.training.ultralytics_adapter import (
     TrainingMemoryPressure,
     _verify_resume_checkpoint,
@@ -138,6 +149,7 @@ def test_resume_mode_keeps_the_full_option_set_so_a_fallback_never_uses_defaults
         results_dict = {"metrics/mAP50(B)": 0.9}
 
     class FakeModel:
+        task = 'detect'
         def __init__(self) -> None:
             self.callbacks = {}
             self.trainer = type(
@@ -235,6 +247,7 @@ def test_passes_seed_and_deterministic_when_the_manifest_carries_them(tmp_path: 
         results_dict = {"metrics/mAP50(B)": 0.9}
 
     class FakeModel:
+        task = 'detect'
         def __init__(self) -> None:
             self.callbacks = {}
             self.trainer = type("TrainerState", (), {"best": weights / "best.pt", "last": weights / "last.pt"})()
@@ -287,6 +300,7 @@ def test_training_subprocess_records_its_own_environment_fingerprint(tmp_path: P
         results_dict = {"metrics/mAP50(B)": 0.9}
 
     class FakeModel:
+        task = 'detect'
         def __init__(self) -> None:
             self.callbacks = {}
             self.trainer = type("TrainerState", (), {"best": weights / "best.pt", "last": weights / "last.pt"})()
@@ -362,6 +376,7 @@ def test_runs_ultralytics_with_normalized_progress_metrics_and_artifacts(tmp_pat
         epochs = 2
 
     class FakeModel:
+        task = 'segment'
         def __init__(self) -> None:
             self.callbacks = {}
             self.trainer = type("TrainerState", (), {"best": weights / "best.pt", "last": weights / "last.pt"})()
@@ -525,6 +540,7 @@ def test_evaluate_existing_mode_never_calls_train(tmp_path: Path) -> None:
         box = None
 
     class EvaluationModel:
+        task = 'detect'
         def train(self, **kwargs):
             raise AssertionError("evaluation recovery must not train")
 
@@ -560,6 +576,7 @@ def test_passes_explicit_learning_rate_and_optimizer_to_ultralytics(tmp_path: Pa
         results_dict = {"metrics/mAP50-95(M)": 0.6, "metrics/mAP50-95(B)": 0.6}
 
     class FakeModel:
+        task = 'segment'
         def __init__(self) -> None:
             self.callbacks = {}
             self.trainer = type("TrainerState", (), {"best": weights / "best.pt", "last": weights / "last.pt"})()

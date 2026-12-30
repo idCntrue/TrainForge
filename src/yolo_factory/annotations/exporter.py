@@ -24,6 +24,12 @@ class NativeAnnotationExport:
 
 
 def export_reviewed_annotations(task_id: str, export_name: str, storage_root: Path, registry: Registry) -> NativeAnnotationExport:
+    from yolo_factory.frames.selection import batch_lock
+    with batch_lock(storage_root, f'task:{task_id}'):
+        return _export_reviewed_annotations(task_id, export_name, storage_root, registry)
+
+
+def _export_reviewed_annotations(task_id: str, export_name: str, storage_root: Path, registry: Registry) -> NativeAnnotationExport:
     validate_path_component(export_name, "export_name")
     storage_path = storage_root.resolve()
     root = resolve_within(

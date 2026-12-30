@@ -426,7 +426,7 @@ function FalseAlarmTab({ initialRun }: { initialRun: EvaluationRunApiResponse | 
         if (page.items[0]) form.setFieldValue('runId', page.items[0].id)
       })
       .catch((error) => message.error(error instanceof Error ? error.message : '视频推理记录加载失败'))
-    api.tasks().then(setTasks).catch(() => undefined)
+    api.tasks().then(setTasks).catch(() => message.warning('任务列表加载失败，请刷新后重试'))
   }, [form])
 
   const submit = async () => {
@@ -518,12 +518,13 @@ function FalseAlarmTab({ initialRun }: { initialRun: EvaluationRunApiResponse | 
           ? <Alert type={run.status === 'failed' ? 'error' : 'info'} showIcon message={run.status === 'failed' ? '测试失败' : '测试进行中'} description={run.message} />
           : <>
               <div className="evaluation-best">
-                <Statistic title="每小时报警" value={result.totals.alarms_per_hour ?? 0} precision={1} />
+                <Statistic title="每小时报警" value={result.totals.alarms_per_hour ?? '—'} precision={1} />
                 <Statistic title="每千帧报警" value={result.totals.alarms_per_1000_frames ?? "—"} precision={1} />
                 <Statistic title="报警次数" value={result.totals.alarms} />
                 <Statistic title="有检出帧数" value={result.totals.frames_with_detections} />
                 <Statistic title="视频时长" value={result.video.duration_seconds} precision={1} suffix="秒" />
               </div>
+              {result.video.incomplete && <Alert type="warning" showIcon message={`视频未完整处理：实际 ${result.totals.processed_frames ?? '—'} 帧，源文件声明 ${result.video.source_frame_count ?? '—'} 帧；统计基于实际处理帧数。`} />}
               <Table rowKey="class_id" size="small" columns={perClassColumns} dataSource={result.per_class} pagination={false} locale={{ emptyText: '没有任何类别被检出' }} />
               <div className="platform-panel-heading" style={{ marginTop: 16 }}>
                 <div><h3>报警帧</h3><p>{result.alarm_frames_truncated ? '报警太多，只列出前若干帧；勾选后加入负样本' : '勾选误报帧，加入新的标注批次作为负样本'}</p></div>

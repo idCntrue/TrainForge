@@ -134,14 +134,12 @@ def prepare_dataset_view(
     return derived_yaml
 
 
-def _validate_model(task_type: str, base_model: str) -> None:
+def _validate_model(task_type: str, model) -> None:
     if task_type not in {"detect", "segment"}:
         raise ValueError(f"unsupported Ultralytics task: {task_type}")
-    is_segment_model = "-seg" in Path(base_model).stem
-    if task_type == "segment" and not is_segment_model:
-        raise ValueError("segment training requires a segmentation base model")
-    if task_type == "detect" and is_segment_model:
-        raise ValueError("detect training requires a detection base model")
+    actual = getattr(model, "task", None)
+    if actual != task_type:
+        raise ValueError(f"模型任务类型不匹配：需要 {task_type}，权重实际为 {actual or '未知'}")
 
 
 def _metric(results: dict, *keys: str) -> float | None:
@@ -253,8 +251,6 @@ def run_ultralytics(
     execution = manifest["execution"]
     write_runtime_fingerprint(run_directory)
     evaluation_only = spec.get("execution_mode") == "evaluate_existing"
-    if not evaluation_only:
-        _validate_model(spec["task_type"], spec["base_model"])
     source_yaml = Path(manifest["dataset"]["data_yaml_path"])
     data_yaml = prepare_dataset_view(
         source_yaml,
@@ -267,6 +263,7 @@ def run_ultralytics(
 
         yolo_factory = YOLO
     model = yolo_factory(spec["base_model"])
+    _validate_model(spec["task_type"], model)
     if evaluation_only:
         weight = Path(spec["base_model"])
         if not weight.is_file() or weight.stat().st_size == 0:

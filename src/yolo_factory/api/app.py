@@ -261,6 +261,12 @@ def _upload_byte_limit(environment=os.environ) -> int:
 # AI credentials, or any dotfile.  Everything else under the storage root
 # (training plots, weights, exported ONNX, frame images) stays downloadable.
 _SERVABLE_BLOCKED_ROOTS = frozenset({"registry"})
+_SERVABLE_ALLOWED_ROOTS = frozenset({
+    "training-runs", "model-weights", "models", "model-versions", "imported-models",
+    "frame-batches", "dataset-releases", "inference-runs", "evaluations", "evaluation-runs",
+    "reports", "delivery-reports", "raw-videos", "imports", "annotation-exports",
+    "task-class-examples", "thumbnails", "video-collections",
+})
 _SERVABLE_BLOCKED_SUFFIXES = frozenset(
     {".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".key", ".pem", ".env"}
 )
@@ -274,6 +280,8 @@ def _servable_path(root: Path, path: str) -> Path:
         relative = candidate.relative_to(root)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="artifact is outside the storage root") from exc
+    if not relative.parts or relative.parts[0] not in _SERVABLE_ALLOWED_ROOTS:
+        raise HTTPException(status_code=403, detail="artifact path is not downloadable")
     if relative.parts and relative.parts[0] in _SERVABLE_BLOCKED_ROOTS:
         raise HTTPException(status_code=403, detail="artifact path is not downloadable")
     if any(part.startswith(".") for part in relative.parts):
@@ -1542,6 +1550,11 @@ def create_app(
 
     @app.patch("/api/tasks/{task_id}", response_model=TaskSummary)
     def update_task(task_id: str, req: TaskUpdateRequest, request: Request) -> TaskSummary:
+        from yolo_factory.frames.selection import batch_lock
+        with batch_lock(root, f'task:{task_id}'):
+            return update_task_locked(task_id, req, request)
+
+    def update_task_locked(task_id: str, req: TaskUpdateRequest, request: Request) -> TaskSummary:
         config_path = task_configs / f"{task_id}.yaml"
         old_config = None
         config_written = False

@@ -70,6 +70,7 @@ def test_health_stays_public(storage: Path, monkeypatch) -> None:
     client = TestClient(app)
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/health/details").status_code == 401
+    assert client.get('/api/health/', follow_redirects=False).status_code in (200, 307, 308)
 
 
 def test_api_docs_are_disabled_by_default(storage: Path, monkeypatch) -> None:
