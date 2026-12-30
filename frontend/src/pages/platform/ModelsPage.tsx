@@ -78,11 +78,13 @@ export default function ModelsPage() {
   useEffect(() => {
     if (!selected || !gateRunning) return
     let active = true
+    let warned = false
     let timer: number | undefined
     const tick = async () => {
       try {
         const state = await api.getModelGateStatus(selected.id)
         if (!active) return
+        warned = false
         if (state.running) {
           timer = window.setTimeout(tick, 4000)
           return
@@ -99,7 +101,10 @@ export default function ModelsPage() {
         if (report) setGateReport(report)
         if (runs) setGateRuns(runs)
       } catch {
-        if (active) timer = window.setTimeout(tick, 4000)
+        if (active) {
+          if (!warned) { warned = true; message.warning('门禁状态刷新失败，正在重试') }
+          timer = window.setTimeout(tick, 4000)
+        }
       }
     }
     timer = window.setTimeout(tick, 4000)

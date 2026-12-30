@@ -116,6 +116,19 @@ def test_artifact_rejects_unknown_storage_directory(storage: Path, monkeypatch) 
     assert client.get('/api/artifacts', params={'path': 'internal/settings.json'}).status_code == 403
 
 
+def test_artifact_rejects_symlink_outside_storage(storage: Path, monkeypatch) -> None:
+    client = member_client(storage, monkeypatch)
+    outside = storage.parent / 'outside-secret.txt'
+    outside.write_text('secret', encoding='utf-8')
+    link = storage / 'training-runs' / 'link.txt'
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip('symbolic links unavailable')
+    assert client.get('/api/artifacts', params={'path': 'training-runs/link.txt'}).status_code == 403
+
+
 def test_normal_training_artifacts_stay_readable(storage: Path, monkeypatch) -> None:
     client = member_client(storage, monkeypatch)
     artifact = storage / "training-runs" / "run-1" / "results.csv"
