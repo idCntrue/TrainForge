@@ -4217,9 +4217,16 @@ def create_app(
         except (GeometryError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    def require_imported_pt_operator(model_source: str, request: Request) -> None:
+        if model_source.strip().startswith('imported_model:'):
+            model = imported_model_repository.get(model_source.strip().split(':', 1)[1])
+            if model is not None and model.artifact_format == 'pt':
+                require_operator(request)
+
     @app.post("/api/annotation-images/{frame_id}/detect", response_model=AnnotationDetectResponse)
     @heavy_operation("detect")
-    def suggest_annotation_with_model(frame_id: str, req: AnnotationDetectRequest) -> AnnotationDetectResponse:
+    def suggest_annotation_with_model(frame_id: str, req: AnnotationDetectRequest, request: Request) -> AnnotationDetectResponse:
+        require_imported_pt_operator(req.model_source, request)
         try:
             image = annotation_repository.get_required(frame_id)
         except KeyError as exc:
@@ -4289,7 +4296,8 @@ def create_app(
             raise HTTPException(status_code=404, detail="task not found") from exc
 
     @app.post("/api/frame-batches/{batch_id}/prelabel")
-    def start_batch_prelabel(batch_id: str, req: PrelabelStartRequest) -> dict:
+    def start_batch_prelabel(batch_id: str, req: PrelabelStartRequest, request: Request) -> dict:
+        require_imported_pt_operator(req.model_source, request)
         if (work := competing_model_work(include_prelabel=False)) is not None:
             raise HTTPException(
                 status_code=409,

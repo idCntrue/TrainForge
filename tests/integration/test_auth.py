@@ -391,6 +391,14 @@ def test_uploaded_weight_endpoints_require_operator(storage: Path, monkeypatch) 
     weight = {'base_model_file': ('weights.pt', b'weights', 'application/octet-stream')}
     assert member.post('/api/training-runs/upload', data=fields, files=weight).status_code == 403
     assert admin.post('/api/training-runs/upload', data=fields, files=weight).status_code != 403
+    app.state.imported_model_repository.create(model_id='outside', name='external', task_type='detect',
+        artifact_format='pt', original_name='external.pt', artifact_path=str(storage / 'external.pt'),
+        size_bytes=1, sha256='a' * 64, class_names=('x',))
+    source = {'model_source': 'imported_model:outside'}
+    assert member.post('/api/frame-batches/missing/prelabel', json=source).status_code == 403
+    assert member.post('/api/annotation-images/missing/detect', json=source | {'revision': 0}).status_code == 403
+    assert member.post('/api/inference-runs', json={'imported_model_id': 'outside', 'mode': 'image',
+        'runtime': 'pt', 'sources': ['missing.jpg']}).status_code == 403
 
 
 def test_member_cannot_read_audit_after_password_change(storage: Path, monkeypatch) -> None:
