@@ -138,6 +138,23 @@ def test_purge_rejects_same_name_with_different_content(tmp_path: Path) -> None:
         assert session.get(FrameAsset, "frame") is not None
 
 
+def test_purge_missing_file_does_not_abort_other_rows(tmp_path: Path) -> None:
+    recycle, registry = _recycle_bin(tmp_path)
+    recycle.trash(["frame"])
+    with session_scope(registry) as session:
+        session.add(FrameAsset(id="missing", batch_id="batch", video_id="video",
+            stored_path="frame-batches/task/batch/selected/missing.jpg",
+            storage_key="frame-batches/task/batch/selected/missing.jpg",
+            sha256=hashlib.sha256(b"missing").hexdigest(), timestamp_ms=1,
+            frame_index=1, status="selected", lifecycle_status="trashed"))
+    result = recycle.purge(["frame", "missing"])
+    assert result.deleted_count == 1
+    assert len(result.failed_keys) == 1
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame") is None
+        assert session.get(FrameAsset, "missing") is not None
+
+
 def test_purge_restores_file_when_database_commit_fails(tmp_path: Path, monkeypatch) -> None:
     from sqlalchemy.orm import Session
     recycle, registry = _recycle_bin(tmp_path)
@@ -194,6 +211,25 @@ def test_rejected_purge_restores_file_if_commit_fails(tmp_path: Path, monkeypatc
     assert image.read_bytes() == b"image"
     with session_scope(registry) as session:
         assert session.get(FrameAsset, "frame") is not None
+
+
+def test_rejected_purge_missing_file_is_reported_per_item(tmp_path: Path) -> None:
+    recycle, registry = _recycle_bin(tmp_path)
+    with session_scope(registry) as session:
+        session.execute(AnnotationShapeRecord.__table__.delete())
+        session.execute(AnnotationImageRecord.__table__.delete())
+        session.get(FrameAsset, "frame").status = "rejected"
+        session.add(FrameAsset(id="missing", batch_id="batch", video_id="video",
+            stored_path="frame-batches/task/batch/rejected/duplicate/missing.jpg",
+            storage_key="frame-batches/task/batch/rejected/duplicate/missing.jpg",
+            sha256=hashlib.sha256(b"missing").hexdigest(), timestamp_ms=1,
+            frame_index=1, status="rejected", lifecycle_status="active"))
+    result = recycle.purge_rejected("batch", confirm_count=2)
+    assert result.deleted_count == 1
+    assert len(result.failed_keys) == 1
+    with session_scope(registry) as session:
+        assert session.get(FrameAsset, "frame") is None
+        assert session.get(FrameAsset, "missing") is not None
 
 
 def test_purge_preserves_a_file_still_referenced_by_another_frame(tmp_path: Path) -> None:
