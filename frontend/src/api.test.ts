@@ -724,6 +724,14 @@ describe('training weight candidate requests', () => {
   })
 })
 
+it('requests one bounded page of mixed inference source items', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ items: [], total: 0 }) })
+  vi.stubGlobal('fetch', fetchMock)
+  await api.getInferenceRunItems('run 1', 2, 50, 50)
+  expect(fetchMock.mock.calls[0][0]).toBe('/api/inference-runs/run%201/items?source_index=2&offset=50&limit=50')
+  vi.unstubAllGlobals()
+})
+
 
 describe('uploaded weight inspection request', () => {
   afterEach(() => vi.unstubAllGlobals())

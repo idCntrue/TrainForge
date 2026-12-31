@@ -29,7 +29,7 @@ _ITEMS_START = re.compile(r'"items"\s*:\s*\[')
 DEFAULT_ALARM_FRAME_LIMIT = 200
 
 
-def iter_result_items(path: Path | str, *, chunk_size: int = 1 << 20) -> Iterator[dict[str, Any]]:
+def iter_result_items(path: Path | str, *, chunk_size: int = 1 << 20, tail_callback=None, max_item_chars: int | None = None) -> Iterator[dict[str, Any]]:
     """Stream the ``items`` array of an inference result without loading it all.
 
     A 3521-frame video result is ~60 MB; ``json.loads`` on it materialises
@@ -55,6 +55,8 @@ def iter_result_items(path: Path | str, *, chunk_size: int = 1 << 20) -> Iterato
                 position += 1
             if position < len(buffer):
                 if buffer[position] == "]":
+                    if tail_callback is not None:
+                        tail_callback(buffer[position + 1:], stream)
                     return
                 try:
                     item, end = decoder.raw_decode(buffer, position)
@@ -65,6 +67,8 @@ def iter_result_items(path: Path | str, *, chunk_size: int = 1 << 20) -> Iterato
                     if not chunk:
                         raise ValueError(f"result file ended inside an item: {path}") from None
                     buffer = buffer[position:] + chunk
+                    if max_item_chars is not None and len(buffer) > max_item_chars:
+                        raise ValueError('inference result item is too large')
                     position = 0
                     continue
                 yield item

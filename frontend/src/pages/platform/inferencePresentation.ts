@@ -6,6 +6,10 @@ export interface InferenceModelOption {
   task: TaskType
 }
 
+export function includeInferenceItemsForPreview(mode: InferenceMode): boolean {
+  return mode !== 'mixed'
+}
+
 export function selectInitialInferenceModel(
   models: InferenceModelOption[],
   preferredTask: TaskType,

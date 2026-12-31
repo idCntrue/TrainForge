@@ -696,6 +696,7 @@ _ITEM_MARKER = b'"source":'
 _DETECTION_MARKER = b'"confidence":'
 _SPEED_PATTERN = re.compile(rb'"inference":\s*([0-9.eE+-]+)')
 _VIDEO_RESULT_SCAN_CACHE: dict[tuple[str, int, int], dict] = {}
+_MIXED_RESULT_SCAN_CACHE: dict[tuple[str, int, int], dict] = {}
 
 
 def _scan_video_result(path: Path) -> dict:
@@ -764,14 +765,26 @@ def _inference_response(run: dict, *, include_result: bool = True, include_items
     if include_result and run["result_path"]:
         result_path = Path(run["result_path"])
         if result_path.is_file():
-            if run.get("mode") == "video" and not include_items:
+            if run.get('mode') == 'mixed' and (not include_items or result_path.stat().st_size > 1024 * 1024):
+                from yolo_factory.inference.result_stream import summarize_mixed
+                stat = result_path.stat()
+                key = (str(result_path), stat.st_mtime_ns, stat.st_size)
+                try:
+                    if key not in _MIXED_RESULT_SCAN_CACHE:
+                        summary = summarize_mixed(result_path, run)
+                        if len(_MIXED_RESULT_SCAN_CACHE) >= 16:
+                            _MIXED_RESULT_SCAN_CACHE.clear()
+                        _MIXED_RESULT_SCAN_CACHE[key] = summary
+                    result = _MIXED_RESULT_SCAN_CACHE[key]
+                except (OSError, ValueError, TypeError) as exc:
+                    raise HTTPException(status_code=409, detail='推理结果文件损坏或无法读取') from exc
+            elif run.get("mode") == "video" and not include_items:
                 result = _video_result_summary(run)
             else:
-                result = json.loads(result_path.read_text(encoding="utf-8"))
-                if run.get("mode") == "mixed" and not include_items:
-                    result["item_count"] = len(result.get("items") or [])
-                    result["items"] = []
-                    result["items_truncated"] = True
+                try:
+                    result = json.loads(result_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise HTTPException(status_code=409, detail='推理结果文件损坏或无法读取') from exc
     return InferenceRunResponse(**run, result=result)
 
 
@@ -3479,6 +3492,42 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="inference run not found") from exc
 
+    @app.get('/api/inference-runs/{run_id}/items')
+    def inference_run_items(run_id: str, source_index: int = Query(ge=0),
+                            offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100)) -> dict:
+        from yolo_factory.evaluation.false_alarm import iter_result_items
+        try:
+            run = inference_repository.get_required(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='inference run not found') from exc
+        if run.get('mode') != 'mixed' or not run.get('result_path'):
+            raise HTTPException(status_code=404, detail='混合推理结果不存在')
+        result = _inference_response(run, include_items=False).result
+        sources = (result or {}).get('sources') or []
+        if source_index >= len(sources):
+            raise HTTPException(status_code=404, detail='素材不存在')
+        source = sources[source_index]
+        start, total = source['item_start'], source['item_count']
+        page = []
+        page_bytes = 0
+        try:
+            for index, item in enumerate(iter_result_items(Path(run['result_path']), max_item_chars=16 * 1024 * 1024)):
+                if index >= start + min(total, offset + limit):
+                    break
+                if index >= start + offset:
+                    if item.get('source') != source.get('source'):
+                        raise ValueError('mixed inference source item range is inconsistent')
+                    item_bytes = len(json.dumps(item, ensure_ascii=False).encode('utf-8'))
+                    if page_bytes + item_bytes > 2 * 1024 * 1024:
+                        if not page:
+                            raise HTTPException(status_code=413, detail='单条推理结果过大，无法分页显示')
+                        break
+                    page.append(item)
+                    page_bytes += item_bytes
+        except (OSError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail='推理结果文件损坏或无法读取') from exc
+        return {'source_index': source_index, 'offset': offset, 'limit': limit, 'total': total, 'items': page}
+
     @app.post("/api/inference-runs/{run_id}/refresh", response_model=InferenceRunResponse)
     def refresh_inference_run(run_id: str) -> InferenceRunResponse:
         try:
@@ -3487,7 +3536,7 @@ def create_app(
                 if hasattr(local_inference_executor, "refresh")
                 else inference_repository.get_required(run_id)
             )
-            return _inference_response(run, include_items=run.get("mode") != "video")
+            return _inference_response(run, include_items=run.get("mode") not in {"video", "mixed"})
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="inference run not found") from exc
 

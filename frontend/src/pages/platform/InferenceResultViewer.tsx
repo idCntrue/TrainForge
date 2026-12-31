@@ -53,15 +53,31 @@ export function InferenceResultViewer({
   const [activeFrameIndex, setActiveFrameIndex] = useState<number | null>(null)
   const [manualFrame, setManualFrame] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [pageOffset, setPageOffset] = useState(0)
+  const [itemPage, setItemPage] = useState<(Awaited<ReturnType<typeof api.getInferenceRunItems>> & { runId: string }) | null>(null)
+  const [pageError, setPageError] = useState('')
+  const [pageLoading, setPageLoading] = useState(false)
+  const [pageRetry, setPageRetry] = useState(0)
   const touchStartX = useRef<number | null>(null)
   const thumbnailRefs = useRef<Array<HTMLButtonElement | null>>([])
   const resultCount = run.results.length
   const navigable = run.mode === 'mixed' ? resultCount > 1 : canNavigateInferenceResults(run.mode, resultCount)
   const safeIndex = clampInferenceResultIndex(activeIndex, resultCount)
-  const activeResult = run.results[safeIndex]
+  const baseResult = run.results[safeIndex]
 
   useEffect(() => setActiveIndex(0), [run.id])
   useEffect(() => { setActiveFrameIndex(null); setManualFrame(false) }, [run.id, activeIndex])
+  useEffect(() => { setPageOffset(0); setItemPage(null); setPageError('') }, [run.id, safeIndex])
+  useEffect(() => {
+    if (!baseResult?.itemsTruncated || baseResult.status === 'failed' || baseResult.sourceIndex == null) return
+    let cancelled = false
+    setPageLoading(true); setPageError(''); setItemPage(null)
+    api.getInferenceRunItems(run.id, baseResult.sourceIndex, pageOffset, 50)
+      .then((result) => { if (!cancelled) setItemPage({ ...result, runId: run.id }) })
+      .catch((error) => { if (!cancelled) setPageError(error instanceof Error ? error.message : '逐素材结果加载失败') })
+      .finally(() => { if (!cancelled) setPageLoading(false) })
+    return () => { cancelled = true }
+  }, [run.id, safeIndex, baseResult?.sourceIndex, baseResult?.itemsTruncated, baseResult?.status, pageOffset, pageRetry])
   useEffect(() => {
     setActiveIndex((current) => clampInferenceResultIndex(current, resultCount))
   }, [resultCount])
@@ -70,9 +86,20 @@ export function InferenceResultViewer({
     thumbnailRefs.current[safeIndex]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [navigable, safeIndex])
 
-  if (!activeResult) {
+  if (!baseResult) {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="推理完成，当前阈值下未产生结果项" />
   }
+
+  const page = itemPage?.runId === run.id && itemPage.source_index === baseResult.sourceIndex ? itemPage : null
+  const first = page?.items[0]
+  const activeResult = page ? {
+    ...baseResult,
+    frames: baseResult.kind === 'video' ? page.items.map((item, index) => ({ index: page.offset + index, detections: item.detections.length })) : undefined,
+    rawItems: page.items,
+    detectionItems: baseResult.kind === 'image' ? (first?.detections ?? []).map((detection) => ({ classId: detection.class_id, className: detection.class_name, confidence: detection.confidence, box: detection.box, polygon: detection.polygon })) : [],
+    rawOnnxOutput: first?.raw_onnx_output && { input: first.raw_onnx_output.input, outputs: first.raw_onnx_output.outputs, previewLimit: first.raw_onnx_output.preview_limit },
+    rawOnnxOutputError: first?.raw_onnx_output_error,
+  } : baseResult
 
   const selectResult = (index: number) => setActiveIndex(clampInferenceResultIndex(index, resultCount))
   const previewKind = activeResult.kind ? (activeResult.mediaPath ? activeResult.kind : 'none') : getInferencePreviewKind(run.mode, activeResult.mediaPath)
@@ -224,6 +251,7 @@ export function InferenceResultViewer({
         </Tooltip>
       })}
     </div>}
+    {baseResult.itemsTruncated && baseResult.status !== 'failed' && <div className="inference-frame-details" aria-live="polite">{pageLoading ? '正在加载素材明细…' : pageError ? <span>明细加载失败：{pageError} <Button size="small" onClick={() => setPageRetry((value) => value + 1)}>重试</Button></span> : page && <>明细 {page.total ? page.offset + 1 : 0}–{page.offset + page.items.length} / {page.total} <Button size="small" disabled={page.offset === 0} onClick={() => setPageOffset(Math.max(0, page.offset - 50))}>上一页</Button> <Button size="small" disabled={page.offset + page.items.length >= page.total} onClick={() => setPageOffset(page.offset + page.items.length)}>下一页</Button></>}</div>}
     {activeResult.kind === 'video' && !!activeResult.frames?.length && <details className="inference-frame-details"><summary>逐帧检出明细（{activeResult.frames.length} 帧）</summary><div>{manualFrame && <Button size="small" onClick={() => { setManualFrame(false); setActiveFrameIndex(null) }}>跟随播放位置</Button>}{activeResult.frames.map((frame) => <div key={frame.index}><Button size="small" type={activeFrameIndex === frame.index ? 'primary' : 'text'} onClick={() => { setManualFrame(true); setActiveFrameIndex(frame.index) }}>第 {frame.index + 1} 帧 · 检出 {frame.detections}</Button></div>)}</div></details>}
     {activeResult.kind !== 'video' && activeResult.detectionItems.length > 0 && <div className="inference-detection-list">{activeResult.detectionItems.map((item, index) => <div key={index}>{item.className} · {(item.confidence * 100).toFixed(1)}%</div>)}</div>}
     <Drawer title="推理原始结构" open={inspectorOpen} onClose={() => setInspectorOpen(false)} width={640} destroyOnHidden>

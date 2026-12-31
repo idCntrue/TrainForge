@@ -525,6 +525,47 @@ def test_video_detail_can_skip_per_frame_items(tmp_path: Path) -> None:
         assert result["average_inference_ms"] == pytest.approx(1.5)
 
 
+def test_mixed_summary_and_source_item_pagination(tmp_path: Path) -> None:
+    storage = _storage(tmp_path)
+    inputs = storage / 'imports' / 'inputs'
+    inputs.mkdir(parents=True)
+    paths = [inputs / 'a.jpg', inputs / 'b.mp4']
+    for path in paths:
+        path.write_bytes(b'input')
+    with TestClient(create_app(storage_root=storage, training_engine='simulation', model_gate_executor=PassingGates(), inference_executor=PassingInference())) as client:
+        model_id = _published_model(client)
+        created = client.post('/api/inference-runs', json={'model_version_id': model_id, 'mode': 'mixed', 'runtime': 'pt', 'sources': list(map(str, paths)), 'confidence': .25}).json()
+        path = Path(created['result_path'])
+        items = [{'source': str(paths[0]), 'index': 0, 'detections': []}] + [
+            {'source': str(paths[1]), 'index': i + 1, 'detections': [{'confidence': .5}], 'speed': {'inference': 2}} for i in range(7)]
+        sources = [dict(index=i, kind='image' if i == 0 else 'video', source=str(source), status='completed', error=None,
+                        item_indexes=[0] if i == 0 else list(range(1, 8)), detections_count=0 if i == 0 else 7,
+                        frame_count=None if i == 0 else 7, media_path=None, duration_ms=1) for i, source in enumerate(paths)]
+        path.write_text(json.dumps({'items': items, 'media': [], 'sources': sources}), encoding='utf-8')
+        summary = client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'false'})
+        assert summary.status_code == 200, summary.text
+        result = summary.json()['result']
+        assert result['items'] == [] and result['item_count'] == 8 and result['detection_count'] == 7
+        assert result['sources'][1]['item_indexes'] == [] and result['sources'][1]['item_count'] == 7
+        page = client.get(f"/api/inference-runs/{created['id']}/items", params={'source_index': 1, 'offset': 2, 'limit': 2}).json()
+        assert page['total'] == 7 and [item['index'] for item in page['items']] == [3, 4]
+        assert client.get(f"/api/inference-runs/{created['id']}/items", params={'source_index': 2}).status_code == 404
+        assert client.get(f"/api/inference-runs/{created['id']}/items", params={'source_index': 1, 'offset': 50}).json()['items'] == []
+        assert client.get(f"/api/inference-runs/{created['id']}/items", params={'source_index': 1, 'limit': 101}).status_code == 422
+        sources[1]['item_indexes'] = list(range(50000))
+        path.write_text(json.dumps({'items': items, 'media': [], 'sources': sources}), encoding='utf-8')
+        legacy = client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'false'})
+        assert legacy.status_code == 200 and legacy.json()['result']['sources'][1]['item_count'] == 7
+        assert len(legacy.content) < 10000
+        items[0]['padding'] = 'x' * (1024 * 1024)
+        path.write_text(json.dumps({'items': items, 'media': [], 'sources': sources}), encoding='utf-8')
+        bounded = client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'true'})
+        assert bounded.status_code == 200 and bounded.json()['result']['items_truncated'] is True
+        assert len(bounded.content) < 10000
+        path.write_text('{"items": [broken', encoding='utf-8')
+        assert client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'false'}).status_code == 409
+
+
 def test_history_page_paginates_filters_and_skips_results(tmp_path: Path) -> None:
     storage = _storage(tmp_path)
     inputs = storage / "imports" / "inputs"

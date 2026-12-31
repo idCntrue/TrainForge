@@ -1003,7 +1003,7 @@ export interface InferenceRunApiResponse {
   output_directory: string | null
   result_path: string | null
   result: {
-    sources?: Array<{ index: number; kind: 'image' | 'video'; source: string; status: 'completed' | 'failed'; error: string | null; item_indexes: number[]; detections_count: number; frame_count: number | null; media_path: string | null; duration_ms: number | null }>
+    sources?: Array<{ index: number; kind: 'image' | 'video'; source: string; status: 'completed' | 'failed'; error: string | null; item_indexes: number[]; item_start?: number; item_count?: number; detections_count: number; frame_count: number | null; media_path: string | null; duration_ms: number | null }>
     items?: Array<{ source: string; detections: InferenceDetectionApiResponse[]; speed?: { inference?: number }; media_path?: string | null; raw_onnx_output?: RawOnnxOutputApiResponse; raw_onnx_output_error?: string }>
     media?: string[]
     // 视频结果可以只返回汇总（include_items=false），不返回逐帧明细
@@ -1942,6 +1942,7 @@ export const api = {
     return getJson<InferenceRunPage>(`/inference-runs/page${suffix ? `?${suffix}` : ''}`, signal)
   },
   getInferenceRun: (id: string, includeItems = true) => getJson<InferenceRunApiResponse>(`/inference-runs/${id}?include_items=${includeItems}`),
+  getInferenceRunItems: (id: string, sourceIndex: number, offset = 0, limit = 50) => getJson<{ source_index: number; offset: number; limit: number; total: number; items: NonNullable<NonNullable<InferenceRunApiResponse['result']>['items']> }>(`/inference-runs/${encodeURIComponent(id)}/items?source_index=${sourceIndex}&offset=${offset}&limit=${limit}`),
   createInferenceRun: (input: CreateInferenceRunApiRequest) => postJson<InferenceRunApiResponse>('/inference-runs', input),
   uploadInferenceRun: (input: Omit<CreateInferenceRunApiRequest, 'sources'>, files: File[], onProgress?: (percent: number) => void) => {
     const form = new FormData()

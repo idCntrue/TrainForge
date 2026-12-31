@@ -130,6 +130,9 @@ export interface CreateInferenceRunInput {
 }
 
 export interface InferenceResult {
+  sourceIndex?: number
+  itemsTruncated?: boolean
+  itemCount?: number
   sourceName: string
   detections: number
   detectionItems: InferenceDetection[]

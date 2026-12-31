@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   canNavigateInferenceResults,
+  includeInferenceItemsForPreview,
   canInspectInferenceRawOutput,
   clampInferenceResultIndex,
   formatRunDuration,
@@ -22,6 +23,12 @@ const publishedModels = [
   { id: 'segment-model', task: 'segment' as const },
   { id: 'detect-model', task: 'detect' as const },
 ]
+
+it('loads mixed preview as a summary while keeping existing modes unchanged', () => {
+  expect(includeInferenceItemsForPreview('mixed')).toBe(false)
+  expect(includeInferenceItemsForPreview('video')).toBe(true)
+  expect(includeInferenceItemsForPreview('image')).toBe(true)
+})
 
 describe('inference model selection', () => {
   it('selects the available segment model when detect has no published model', () => {

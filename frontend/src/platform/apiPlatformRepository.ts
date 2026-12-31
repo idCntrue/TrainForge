@@ -53,6 +53,7 @@ export function mapInference(run: InferenceRunApiResponse): InferenceRun {
     const first = frames[0]
     return {
       sourceName: source.source, kind: source.kind, status: source.status, error: source.error,
+      sourceIndex: source.index, itemsTruncated: !!truncated, itemCount: source.item_count,
       detections: source.detections_count, frameCount: source.frame_count,
       frames: source.kind === 'video' ? frames.map((item, index) => ({ index, detections: item.detections.length })) : undefined,
       rawItems: frames,

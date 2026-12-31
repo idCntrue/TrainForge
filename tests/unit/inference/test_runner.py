@@ -273,6 +273,12 @@ def test_onnx_manifest_runs_without_importing_ultralytics(tmp_path: Path, monkey
 def test_mixed_sources_continue_after_failure_and_preserve_order(tmp_path: Path, monkeypatch, runtime: str) -> None:
     manifest = {"run_id": "mixed-1", "runtime": runtime, "mode": "mixed", "sources": ["a.jpg", "broken.mp4", "b.mp4"]}
     original_run = runner_module.run
+    original_read = Path.read_text
+
+    def guarded_read(path, *args, **kwargs):
+        if path.name == 'result.json':
+            raise AssertionError('mixed runner must not load a complete child result')
+        return original_read(path, *args, **kwargs)
 
     def fake_run(path):
         child = json.loads(path.read_text(encoding="utf-8"))
@@ -289,8 +295,9 @@ def test_mixed_sources_continue_after_failure_and_preserve_order(tmp_path: Path,
     monkeypatch.setattr(runner_module, "run", fake_run)
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(Path, 'read_text', guarded_read)
     assert original_run(path) == 0
-    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    result = json.loads(original_read(tmp_path / "result.json", encoding="utf-8"))
     assert [source["status"] for source in result["sources"]] == ["completed", "failed", "completed"]
     assert "cannot open" in result["sources"][1]["error"]
     assert result["sources"][2]["item_indexes"] == [1, 2]

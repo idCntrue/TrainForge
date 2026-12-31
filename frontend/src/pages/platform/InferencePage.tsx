@@ -10,6 +10,7 @@ import { MobileRecordCard } from '../../components/mobile/MobileRecordCard'
 import { PageHeader } from '../../components/platform/PageHeader'
 import { platformRepository } from '../../platform/repository'
 import { mapInference } from '../../platform/apiPlatformRepository'
+import { includeInferenceItemsForPreview } from './inferencePresentation'
 import type { InferenceMode, InferenceRun, ModelArtifact, TaskType } from '../../platform/types'
 import { startAdaptivePolling } from '../../polling'
 import { useMobileViewport } from '../../responsive/useMobileViewport'
@@ -237,7 +238,7 @@ export default function InferencePage() {
     }
     setDetailLoading(true)
     try {
-      const detail = await api.getInferenceRun(item.id, true)
+      const detail = await api.getInferenceRun(item.id, includeInferenceItemsForPreview(item.mode))
       if (previewRequests.current.isCurrent(requestId)) setRun(mapInference(detail))
     } catch (error) {
       if (!previewRequests.current.isCurrent(requestId)) return
@@ -252,7 +253,7 @@ export default function InferencePage() {
     if (!id) return
     const requestId = previewRequests.current.start()
     setWorkspaceTab('result'); setDetailLoading(true); setDetailError(undefined)
-    api.getInferenceRun(id, true).then((detail) => {
+    api.getInferenceRun(id, false).then(async (summary) => summary.mode === 'mixed' ? summary : api.getInferenceRun(id, true)).then((detail) => {
       if (!previewRequests.current.isCurrent(requestId)) return
       retryTarget.current = { id: detail.id, mode: detail.mode, status: detail.status }
       setRun(mapInference(detail))

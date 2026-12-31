@@ -125,4 +125,15 @@ describe('API platform repository', () => {
     expect(run.results[1]).toMatchObject({ kind: 'video', frameCount: 2, frames: [{ index: 0, detections: 0 }, { index: 1, detections: 0 }] })
     expect(run.results[2]).toMatchObject({ status: 'failed', error: '视频损坏' })
   })
+
+  it('maps mixed summaries without pretending that frame details were loaded', () => {
+    const run = mapInference({ ...inference, mode: 'mixed', sources: ['a.jpg', 'b.mp4'], result: {
+      items: [], items_truncated: true, item_count: 102, detection_count: 5, media: [],
+      sources: [
+        { index: 0, kind: 'image', source: 'a.jpg', status: 'completed', error: null, item_indexes: [], item_count: 1, detections_count: 1, frame_count: null, media_path: 'a.out', duration_ms: 1 },
+        { index: 1, kind: 'video', source: 'b.mp4', status: 'completed', error: null, item_indexes: [], item_count: 101, detections_count: 4, frame_count: 101, media_path: 'b.out', duration_ms: 2 },
+      ],
+    } })
+    expect(run.results[1]).toMatchObject({ sourceIndex: 1, itemCount: 101, itemsTruncated: true, frames: [], detections: 4 })
+  })
 })

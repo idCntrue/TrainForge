@@ -25,7 +25,7 @@ class _FrameResultSpool:
         json.dump(item, self.stream, ensure_ascii=False)
         self.count += 1
 
-    def publish(self, path: Path, manifest: dict, media: list[str]) -> None:
+    def publish(self, path: Path, manifest: dict, media: list[str], sources: list[dict] | None = None) -> None:
         temporary = path.with_suffix('.json.tmp')
         try:
             with temporary.open('w', encoding='utf-8') as output:
@@ -33,7 +33,22 @@ class _FrameResultSpool:
                 output.write(json.dumps(prefix, ensure_ascii=False)[:-1] + ',"items":[')
                 self.stream.seek(0)
                 shutil.copyfileobj(self.stream, output)
-                output.write('],"media":' + json.dumps(media, ensure_ascii=False) + '}')
+                output.write('],"media":' + json.dumps(media, ensure_ascii=False))
+                if sources is not None:
+                    output.write(',"sources":[')
+                    for index, source in enumerate(sources):
+                        if index:
+                            output.write(',')
+                        fields = {key: value for key, value in source.items() if key != 'item_indexes'}
+                        output.write(json.dumps(fields, ensure_ascii=False)[:-1] + ',"item_indexes":[')
+                        start, count = source['item_start'], source['item_count']
+                        for offset in range(count):
+                            if offset:
+                                output.write(',')
+                            output.write(str(start + offset))
+                        output.write(']}')
+                    output.write(']')
+                output.write('}')
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -303,7 +318,9 @@ def _run_mixed(manifest: dict, progress_path: Path) -> int:
     root = progress_path.parent
     annotated = root / "outputs" / "annotated"
     annotated.mkdir(parents=True, exist_ok=True)
-    items, media, summaries = [], [], []
+    from yolo_factory.evaluation.false_alarm import iter_result_items
+    from yolo_factory.inference.result_stream import _tail_metadata
+    items, media, summaries = _FrameResultSpool(), [], []
     original_emit = _emit
     sources = manifest["sources"]
     video_extensions = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
@@ -316,7 +333,8 @@ def _run_mixed(manifest: dict, progress_path: Path) -> int:
         child_manifest.write_text(json.dumps(single, ensure_ascii=False), encoding="utf-8")
         started = time.monotonic()
         summary = {"index": index, "kind": kind, "source": source, "status": "failed", "error": None,
-                   "item_indexes": [], "detections_count": 0, "frame_count": None, "media_path": None, "duration_ms": None}
+                   "item_start": items.count, "item_count": 0, "detections_count": 0, "frame_count": None, "media_path": None, "duration_ms": None}
+        checkpoint, old_count = None, items.count
         original_emit(progress_path, "running", 5 + 90 * index / len(sources), f"处理第 {index + 1}/{len(sources)} 个素材：{Path(source).name}")
 
         def child_emit(path, status, progress, message):
@@ -329,30 +347,37 @@ def _run_mixed(manifest: dict, progress_path: Path) -> int:
             code = run(child_manifest)
             if code != 0:
                 raise RuntimeError(f"inference returned exit code {code}")
-            result = json.loads((workspace / "result.json").read_text(encoding="utf-8"))
-            child_items = result.get("items") or []
-            child_media = result.get("media") or []
-            if not child_items:
+            result_path = workspace / 'result.json'
+            metadata = {}
+            def tail(initial, stream):
+                metadata.update(_tail_metadata(initial, stream))
+            child_count = sum(1 for _ in iter_result_items(result_path, tail_callback=tail))
+            child_media = metadata.get('media') or []
+            if not child_count:
                 raise RuntimeError("No results produced for this source")
             artifact = child_media[0] if child_media else None
-            for item in child_items:
-                item["index"] = len(items)
+            checkpoint, old_count = items.stream.tell(), items.count
+            for item in iter_result_items(result_path):
+                item["index"] = items.count
                 item["source"] = source
                 if artifact and kind == "video":
                     item["media_path"] = artifact
-                summary["item_indexes"].append(item["index"])
                 summary["detections_count"] += len(item.get("detections") or [])
                 items.append(item)
             media.extend(child_media)
-            summary.update(status="completed", frame_count=len(child_items) if kind == "video" else None, media_path=artifact)
+            summary.update(status="completed", item_count=child_count, frame_count=child_count if kind == "video" else None, media_path=artifact)
         except Exception as exc:
+            if checkpoint is not None:
+                items.stream.seek(checkpoint)
+                items.stream.truncate()
+                items.count = old_count
+            summary['detections_count'] = 0
             summary["error"] = f"{type(exc).__name__}: {exc}"
         finally:
             _emit = original_emit
             summary["duration_ms"] = round((time.monotonic() - started) * 1000, 2)
             summaries.append(summary)
-    payload = {"run_id": manifest["run_id"], "runtime": manifest["runtime"], "mode": "mixed", "items": items, "media": media, "sources": summaries}
-    (root / "result.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    items.publish(root / "result.json", manifest, media, summaries)
     success = sum(item["status"] == "completed" for item in summaries)
     if not success:
         original_emit(progress_path, "failed", 100, "All sources failed: " + "; ".join(item["error"] or "unknown error" for item in summaries))
