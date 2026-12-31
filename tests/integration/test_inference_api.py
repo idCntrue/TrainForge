@@ -526,7 +526,7 @@ def test_video_detail_can_skip_per_frame_items(tmp_path: Path) -> None:
         assert result["average_inference_ms"] == pytest.approx(1.5)
 
 
-def test_mixed_summary_and_source_item_pagination(tmp_path: Path) -> None:
+def test_mixed_summary_and_source_item_pagination(tmp_path: Path, monkeypatch) -> None:
     storage = _storage(tmp_path)
     inputs = storage / 'imports' / 'inputs'
     inputs.mkdir(parents=True)
@@ -543,6 +543,12 @@ def test_mixed_summary_and_source_item_pagination(tmp_path: Path) -> None:
                         item_indexes=[0] if i == 0 else list(range(1, 8)), detections_count=0 if i == 0 else 7,
                         frame_count=None if i == 0 else 7, media_path=None, duration_ms=1) for i, source in enumerate(paths)]
         path.write_text(json.dumps({'items': items, 'media': [], 'sources': sources}), encoding='utf-8')
+        original_read_text = Path.read_text
+        def guard_read_text(target, *args, **kwargs):
+            if target == path:
+                raise AssertionError('summary must not load the full result file')
+            return original_read_text(target, *args, **kwargs)
+        monkeypatch.setattr(Path, 'read_text', guard_read_text)
         summary = client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'false'})
         assert summary.status_code == 200, summary.text
         result = summary.json()['result']

@@ -47,21 +47,22 @@ def registry_for(storage: Path):
 
 def test_every_route_except_health_requires_login(storage: Path, monkeypatch) -> None:
     app = make_app(storage, monkeypatch)
-    client = TestClient(app)
     checked = 0
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
-        if route.path in PUBLIC_PATHS:
-            continue
-        path = re.sub(r"\{[^}]+\}", "missing", route.path)
-        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
-            if method in {"POST", "PUT", "PATCH"}:
-                response = client.request(method, path, json={})
-            else:
-                response = client.request(method, path)
-            assert response.status_code == 401, (method, route.path, response.status_code)
-            checked += 1
+    # Reuse one portal instead of creating a Windows socket pair for every route.
+    with TestClient(app) as client:
+        for route in app.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            if route.path in PUBLIC_PATHS:
+                continue
+            path = re.sub(r"\{[^}]+\}", "missing", route.path)
+            for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+                if method in {"POST", "PUT", "PATCH"}:
+                    response = client.request(method, path, json={})
+                else:
+                    response = client.request(method, path)
+                assert response.status_code == 401, (method, route.path, response.status_code)
+                checked += 1
     assert checked > 50
 
 
