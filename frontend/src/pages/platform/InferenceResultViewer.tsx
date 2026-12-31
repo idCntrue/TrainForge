@@ -12,6 +12,7 @@ import {
   canInspectInferenceRawOutput,
   clampInferenceResultIndex,
   getInferencePreviewKind,
+  frameDetailsTitle,
 } from './inferencePresentation'
 
 export interface InferenceResultViewerProps {
@@ -252,7 +253,7 @@ export function InferenceResultViewer({
       })}
     </div>}
     {baseResult.itemsTruncated && baseResult.status !== 'failed' && <div className="inference-frame-details" aria-live="polite">{pageLoading ? '正在加载素材明细…' : pageError ? <span>明细加载失败：{pageError} <Button size="small" onClick={() => setPageRetry((value) => value + 1)}>重试</Button></span> : page && <>明细 {page.total ? page.offset + 1 : 0}–{page.offset + page.items.length} / {page.total} <Button size="small" disabled={page.offset === 0} onClick={() => setPageOffset(Math.max(0, page.offset - 50))}>上一页</Button> <Button size="small" disabled={page.offset + page.items.length >= page.total} onClick={() => setPageOffset(page.offset + page.items.length)}>下一页</Button></>}</div>}
-    {activeResult.kind === 'video' && !!activeResult.frames?.length && <details className="inference-frame-details"><summary>逐帧检出明细（{activeResult.frames.length} 帧）</summary><div>{manualFrame && <Button size="small" onClick={() => { setManualFrame(false); setActiveFrameIndex(null) }}>跟随播放位置</Button>}{activeResult.frames.map((frame) => <div key={frame.index}><Button size="small" type={activeFrameIndex === frame.index ? 'primary' : 'text'} onClick={() => { setManualFrame(true); setActiveFrameIndex(frame.index) }}>第 {frame.index + 1} 帧 · 检出 {frame.detections}</Button></div>)}</div></details>}
+    {activeResult.kind === 'video' && !!activeResult.frames?.length && <details className="inference-frame-details"><summary>{frameDetailsTitle(activeResult.frames.length, page?.total ?? activeResult.frameCount, !!baseResult.itemsTruncated)}</summary><div>{manualFrame && <Button size="small" onClick={() => { setManualFrame(false); setActiveFrameIndex(null) }}>跟随播放位置</Button>}{activeResult.frames.map((frame) => <div key={frame.index}><Button size="small" type={activeFrameIndex === frame.index ? 'primary' : 'text'} onClick={() => { setManualFrame(true); setActiveFrameIndex(frame.index) }}>第 {frame.index + 1} 帧 · 检出 {frame.detections}</Button></div>)}</div></details>}
     {activeResult.kind !== 'video' && activeResult.detectionItems.length > 0 && <div className="inference-detection-list">{activeResult.detectionItems.map((item, index) => <div key={index}>{item.className} · {(item.confidence * 100).toFixed(1)}%</div>)}</div>}
     <Drawer title="推理原始结构" open={inspectorOpen} onClose={() => setInspectorOpen(false)} width={640} destroyOnHidden>
       <Tabs items={[

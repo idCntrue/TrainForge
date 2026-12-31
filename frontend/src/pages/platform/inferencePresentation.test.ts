@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   canNavigateInferenceResults,
   includeInferenceItemsForPreview,
+  frameDetailsTitle,
   canInspectInferenceRawOutput,
   clampInferenceResultIndex,
   formatRunDuration,
@@ -28,6 +29,12 @@ it('loads mixed preview as a summary while keeping existing modes unchanged', ()
   expect(includeInferenceItemsForPreview('mixed')).toBe(false)
   expect(includeInferenceItemsForPreview('video')).toBe(true)
   expect(includeInferenceItemsForPreview('image')).toBe(true)
+})
+
+it('distinguishes the current page from the total video frame count', () => {
+  expect(frameDetailsTitle(50, 101, true)).toBe('逐帧检出明细（当前页 50 / 共 101 帧）')
+  expect(frameDetailsTitle(8, 8, false)).toBe('逐帧检出明细（8 帧）')
+  expect(frameDetailsTitle(1, null, true)).toContain('共 — 帧')
 })
 
 describe('inference model selection', () => {

@@ -10,6 +10,10 @@ export function includeInferenceItemsForPreview(mode: InferenceMode): boolean {
   return mode !== 'mixed'
 }
 
+export function frameDetailsTitle(visible: number, total: number | null | undefined, paged: boolean): string {
+  return paged ? `逐帧检出明细（当前页 ${visible} / 共 ${total ?? '—'} 帧）` : `逐帧检出明细（${visible} 帧）`
+}
+
 export function selectInitialInferenceModel(
   models: InferenceModelOption[],
   preferredTask: TaskType,

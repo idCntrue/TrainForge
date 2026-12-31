@@ -87,4 +87,12 @@ describe('InferenceResultViewer', () => {
     expect(html).toContain('失败 1 个')
     expect(html).toContain('下载当前标注产物')
   })
+
+  it('labels the visible video frame page against the total', () => {
+    const run = { ...createRun('video'), mode: 'mixed' as const, results: [{ ...results[0], kind: 'video' as const,
+      itemsTruncated: true, sourceIndex: 0, frameCount: 101,
+      frames: Array.from({ length: 50 }, (_, index) => ({ index, detections: 0 })) }] }
+    const html = renderToStaticMarkup(<InferenceResultViewer run={run} showStructuredMasks={false} onStructuredMasksChange={vi.fn()} />)
+    expect(html).toContain('逐帧检出明细（当前页 50 / 共 101 帧）')
+  })
 })

@@ -2,57 +2,86 @@
 from __future__ import annotations
 
 import json
-import re
+from io import StringIO
 from pathlib import Path
 
 from yolo_factory.evaluation.false_alarm import iter_result_items
 
-_INDEXES = re.compile(r'"item_indexes"\s*:\s*\[')
 _MAX_METADATA = 4 * 1024 * 1024
 
 
 def _tail_metadata(initial: str, stream) -> dict:
-    """Discard potentially unbounded index arrays before parsing the tail."""
-    output = ['{"_items":[]']
+    """Discard index arrays without interpreting characters inside strings."""
+    output = StringIO()
+    output.write('{"_items":[]')
     size = 12
-    pending = initial
     skipping = False
+    in_string = False
+    escaped = False
+    key_matches = False
+    key_length = 0
+    field_state = 0  # 1: expect colon; 2: expect array opening bracket
+    chunk = initial
     while True:
-        chunk = stream.read(65536)
-        pending += chunk
-        eof = not chunk
-        while pending:
+        position = 0
+        while position < len(chunk):
             if skipping:
-                end = pending.find(']')
+                end = chunk.find(']', position)
+                stop = len(chunk) if end < 0 else end
+                if any(char not in '0123456789-, \t\r\n' for char in chunk[position:stop]):
+                    raise ValueError('inference result index array is invalid')
                 if end < 0:
-                    pending = ''
                     break
-                pending = pending[end + 1:]
-                output.append(']')
+                output.write(']')
+                size += 1
+                position = end + 1
                 skipping = False
-            else:
-                match = _INDEXES.search(pending)
-                if match:
-                    segment = pending[:match.end()]
-                    output.append(segment)
-                    size += len(segment)
-                    pending = pending[match.end():]
-                    skipping = True
+                continue
+
+            char = chunk[position]
+            position += 1
+            output.write(char)
+            size += 1
+            if in_string:
+                if escaped:
+                    escaped = False
+                    key_matches = False
+                elif char == '\\':
+                    escaped = True
+                    key_matches = False
+                elif char == '"':
+                    in_string = False
+                    field_state = 1 if key_matches and key_length == len('item_indexes') else 0
                 else:
-                    take = len(pending) if eof else max(0, len(pending) - 64)
-                    if not take:
-                        break
-                    output.append(pending[:take])
-                    size += take
-                    pending = pending[take:]
+                    if key_length >= len('item_indexes') or char != 'item_indexes'[key_length]:
+                        key_matches = False
+                    key_length += 1
+            elif char == '"':
+                in_string = True
+                escaped = False
+                key_matches = True
+                key_length = 0
+                field_state = 0
+            elif field_state == 1:
+                if char == ':':
+                    field_state = 2
+                elif char not in ' \t\r\n':
+                    field_state = 0
+            elif field_state == 2:
+                if char == '[':
+                    skipping = True
+                    field_state = 0
+                elif char not in ' \t\r\n':
+                    field_state = 0
             if size > _MAX_METADATA:
                 raise ValueError('inference result metadata is too large')
-        if eof:
-            if skipping:
-                raise ValueError('inference result index array is incomplete')
+        chunk = stream.read(65536)
+        if not chunk:
             break
+    if skipping:
+        raise ValueError('inference result index array is incomplete')
     try:
-        value = json.loads(''.join(output))
+        value = json.loads(output.getvalue())
     except (ValueError, TypeError) as exc:
         raise ValueError('inference result metadata is invalid') from exc
     return value
