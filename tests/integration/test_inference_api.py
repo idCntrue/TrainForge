@@ -132,6 +132,7 @@ def test_mixed_create_checks_direct_sources_and_get_exposes_summary(tmp_path: Pa
         result_path = Path(response.json()["result_path"])
         result = json.loads(result_path.read_text(encoding="utf-8"))
         result["sources"] = [{"index": 0, "kind": "image", "source": str(image), "status": "completed", "error": None, "item_indexes": [0], "detections_count": 0, "frame_count": None, "media_path": None, "duration_ms": 1}]
+        result["sources"].append({"index": 1, "kind": "video", "source": str(video), "status": "failed", "error": "failed", "item_indexes": [], "detections_count": 0, "frame_count": None, "media_path": None, "duration_ms": 1})
         result_path.write_text(json.dumps(result), encoding="utf-8")
         assert client.get(f"/api/inference-runs/{run_id}").json()["result"]["sources"][0]["kind"] == "image"
         summary = client.get(f"/api/inference-runs/{run_id}", params={"include_items": "false"}).json()["result"]
@@ -562,6 +563,9 @@ def test_mixed_summary_and_source_item_pagination(tmp_path: Path) -> None:
         bounded = client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'true'})
         assert bounded.status_code == 200 and bounded.json()['result']['items_truncated'] is True
         assert len(bounded.content) < 10000
+        items[0]['source'] = 'unrelated.jpg'
+        path.write_text(json.dumps({'items': items, 'media': [], 'sources': sources}), encoding='utf-8')
+        assert client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'false'}).status_code == 409
         path.write_text('{"items": [broken', encoding='utf-8')
         assert client.get(f"/api/inference-runs/{created['id']}", params={'include_items': 'false'}).status_code == 409
 

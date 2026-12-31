@@ -66,8 +66,19 @@ def summarize_mixed(path: Path, run: dict) -> dict:
     count = detections = speed_count = 0
     speed_total = 0.0
     by_source: dict[str, dict] = {}
+    allowed_sources = set(run.get('sources') or [])
+    blocks: list[dict] = []
     for item in iter_result_items(path, tail_callback=save_tail, max_item_chars=16 * 1024 * 1024):
+        if not isinstance(item, dict):
+            raise ValueError('invalid inference result item')
         source = str(item.get('source', ''))
+        if source not in allowed_sources:
+            raise ValueError('inference result contains an unknown source')
+        if not blocks or blocks[-1]['source'] != source:
+            if len(blocks) >= len(run.get('sources') or []):
+                raise ValueError('inference result source items are not contiguous')
+            blocks.append({'source': source, 'start': count, 'count': 0})
+        blocks[-1]['count'] += 1
         entry = by_source.setdefault(source, {'item_start': count, 'item_count': 0})
         entry['item_count'] += 1
         count += 1
@@ -80,6 +91,9 @@ def summarize_mixed(path: Path, run: dict) -> dict:
     if not isinstance(sources, list) or not all(isinstance(source, dict) for source in sources):
         raise ValueError('mixed inference result has no sources')
     names = [source.get('source') for source in sources]
+    if len(sources) != len(run.get('sources') or []) or names != list(run.get('sources') or []):
+        raise ValueError('inference result sources do not match the run')
+    cursor = 0
     for source in sources:
         name = source.get('source')
         if not isinstance(source.get('item_start'), int) or not isinstance(source.get('item_count'), int):
@@ -88,7 +102,17 @@ def summarize_mixed(path: Path, run: dict) -> dict:
             source.update(by_source.get(name, {'item_start': 0, 'item_count': 0}))
         if source['item_start'] < 0 or source['item_count'] < 0 or source['item_start'] + source['item_count'] > count:
             raise ValueError('mixed inference source item range is invalid')
+        if source['item_count'] and not any(block['source'] == name and block['start'] <= source['item_start'] and
+                                            source['item_start'] + source['item_count'] <= block['start'] + block['count']
+                                            for block in blocks):
+            raise ValueError('mixed inference source item range is inconsistent')
+        if source['item_count']:
+            if source['item_start'] != cursor:
+                raise ValueError('mixed inference source ranges overlap or are incomplete')
+            cursor += source['item_count']
         source['item_indexes'] = []
+    if cursor != count:
+        raise ValueError('mixed inference source ranges are incomplete')
     return {'run_id': run['id'], 'runtime': run['runtime'], 'mode': run['mode'],
             'items': [], 'items_truncated': True, 'item_count': count,
             'detection_count': detections, 'average_inference_ms': speed_total / speed_count if speed_count else None,
